@@ -127,6 +127,11 @@ index and the workspace to restore their storage as it was then (Durable Objects
 30 days) and restarts them, losing everything since. Run it again if it lists failures: an object still
 on older code lacks the method a while. `src/pmpro-restore.ts` is the same file in both builds.
 
+Rehearsed on a fresh test Worker (2026-12-01): the cutover took 3.5 minutes with sign-in failing for
+about 66 seconds, from the deploy until the sign-in settings changed; going back failed sign-ins for about
+40 seconds. On the way back, change only settings the earlier code knows: it answers 422 to the newer
+`ssoJoin`/`ssoSignIn`, so send `{"memberfulJoin": true, "memberfulSignIn": true}` alone.
+
 A rollback build is the earlier `pmpro` plus whatever the newer code made that a deploy can't take away:
 for the 0.7.0 sync that's the `AppConnector` and `OutsideAi` Durable Object classes and their `v6`/`v7`
 migration tags (Cloudflare refuses the plain earlier build, code 10074), plus `pmpro-restore.ts`. Branch
