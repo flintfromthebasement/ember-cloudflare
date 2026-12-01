@@ -1,3 +1,4 @@
+import { restoreObjects, restoreOne, restoreTimeOf, type Restorable } from "./pmpro-restore";
 import { DurableObject } from "cloudflare:workers";
 import {
   AVATAR_PATH,
@@ -1142,6 +1143,8 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (pathname === "/api/me") return () => me(request, env);
   if (pathname === "/api/account" && request.method === "GET") return () => workspaceSettings(request, env);
   if (pathname === "/api/pmpro/sign_ins" && request.method === "GET") return () => signInReport(request, env);
+  if (pathname === "/api/pmpro/restore_point" && request.method === "POST") return () => restorePoint(request, env);
+  if (pathname === "/api/pmpro/restore" && request.method === "POST") return () => restore(request, env);
   if (pathname === "/api/pmpro/identities" && request.method === "POST") return () => linkIdentityByHand(request, env);
   if (pathname === "/api/pmpro/identities" && request.method === "DELETE") return () => unlinkIdentityByHand(request, env);
   if (pathname === "/api/account" && request.method === "PATCH") return () => changeAccount(request, env);
@@ -1373,3 +1376,31 @@ export default {
     return withHeaders(response, request, env, { version: !isUp && !isFile, policy: !isFile });
   },
 } satisfies ExportedHandler<Env>;
+
+/** PMPro: `POST /api/pmpro/restore_point`, for an administrator: the time now and the workspace's bookmark, to note before a deploy. */
+async function restorePoint(request: Request, env: Env): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  const targets = credentials && (await workspace(env).restoreTargets(credentials));
+  if (!targets) return problem(401, "Not signed in");
+  if (targets === "forbidden") return problem(403, "Only administrators can do this");
+  return json({ at: new Date().toISOString(), workspace: await workspace(env).pmproBookmark(), rooms: targets.roomIds.length }, { headers: { "Cache-Control": "no-store" } });
+}
+
+/**
+ * PMPro: `POST /api/pmpro/restore`, `{ at, confirm: "restore" }`, for an administrator: restores every
+ * room's, the search index's and then the workspace's storage as they were at `at` (pmpro-restore.ts).
+ */
+async function restore(request: Request, env: Env): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const body: unknown = await jsonBodyOf(request);
+  const { at, confirm } = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  const time = restoreTimeOf(at);
+  if (confirm !== "restore" || time === null) return problem(422, 'at must be a time in the last 30 days, and confirm "restore"');
+  const targets = await workspace(env).restoreTargets(credentials);
+  if (!targets) return problem(401, "Not signed in");
+  if (targets === "forbidden") return problem(403, "Only administrators can do this");
+  const objects = await restoreObjects(env, targets.roomIds, time);
+  const self = await restoreOne(() => workspace(env) as unknown as Restorable, time);
+  return json({ restoredTo: new Date(time).toISOString(), rooms: targets.roomIds.length, ...objects, workspace: self ?? "restored" });
+}

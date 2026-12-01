@@ -2425,6 +2425,11 @@ export class WorkspaceStore {
   }
 
   /** Whether someone is one of the workspace's active administrators, as they are when this asks. */
+  /** PMPro: every room's id, deleted ones' too, whose objects a restore restores. */
+  async everyRoomId(): Promise<RoomId[]> {
+    return (await this.db.all<{ id: RoomId }>(`SELECT id FROM rooms UNION SELECT id FROM deleted_rooms`)).map(({ id }) => id);
+  }
+
   async isAdministrator(userId: UserId): Promise<boolean> {
     return (await this.db.all(ACTIVE_ADMINISTRATOR, userId)).length > 0;
   }

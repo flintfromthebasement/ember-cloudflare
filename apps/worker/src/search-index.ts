@@ -1,3 +1,4 @@
+import { restoreStorage } from "./pmpro-restore";
 import { SEARCH_LIMIT, type RoomId, type SearchSort, type UserId } from "@ember/protocol";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
@@ -202,6 +203,16 @@ const byTime = (a: IndexedMessage, b: IndexedMessage) => firstNumber(a.createdAt
  * once and whose results can be read a row at a time.
  */
 export class SearchIndex extends DurableObject<Env> {
+  /** PMPro: this object's storage bookmark now, for a restore point. */
+  async pmproBookmark(): Promise<string> {
+    return this.ctx.storage.getCurrentBookmark();
+  }
+
+  /** PMPro: restores this object's storage as it was at `at`, from its next start, and restarts it (pmpro-restore.ts). */
+  async pmproRestore(at: number): Promise<void> {
+    await restoreStorage(this.ctx, at);
+  }
+
   private readonly sql: SqlStorage;
 
   constructor(ctx: DurableObjectState, env: Env) {

@@ -1,3 +1,4 @@
+import { restoreStorage } from "./pmpro-restore";
 import { DurableObject } from "cloudflare:workers";
 import {
   ASSISTANT_ID,
@@ -238,6 +239,16 @@ interface Couriers {
  * Uses the hibernation API, so an idle room costs nothing while sockets stay open.
  */
 export class ChatRoom extends DurableObject<Env> {
+  /** PMPro: this object's storage bookmark now, for a restore point. */
+  async pmproBookmark(): Promise<string> {
+    return this.ctx.storage.getCurrentBookmark();
+  }
+
+  /** PMPro: restores this object's storage as it was at `at`, from its next start, and restarts it (pmpro-restore.ts). */
+  async pmproRestore(at: number): Promise<void> {
+    await restoreStorage(this.ctx, at);
+  }
+
   private db: Db | null = null;
   private store: MessageStore | null = null;
   private revocations: Revocations | null = null;

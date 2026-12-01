@@ -1,3 +1,4 @@
+import { restoreStorage } from "./pmpro-restore";
 import { DurableObject } from "cloudflare:workers";
 import {
   ASSISTANT_ID,
@@ -1970,6 +1971,24 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /** PMPro: everyone, with the accounts elsewhere linked to them, for an administrator; "forbidden" for anyone else, null without a valid session. */
+  /** PMPro: every room's id, deleted ones' too, for an administrator's restore (pmpro-restore.ts); "forbidden" for anyone else, null without a valid session. */
+  async restoreTargets(credentials: Credentials): Promise<{ roomIds: string[] } | "forbidden" | null> {
+    const session = await this.session(credentials);
+    if (!session) return null;
+    if (session.guest || !(await this.store.isAdministrator(session.user.id))) return "forbidden";
+    return { roomIds: await this.store.everyRoomId() };
+  }
+
+  /** PMPro: this object's storage bookmark now. */
+  async pmproBookmark(): Promise<string> {
+    return this.ctx.storage.getCurrentBookmark();
+  }
+
+  /** PMPro: restores the workspace's own storage as it was at `at`, from its next start, and restarts it (pmpro-restore.ts). */
+  async pmproRestore(at: number): Promise<void> {
+    await restoreStorage(this.ctx, at);
+  }
+
   async signInReport(credentials: Credentials): Promise<SignInReportRow[] | "forbidden" | null> {
     const session = await this.session(credentials);
     if (!session) return null;
