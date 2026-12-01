@@ -1,6 +1,6 @@
 import { MAX_MESSAGE_HTML_LENGTH, MAX_MESSAGE_LENGTH, type NewWorkspace, type PersonRole, type UserId } from "@ember/protocol";
 import { bodyFromPlainText, MENTION_CONTENT_TYPE, mentionSgid, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent } from "@ember/richtext";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MESSAGES_AFTER, MESSAGES_BEFORE, NEWEST_MESSAGES } from "../src/store";
 import { api, connect, cookieOf, freshDeploy, freshRoom, post, roomSql, settle, shown, signIn, workspaceSql, type Session } from "./support";
 
@@ -197,6 +197,10 @@ describe("Link previews in messages", () => {
 describe("Link previews after sending", () => {
   const digg = { title: "SignuDoc · Digg", url: "https://digg.com/tech/oe71bdha", image: "https://digg.com/og.png", description: "An open-source signing app & more" };
   const link = '<p><a href="https://digg.com/tech/oe71bdha">https://digg.com/tech/oe71bdha</a></p>';
+  // PMPro: the room previews a sent message's link itself (server-link-previews), which would reach the
+  // network here, and add its own preview while these check what the tab's adds.
+  beforeEach(() => void vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 404 })));
+  afterEach(() => vi.restoreAllMocks());
   /** The preview below a link, as the composer adds one in time. */
   const card = (preview: typeof digg) =>
     `<action-text-attachment content-type="${OPENGRAPH_EMBED_CONTENT_TYPE}" content="${attribute(previewContent({ href: preview.url, url: preview.image, filename: preview.title, description: preview.description }))}"></action-text-attachment>`;
