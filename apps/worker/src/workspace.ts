@@ -124,6 +124,7 @@ import {
   type Disconnection,
   type JoinableAccount,
   type LinkedAccount,
+  type SignInReportRow,
   type LinkedPerson,
   type NewPerson,
   type OwnProfileEntry,
@@ -1914,12 +1915,28 @@ export class Workspace extends DurableObject<Env> {
    * active membership, and "taken" when someone here has the email address someone new would have, which
    * creates nothing. Everyone's workspace sockets hear of someone new.
    */
-  async signInWithMemberful(issuer: string, member: MemberfulMember, readAt: number, tokenDigest: string, client: Client): Promise<Me | MemberfulRefusal> {
+  async signInWithMemberful(
+    issuer: string,
+    member: MemberfulMember,
+    readAt: number,
+    tokenDigest: string,
+    client: Client,
+    movedFrom: string[] = [],
+  ): Promise<Me | MemberfulRefusal> {
     // One at a time, so that two sign-ins of someone new can't both add them, none can overlap turning
     // Memberful off, or a check of the same membership, and a suspension closes the sockets it ends
     // before answering.
     return this.closingSockets(async () => {
-      const linked = await this.store.linkedPerson(issuer, member.id);
+      let linked = await this.store.linkedPerson(issuer, member.id);
+      // PMPro: an account linked at a site the membership site moved from, by the same id and the email
+      // address that site gave, is the same account, and moves to `issuer`. Ember's own addresses never count.
+      if (!linked && movedFrom.length > 0 && member.emailAddress !== null) {
+        if (await this.store.relinkMovedIdentity(movedFrom, issuer, member.id, member.emailAddress, new Date().toISOString())) {
+          console.log(`Moved the link of account ${member.id} from ${movedFrom.join(", ")} to ${issuer}`);
+          this.linkedSites.add(issuer);
+          linked = await this.store.linkedPerson(issuer, member.id);
+        }
+      }
       if (linked) {
         await this.keepCatchingUp(Date.now() + MEMBERSHIP_CATCH_UP_MS);
         if (linked.status === "deactivated" || linked.status === "banned") return "refused";
@@ -1949,6 +1966,46 @@ export class Workspace extends DurableObject<Env> {
       this.sessions.remember(tokenDigest, session);
       await this.publishPerson(session.user.id);
       return meOf(session);
+    });
+  }
+
+  /** PMPro: everyone, with the accounts elsewhere linked to them, for an administrator; "forbidden" for anyone else, null without a valid session. */
+  async signInReport(credentials: Credentials): Promise<SignInReportRow[] | "forbidden" | null> {
+    const session = await this.session(credentials);
+    if (!session) return null;
+    if (session.guest || !(await this.store.isAdministrator(session.user.id))) return "forbidden";
+    return this.store.signInReport();
+  }
+
+  /**
+   * PMPro: links the account `subject` at `issuer` to `userId`, for an administrator, who has checked
+   * whose it is at the membership site, since nothing here can: what came of it, "forbidden" for anyone
+   * else, null without a valid session. Their next sign-in with it signs them in as `userId`.
+   */
+  async linkIdentityByHand(
+    credentials: Credentials,
+    userId: UserId,
+    account: LinkedAccount,
+  ): Promise<"linked" | "no person" | "another" | "claimed" | "forbidden" | null> {
+    const session = await this.session(credentials);
+    if (!session) return null;
+    if (session.guest || !(await this.store.isAdministrator(session.user.id))) return "forbidden";
+    return this.closingSockets(async () => {
+      const outcome = await this.store.linkIdentityByHand(userId, account, new Date().toISOString());
+      if (outcome === "linked") this.linkedSites.add(account.issuer);
+      return outcome;
+    });
+  }
+
+  /** PMPro: unlinks `userId` from their account at `issuer`, for an administrator: "not linked" without one, "forbidden" for anyone else, null without a valid session. */
+  async unlinkIdentityByHand(credentials: Credentials, userId: UserId, issuer: string): Promise<"unlinked" | "not linked" | "forbidden" | null> {
+    const session = await this.session(credentials);
+    if (!session) return null;
+    if (session.guest || !(await this.store.isAdministrator(session.user.id))) return "forbidden";
+    return this.closingSockets(async () => {
+      if (!(await this.store.unlinkIdentityByHand(userId, issuer))) return "not linked";
+      await this.forgetUnlinked();
+      return "unlinked";
     });
   }
 

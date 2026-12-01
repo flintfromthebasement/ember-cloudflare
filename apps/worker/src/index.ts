@@ -18,6 +18,7 @@ import {
   MEMBERFUL_PASSWORD_NEEDED,
   MEMBERFUL_SIGN_IN_NEEDED,
   MEMBERFUL_SIGN_IN_PATH,
+  SIGN_IN_PATH,
   MEMBERFUL_SIGN_IN_PROBLEMS,
   MEMBERFUL_WEBHOOK_PATH,
   NAME_RESERVED,
@@ -133,7 +134,7 @@ import { askForEmailLink, emailSignUpPage, invitationPage, join, joinCodeOf, joi
 import { checkResendApiKey } from "./mail";
 import { manifest, manifestFormatOf } from "./manifest";
 import { finishMemberfulSignIn, memberfulConnectionFor, memberfulRefusal, memberfulWebhook, memberfulWebhooksOf, startMemberfulSignIn } from "./memberful";
-import { inProviderTerms, membershipKeysOf, membershipProviderOf } from "./membership-site";
+import { inProviderTerms, membershipKeysOf, membershipProviderOf, movedFromOf } from "./membership-site";
 import { anyOtherPage, formAnswer } from "./pages";
 import { askForPasswordReset, passwordResetPage, resetPasswordWithCode } from "./password-resets";
 import { DUMMY_DIGEST, passwordHasher } from "./passwords";
@@ -214,10 +215,8 @@ async function signInWithPassword({ emailAddress, password, returnTo }: Record<s
       user = await workspace(env).startSession(kept.userId, kept.passwordDigest, null, digest, client);
     }
   }
-  if (user === "memberful") {
-    const connecting = found && (await memberfulConnectionFor(request, env, found.userId, found.passwordDigest, returnTo));
-    return connecting ? connectionAnswer(connecting) : problem(403, inProviderTerms(env, MEMBERFUL_SIGN_IN_NEEDED));
-  }
+  // PMPro: no connecting by password while Memberful is members only; administrators link accounts by hand.
+  if (user === "memberful") return problem(403, inProviderTerms(env, MEMBERFUL_SIGN_IN_NEEDED));
   if (!user) return problem(401, SIGN_IN_REJECTED);
   return json({ user }, { status: 201, headers: { "Set-Cookie": sessionCookie(request, token) } });
 }
@@ -278,6 +277,69 @@ async function me(request: Request, env: Env): Promise<Response> {
   // The app asks every time it loads, so sending the cookie again keeps it from expiring while it's in use.
   return json({ user }, { headers: { "Set-Cookie": sessionCookie(request, token) } });
 }
+
+/** PMPro: a redirect from a page's old address to `pathname`, keeping its query, for a GET or HEAD. */
+function movedTo(request: Request, pathname: string): Response {
+  if (request.method !== "GET" && request.method !== "HEAD") return notFound(request);
+  const url = new URL(request.url);
+  url.pathname = pathname;
+  return new Response(null, { status: 302, headers: { Location: url.href, "Cache-Control": "no-store" } });
+}
+
+/** PMPro: `GET /api/pmpro/sign_ins`, for an administrator: everyone, and the accounts elsewhere linked to them, with the deployment's membership site. */
+async function signInReport(request: Request, env: Env): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  const people = credentials && (await workspace(env).signInReport(credentials));
+  if (!people) return problem(401, "Not signed in");
+  if (people === "forbidden") return problem(403, "Only administrators can see this");
+  return json({ site: membershipKeysOf(env)?.site ?? null, movedFrom: movedFromOf(env), people }, { headers: { "Cache-Control": "no-store" } });
+}
+
+/**
+ * PMPro: `POST /api/pmpro/identities`, `{ userId, subject, name?, emailAddress? }`, for an administrator:
+ * links the account `subject` at the deployment's membership site to the person `userId`, as signing in
+ * with it would have, had they no account here. 201 once linked, 409 when either is linked otherwise.
+ */
+async function linkIdentityByHand(request: Request, env: Env): Promise<Response> {
+  const site = membershipKeysOf(env)?.site;
+  if (!site) return problem(404, "This deployment has no membership site");
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const body: unknown = await jsonBodyOf(request);
+  const { userId, subject, name, emailAddress } = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  const text = (value: unknown) => (typeof value === "string" && value.trim() !== "" ? value.trim().slice(0, 320) : null);
+  if (typeof userId !== "string" || typeof subject !== "string" || !/^[1-9][0-9]{0,19}$/.test(subject)) return problem(422, "userId and a numeric subject are needed");
+  const outcome = await workspace(env).linkIdentityByHand(credentials, userId as UserId, { issuer: site, subject, name: text(name), emailAddress: text(emailAddress) });
+  if (outcome === null) return problem(401, "Not signed in");
+  if (outcome === "forbidden") return problem(403, "Only administrators can link accounts");
+  if (outcome === "no person") return problem(404, "No such person, or they're a guest, bot or agent");
+  if (outcome === "another") return problem(409, "They're linked to another account at the site already");
+  if (outcome === "claimed") return problem(409, "That account at the site is linked to someone else");
+  return json({ linked: { userId, issuer: site, subject } }, { status: 201 });
+}
+
+/**
+ * PMPro: `DELETE /api/pmpro/identities`, `{ userId }`, for an administrator: unlinks the person `userId`
+ * from their account at the deployment's membership site, to undo a link made by mistake. 204 once unlinked.
+ */
+async function unlinkIdentityByHand(request: Request, env: Env): Promise<Response> {
+  const site = membershipKeysOf(env)?.site;
+  if (!site) return problem(404, "This deployment has no membership site");
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const body: unknown = await jsonBodyOf(request);
+  const userId = typeof body === "object" && body !== null ? (body as Record<string, unknown>).userId : undefined;
+  if (typeof userId !== "string") return problem(422, "userId is needed");
+  const outcome = await workspace(env).unlinkIdentityByHand(credentials, userId as UserId, site);
+  if (outcome === null) return problem(401, "Not signed in");
+  if (outcome === "forbidden") return problem(403, "Only administrators can unlink accounts");
+  if (outcome === "not linked") return problem(404, "They aren't linked to an account at the site");
+  return new Response(null, { status: 204 });
+}
+
+/** PMPro: the icons the unsupported-browser page and every other page point at, which it must still answer as images. */
+const isIconPath = (pathname: string) =>
+  isAccountLogoPath(pathname) || pathname === "/favicon.ico" || pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png";
 
 /**
  * Workspace settings, which anyone signed in may see, read-only unless they're an administrator, with
@@ -1074,6 +1136,9 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (pathname === "/api/session/transfers" && request.method === "POST") return () => transferSession(request, env);
   if (pathname === "/api/me") return () => me(request, env);
   if (pathname === "/api/account" && request.method === "GET") return () => workspaceSettings(request, env);
+  if (pathname === "/api/pmpro/sign_ins" && request.method === "GET") return () => signInReport(request, env);
+  if (pathname === "/api/pmpro/identities" && request.method === "POST") return () => linkIdentityByHand(request, env);
+  if (pathname === "/api/pmpro/identities" && request.method === "DELETE") return () => unlinkIdentityByHand(request, env);
   if (pathname === "/api/account" && request.method === "PATCH") return () => changeAccount(request, env);
   if (pathname === "/api/account/join_code" && request.method === "POST") return () => regenerateJoinCode(request, env);
   if (pathname === "/api/account/test_email" && request.method === "POST") return () => sendTestEmail(request, env);
@@ -1239,11 +1304,13 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   // change anything, sign in or join.
   if (write && action && (await isFromBannedAddress(request, env))) return tooManyRequests();
   // Then: a browser too old for the app has nothing to sign in to.
-  if (isFromUnsupportedBrowser(request)) return unsupportedBrowserPage(request, env);
+  if (isFromUnsupportedBrowser(request) && !isIconPath(pathname)) return unsupportedBrowserPage(request, env);
   if (write && pathname.startsWith("/api/") && isCrossSite(request)) return problem(422, "Requests from other sites are refused");
   if (action) return action();
   if (pathname.startsWith("/api/")) return problem(404, "Not found");
-  if (pathname === MEMBERFUL_SIGN_IN_PATH) return startMemberfulSignIn(request, env);
+  if (pathname === SIGN_IN_PATH) return startMemberfulSignIn(request, env);
+  // PMPro: the old address, which links and bookmarks still use.
+  if (pathname === MEMBERFUL_SIGN_IN_PATH) return movedTo(request, SIGN_IN_PATH);
   // Signing in, which a banned IP address can't do, though it's a GET.
   if (pathname === MEMBERFUL_CALLBACK_PATH || pathname === WORDPRESS_CALLBACK_PATH) return (await isFromBannedAddress(request, env)) ? tooManyRequests() : finishMemberfulSignIn(request, env);
   if (isSetupPath(pathname)) return setupPage(request, env);
@@ -1261,6 +1328,9 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   const avatarToken = avatarTokenOf(pathname);
   if (avatarToken !== null) return showAvatar(request, env, avatarToken);
   if (isAccountLogoPath(pathname)) return showAccountLogo(request, env);
+  // The icons browsers ask for by their well-known addresses, before or without a page: the workspace's logo.
+  if (pathname === "/favicon.ico") return showAccountLogo(request, env, true);
+  if (pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png") return showAccountLogo(request, env, false);
   const page = write ? null : workspacePageOf(pathname);
   if (page?.page === "person") return personPage(request, env, pathname, page.userId);
   if (page?.page === "bot-settings") return botPage(request, env, pathname, page.userId);

@@ -113,6 +113,30 @@ and `Sec-Fetch-Site: same-origin`, or Ember refuses the request as cross-site. K
 scratchpad, make the change (for example `PATCH /api/rooms/<id>` with `{"posts": true}`), then
 `DELETE /api/session` and delete the cookie file.
 
+## Sign-in: Paid Memberships Pro only
+
+Workspace settings have "Members only" on, so people sign in with Paid Memberships Pro (`/auth/login`;
+the old `/auth/memberful` redirects there) and every other way in is refused server-side: open sign-up,
+the join link, email-domain sign-up, guests, and passwords for anyone but administrators and invited
+people. Bots sign in with their keys and aren't affected. Ours-only changes on `pmpro`:
+
+- The sign-in page shows only the Paid Memberships Pro button. `/session/new?password=1` adds "Have a
+  password?" for the PMPro Admin account and testing.
+- A member's password never starts connecting their account (upstream's password-then-connect flow).
+  Someone whose PMPro email address belongs to an unlinked account here gets the `taken` message, which
+  asks them to contact us, and an administrator links them by hand. That message assumes Members only
+  is on.
+- `GET /api/pmpro/sign_ins` (administrators): everyone but guests, bots and agents, with their linked
+  accounts. `POST /api/pmpro/identities` `{ userId, subject, name?, emailAddress? }` (administrators):
+  links Ember person `userId` to WordPress user `subject` at the deployment's site; `DELETE` with
+  `{ userId }` undoes a mistaken link. Flint's
+  `scripts/ember-pmpro-accounts.mjs report|link` drives both, looking WordPress users up on www.
+- `WORDPRESS_MOVED_FROM` (`wrangler.jsonc` var): an account linked at staging moves to www on its next
+  sign-in when www gives the same user id and the email address staging gave (logged as "Moved the
+  link"). Remove the var once `report` shows no staging-linked accounts left.
+- Pre-sign-in pages (the app shell, error pages, `/favicon.ico`, `/apple-touch-icon.png`) use the
+  workspace logo (`/account/logo`), not Ember's stock icon.
+
 ## Related code outside this repo
 
 - `pmpro-ember` WordPress plugin (`/home/flint/projects/pmpro-ember/`): the site side of the

@@ -281,3 +281,115 @@ describe("WordPress memberships", () => {
     expect(errors).toHaveBeenCalledWith("WordPress's memberships endpoint answered 200 without what it should");
   });
 });
+
+// PMPro: the neutral sign-in address, accounts linked at a site the membership site moved from, and
+// administrators linking accounts by hand.
+describe("PMPro sign-in", () => {
+  const OLD = "https://staging.members.example.org";
+  const MOVED = { ...KEYS, WORDPRESS_MOVED_FROM: `${OLD}/, not an address, http://insecure.example.org` };
+  const now = new Date().toISOString();
+  const identitiesNow = () => workspaceSql("SELECT issuer, subject, user_id FROM identities ORDER BY issuer, subject");
+
+  /** Adds someone with a password and no linked account, as joining by email did. */
+  async function addPasswordPerson(id: string, name: string, emailAddress: string): Promise<UserId> {
+    await workspaceSql("INSERT INTO users (id, name, email_address, password_digest, created_at, updated_at) VALUES (?, ?, ?, 'x', ?, ?)", id, name, emailAddress, now, now);
+    return id as UserId;
+  }
+
+  /** Signs in with the WordPress site with `keys`, from start to the callback's answer. */
+  async function signInWith(keys: Partial<Env>): Promise<Response> {
+    const started = await apiWith(keys, memberfulSignInPath(null));
+    const state = new URL(locationOf(started)!).searchParams.get("state")!;
+    return apiWith(keys, `${WORDPRESS_CALLBACK_PATH}?${new URLSearchParams({ code: CODE, state })}`, { headers: { "CF-Connecting-IP": IP, Cookie: cookieOf(started) } });
+  }
+
+  it("starts at /auth/login, which the old address redirects to, keeping its query", async () => {
+    await setUpWithWordPress();
+    expect(memberfulSignInPath("/")).toBe("/auth/login?return_to=%2F");
+    const moved = await withKeys("/auth/memberful?return_to=%2Frooms%2Fabc");
+    expect(moved.status).toBe(302);
+    expect(locationOf(moved)).toBe(`${origin}/auth/login?return_to=%2Frooms%2Fabc`);
+    expect(new URL(locationOf(await withKeys("/auth/login"))!).origin).toBe(SITE);
+  });
+
+  it("moves an account linked at a site it moved from, by the same id and the email address that site gave", async () => {
+    await setUpWithWordPress();
+    fakeWordPress();
+    const bea = await addPasswordPerson("bea", "Bea", "ann@example.com");
+    await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address) VALUES (?, '123', ?, 0, ?, ?, 'Ann Lee', 'ANN@example.com')", OLD, bea, now, now);
+    // Without the setting, the account is someone else's email address.
+    expect(locationOf(await signInWith(KEYS))).toBe(backToSignIn("taken"));
+    expect((await signedInAs(await signInWith(MOVED))).id).toBe(bea);
+    expect(await identitiesNow()).toEqual([{ issuer: SITE, subject: "123", user_id: bea }]);
+  });
+
+  it("never moves one whose email address there differs, or whose id does", async () => {
+    await setUpWithWordPress();
+    fakeWordPress();
+    const bea = await addPasswordPerson("bea", "Bea", "ann@example.com");
+    await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address) VALUES (?, '123', ?, 0, ?, ?, 'Ann Lee', 'someone@example.com')", OLD, bea, now, now);
+    const cy = await addPasswordPerson("cy", "Cy", "cy@example.com");
+    const di = await addPasswordPerson("di", "Di", "di@example.com");
+    // The same email address there, but another id.
+    await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address) VALUES (?, '999', ?, 0, ?, ?, 'Ann Lee', 'ann@example.com')", OLD, cy, now, now);
+    expect(locationOf(await signInWith(MOVED))).toBe(backToSignIn("taken"));
+    // The same id, but no email address there, which never moves; and one at a site it didn't move from.
+    await workspaceSql("UPDATE identities SET subject = '998' WHERE user_id = ?", bea);
+    await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address) VALUES (?, '123', ?, 0, ?, ?, 'Ann Lee', NULL)", OLD, di, now, now);
+    await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address) VALUES (?, '123', ?, 0, ?, ?, 'Ann Lee', 'ann@example.com')", `${OLD}:8443`, di, now, now);
+    expect(locationOf(await signInWith(MOVED))).toBe(backToSignIn("taken"));
+    expect(await workspaceSql("SELECT issuer, subject, user_id FROM identities ORDER BY user_id, issuer")).toEqual([
+      { issuer: OLD, subject: "998", user_id: bea },
+      { issuer: OLD, subject: "999", user_id: cy },
+      { issuer: OLD, subject: "123", user_id: di },
+      { issuer: `${OLD}:8443`, subject: "123", user_id: di },
+    ]);
+  });
+
+  it("lets an administrator list everyone with their linked accounts, and link one by hand", async () => {
+    const administrator = await setUpWithWordPress();
+    const bea = await addPasswordPerson("bea", "Bea", "bea@example.com");
+    const report = await withKeys("/api/pmpro/sign_ins", { headers: as(administrator) });
+    expect(report.status).toBe(200);
+    const { site, people } = (await report.json()) as { site: string; people: { id: string; hasPassword: boolean; links: unknown[]; role: string }[] };
+    expect(site).toBe(SITE);
+    expect(people.map(({ id, hasPassword, links, role }) => ({ id, hasPassword, links, role }))).toEqual(expect.arrayContaining([
+      { id: administrator.user.id, hasPassword: true, links: [], role: "administrator" },
+      { id: bea, hasPassword: true, links: [], role: "member" },
+    ]));
+    expect(people).toHaveLength(2);
+
+    const link = (body: unknown, session: Session | null = administrator) => withKeys("/api/pmpro/identities", { method: "POST", headers: as(session), body: JSON.stringify(body) });
+    expect((await link({ userId: bea, subject: "not a number" })).status).toBe(422);
+    expect((await link({ userId: "nobody", subject: "123" })).status).toBe(404);
+    expect((await link({ userId: bea, subject: "123", name: "Ann Lee", emailAddress: "ann@example.com" })).status).toBe(201);
+    expect((await link({ userId: bea, subject: "123" })).status).toBe(201);
+    expect((await link({ userId: bea, subject: "456" })).status).toBe(409);
+    expect((await link({ userId: administrator.user.id, subject: "123" })).status).toBe(409);
+    expect(await identitiesNow()).toEqual([{ issuer: SITE, subject: "123", user_id: bea }]);
+    const unlink = (userId: string) => withKeys("/api/pmpro/identities", { method: "DELETE", headers: as(administrator), body: JSON.stringify({ userId }) });
+    expect((await link({ userId: bea, subject: "0123" })).status).toBe(422);
+    expect((await unlink(bea)).status).toBe(204);
+    expect((await unlink(bea)).status).toBe(404);
+    expect((await link({ userId: bea, subject: "123" })).status).toBe(201);
+
+    // Her next sign-in with it signs her in, and she can't see the report.
+    fakeWordPress();
+    const signedIn = await signInWithWordPress();
+    expect((await signedInAs(signedIn)).id).toBe(bea);
+    const member = { user: (await signedInAs(signedIn)) as never, cookie: cookieOf(signedIn) } as Session;
+    expect((await withKeys("/api/pmpro/sign_ins", { headers: as(member) })).status).toBe(403);
+    expect((await link({ userId: bea, subject: "789" }, member)).status).toBe(403);
+    expect((await withKeys("/api/pmpro/sign_ins")).status).toBe(401);
+  });
+
+  it("answers the icons browsers ask for by their well-known addresses with the workspace's logo, unsupported browsers too", async () => {
+    await setUpWithWordPress();
+    const oldSafari = "Mozilla/5.0 (iPhone; CPU iPhone OS 12_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/12.1.2 Mobile/15E148 Safari/604.1";
+    for (const [path, agent] of [["/favicon.ico", ""], ["/apple-touch-icon.png", ""], ["/apple-touch-icon-precomposed.png", ""], ["/favicon.ico", oldSafari], ["/account/logo?size=small", oldSafari]]) {
+      const icon = await withKeys(path!, agent ? { headers: { "User-Agent": agent } } : {});
+      expect(icon.status, path).toBe(200);
+      expect(icon.headers.get("Content-Type")).toBe("image/png");
+    }
+  });
+});
