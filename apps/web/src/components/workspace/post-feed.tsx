@@ -4,7 +4,7 @@ import { ArrowLeft, ArrowUp } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
 import { usePosts } from "@/hooks/use-posts";
 import { roomPath } from "@/hooks/use-route";
-import { RefusedUnboosts, RoomConnection, type RoomFrames } from "@/hooks/use-room";
+import type { RoomFrames } from "@/hooks/use-room";
 import { isPending, type RoomState } from "@/lib/room-state";
 import type { MessageActions, MessageEditors } from "./message-item";
 import { MessageItem } from "./message-item";
@@ -71,8 +71,6 @@ export function PostFeed({ roomId, roomName, frames, state, me, actions, editing
           </button>
         </div>
       )}
-      <RoomConnection value={state.connections}>
-        <RefusedUnboosts value={state.refusedUnboosts}>
           <div className="mx-auto flex max-w-[760px] flex-col gap-4">
             {alone && (
               <PageLink href={roomPath(roomId)} className="flex items-center gap-1.5 self-start text-sm font-semibold text-link no-underline hover:underline">
@@ -118,8 +116,6 @@ export function PostFeed({ roomId, roomName, frames, state, me, actions, editing
             {feed.loading && <p className="py-2 text-center text-xs text-muted-foreground">Loading posts…</p>}
           </div>
           <div ref={end} aria-hidden className="h-px" />
-        </RefusedUnboosts>
-      </RoomConnection>
     </div>
   );
 }

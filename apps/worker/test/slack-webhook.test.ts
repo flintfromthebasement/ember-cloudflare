@@ -1,4 +1,5 @@
 import { MAX_MESSAGE_HTML_LENGTH, MAX_MESSAGE_LENGTH, type BotAnswer, type BotSettings, type NewWorkspace, type RoomId, type SearchResults } from "@ember/protocol";
+import { MENTION_CONTENT_TYPE, type SpecialMention } from "@ember/richtext";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withoutBotKeys } from "../src/bots/api";
@@ -6,7 +7,7 @@ import { slackMessage } from "../src/bots/slack";
 import { keptCards } from "../src/cards";
 import type { Env } from "../src/env";
 import slackPayloads from "./fixtures/slack_payloads.json";
-import { api, apiWith, connect, cookieOf, createRoom, freshDeploy, objectSql, roomSql, roomStub, sharedD1, shown, workspaceSql, type Session } from "./support";
+import { api, apiWith, connect, cookieOf, createRoom, freshDeploy, objectSql, roomSql, roomStub, searchSql, sharedD1, shown, workspaceSql, type Session } from "./support";
 
 // What a Slack incoming webhook is sent, posted to a room at /rooms/<room id>/<bot key>/slack (bots/slack.ts),
 // so tools that post to Slack can post to Ember, answered as Slack's webhooks answer.
@@ -45,6 +46,12 @@ async function bodiesIn(room: RoomId): Promise<string[]> {
   return ((await roomSql(room, "SELECT body FROM messages WHERE room_id = ? ORDER BY id", room)) as { body: string }[]).map(({ body }) => body);
 }
 
+/** Whom each of `room`'s messages notifies, as it keeps them, oldest first. */
+const notifiedIn = async (room: RoomId) => ((await roomSql(room, "SELECT notifies FROM messages WHERE room_id = ? ORDER BY id", room)) as Array<{ notifies: string | null }>).map(({ notifies }) => notifies);
+
+/** How the room keeps the special mention `name` in a message's body. */
+const stored = (name: SpecialMention) => `<action-text-attachment content-type="${MENTION_CONTENT_TYPE}" sgid="${name}"></action-text-attachment>`;
+
 /** A body its sender holds back until `meanwhile` has run, once the Worker has begun to read it. */
 const heldBack = (text: string, meanwhile: () => Promise<unknown>) =>
   new ReadableStream<Uint8Array>(
@@ -75,10 +82,64 @@ describe("Slack-compatible webhooks", () => {
     expect(message).toMatchObject({
       roomId: general,
       creator: { id: bot.id, name: "Build Bot" },
-      body: '<p>Deploy <strong>finished</strong> 🎉 <a href="https://ci.example.com/builds/42">Build 42</a> for @U024BE7LH @here</p>',
+      body: `<p>Deploy <strong>finished</strong> 🎉 <a href="https://ci.example.com/builds/42">Build 42</a> for @U024BE7LH ${stored("here")}</p>`,
       plainText: "Deploy finished 🎉 Build 42 for @U024BE7LH @here",
       mentions: [],
+      notifies: "here",
     });
+  });
+
+  it("makes its text's <!here>, <!channel> and <!everyone>, labelled or not, the room's special mentions, which notify it as a person's do", async () => {
+    const { administrator, bot, general } = await withBot();
+    const inRoom = await connect(general, administrator);
+    for (const [text, body, notifies] of [
+      ["<!here|here> Standup in 5", `<p>${stored("here")} Standup in 5</p>`, "here"],
+      ["Deploy *failed* <!channel>", `<p>Deploy <strong>failed</strong> ${stored("channel")}</p>`, "channel"],
+      ["<!everyone|@everyone> Lunch is here", `<p>${stored("everyone")} Lunch is here</p>`, "everyone"],
+      // With nothing else to say, as Slack takes it too.
+      ["<!channel>", `<p>${stored("channel")}</p>`, "channel"],
+    ] as const) {
+      expect(await answerTo(bot.key, general, { text })).toEqual(OK);
+      expect((await inRoom.next("message.created")).message).toMatchObject({ body, notifies });
+    }
+    expect(await notifiedIn(general)).toEqual(["here", "channel", "everyone", "channel"]);
+  });
+
+  it("keeps them as the text they show, notifying nobody with them, where the room or the workspace's limits keep them from the bot, as from a member", async () => {
+    const { administrator, bot, general } = await withBot();
+    const inRoom = await connect(general, administrator);
+    const change = async (path: string, changes: unknown) =>
+      expect((await api(path, { method: "PATCH", headers: { Cookie: administrator.cookie }, body: JSON.stringify(changes) })).status).toBe(200);
+    const sent = async (text: string) => {
+      expect(await answerTo(bot.key, general, { text })).toEqual(OK);
+      return (await inRoom.next("message.created")).message;
+    };
+
+    await change(`/api/rooms/${general}`, { channelMentions: false });
+    expect(await sent("<!channel> Deploy failed")).toMatchObject({ body: "<p>@channel Deploy failed</p>", plainText: "@channel Deploy failed" });
+    expect(await sent("<!here> <!channel>")).toMatchObject({ body: "<p>@here @channel</p>", plainText: "@here @channel" });
+    await change(`/api/rooms/${general}`, { channelMentions: true });
+    await change("/api/account", { settings: { restrictChannelMentions: true } });
+    expect(await sent("<!here> <!everyone> Deploy failed")).toMatchObject({ body: `<p>@here ${stored("everyone")} Deploy failed</p>`, notifies: "everyone" });
+    await change("/api/account", { settings: { restrictEveryoneMention: true } });
+    expect((await sent("<!everyone> Deploy failed")).body).toBe("<p>@everyone Deploy failed</p>");
+    expect(await notifiedIn(general)).toEqual([null, null, "everyone", null]);
+  });
+
+  it("keeps the <!here> and <!channel> of its attachments and blocks as text, notifying nobody, as only the text it shows can notify", async () => {
+    const { administrator, bot, general } = await withBot();
+    const inRoom = await connect(general, administrator);
+    for (const payload of [
+      { text: "Deploy failed", attachments: [{ pretext: "<!here>", text: "<!channel> Deploy failed" }] },
+      // Blocks show in place of the text, so its <!channel> shows nowhere.
+      { text: "<!channel> Deploy failed", blocks: [{ type: "section", text: { type: "mrkdwn", text: "<!here> Deploy failed" } }] },
+    ]) {
+      expect(await answerTo(bot.key, general, payload)).toEqual(OK);
+      const { message } = await inRoom.next("message.created");
+      expect(JSON.stringify([message.body, message.cards])).not.toContain(MENTION_CONTENT_TYPE);
+      expect(message.notifies).toBeUndefined();
+    }
+    expect(await notifiedIn(general)).toEqual([null, null]);
   });
 
   it("posts as the bot, to the room its address names, whatever name, icon, channel or thread the payload asks for", async () => {
@@ -465,6 +526,19 @@ describe("Bot cards", () => {
     expect(found.matches.map(({ message: { id, cards } }) => ({ id, cards }))).toEqual([{ id: message.id, cards: message.cards }]);
   });
 
+  it("tells the search index whether cards have a link in time proportional to their size", { timeout: 60_000 }, async () => {
+    const { bot, general } = await withBot();
+    // Nearly all that a message's cards can hold, in alt text, which a card keeps as it's written: `<a ` over and over, none of them a tag.
+    const images = Array.from({ length: 32 }, (_, index) => ({ type: "image", image_url: `https://example.com/${index}.png`, alt_text: "<a ".repeat(1000) }));
+    const started = performance.now();
+    for (let sent = 0; sent < 5; sent++) expect(await answerTo(bot.key, general, { blocks: [{ type: "context", elements: images }] })).toEqual(OK);
+    await vi.waitFor(async () => expect(await roomSql(general, "SELECT seq FROM unindexed_messages WHERE room_id = ?", general)).toEqual([]), { timeout: 50_000 });
+    // Under a second here; reading on from each `<a ` to the end of the cards took seconds a message.
+    expect(performance.now() - started).toBeLessThan(5_000);
+    // The links they have are their images' addresses.
+    expect(await searchSql("SELECT has_link FROM search_messages WHERE room_id = ?", general)).toEqual(Array.from({ length: 5 }, () => ({ has_link: 1 })));
+  });
+
   it("leaves out links, images and icons that aren't web addresses on a named host, keeping the rest of the card, and email links in its text", async () => {
     const { message } = await postedCards({
       attachments: [
@@ -749,6 +823,12 @@ describe("Bot cards", () => {
     );
   });
 
+  it("reads a markdown block's quotes a hundred deep, and what would quote it deeper as text, rather than running out of stack", async () => {
+    const { message } = await postedCards({ blocks: [{ type: "markdown", text: `${">".repeat(5_000)} deep` }] });
+    const html = `${"<blockquote>".repeat(100)}<p>${"&gt;".repeat(4_900)} deep</p>${"</blockquote>".repeat(100)}`;
+    expect(message.cards).toEqual([{ source: "blocks", parts: [{ kind: "text", html }] }]);
+  });
+
   it("shows what tools send Slack as Slack shows it: Alertmanager's, Grafana's, GitLab's, Gitea's and Uptime Kuma's alerts, and Block Kit's examples", async () => {
     // Written from each tool's code (fixtures/README.md), with the message the room makes of each.
     const { administrator, bot, general } = await withBot();
@@ -760,18 +840,218 @@ describe("Bot cards", () => {
     }
   });
 
+  it("shows a Statuspage incident as a card in its impact's color, which turns green once it's resolved", async () => {
+    // As Atlassian's docs show a webhook's incident, its updates latest first.
+    const { administrator, bot, general } = await withBot();
+    const inRoom = await connect(general, administrator);
+    const incident = {
+      name: "Elevated API errors <EU>",
+      status: "identified",
+      impact: "major",
+      shortlink: "https://stspg.io/abc123",
+      updated_at: "2026-11-13T10:05:00Z",
+      components: [{ name: "API", status: "partial_outage" }],
+      incident_updates: [
+        {
+          status: "identified",
+          body: "We've found the cause.\nA fix is rolling out.",
+          display_at: "2026-11-13T10:05:00Z",
+          affected_components: [
+            { code: "a1", name: "API", old_status: "operational", new_status: "partial_outage" },
+            { code: "w1", name: "Webhooks", old_status: "operational", new_status: "degraded_performance" },
+          ],
+        },
+        { status: "investigating", body: "We're looking into it.", display_at: "2026-11-13T10:00:00Z" },
+      ],
+    };
+    const meta = { unsubscribe: "https://status.example.com/?unsubscribe=x", documentation: "https://help.statuspage.io/" };
+    const page = { id: "p1", status_indicator: "major", status_description: "Partial System Outage" };
+    expect(await answerTo(bot.key, general, { meta, page, incident })).toEqual(OK);
+
+    const { message } = await inRoom.next("message.created");
+    expect(message.body).toBe("");
+    expect(message.cards).toEqual([
+      {
+        source: "attachment",
+        color: "#e67e22",
+        parts: [
+          { kind: "title", text: "Elevated API errors <EU>", href: "https://stspg.io/abc123" },
+          { kind: "text", html: "<p>We've found the cause.<br>A fix is rolling out.</p>" },
+          {
+            kind: "fields",
+            fields: [
+              { title: "Status", html: "<p>Identified</p>", short: true },
+              { title: "Impact", html: "<p>Major</p>", short: true },
+              { title: "Components", html: "<p>API (Partial outage), Webhooks (Degraded performance)</p>", short: false },
+            ],
+          },
+          { kind: "footer", at: Date.parse("2026-11-13T10:05:00Z") / 1000 },
+        ],
+      },
+    ]);
+
+    // Cloudflare's status page sends no page, and an update without its components.
+    const resolved = { ...incident, status: "resolved", incident_updates: [{ status: "resolved", body: "Fixed.", created_at: "2026-11-13T11:00:00Z" }] };
+    expect(await answerTo(bot.key, general, { meta, incident: resolved })).toEqual(OK);
+    const { message: later } = await inRoom.next("message.created");
+    expect(later.cards?.[0]).toMatchObject({ color: "#2fcc66" });
+    expect(later.cards?.[0]?.parts).toContainEqual({
+      kind: "fields",
+      fields: [
+        { title: "Status", html: "<p>Resolved</p>", short: true },
+        { title: "Impact", html: "<p>Major</p>", short: true },
+        { title: "Components", html: "<p>API (Partial outage)</p>", short: false },
+      ],
+    });
+  });
+
+  it("shows Cloudflare's status page's incidents and maintenances, with their latest update, a maintenance in blue with its window", async () => {
+    // As https://www.cloudflarestatus.com/docs/notifications shows its generic webhook's body.
+    const { administrator, bot, general } = await withBot();
+    const inRoom = await connect(general, administrator);
+    const meta = { rule_id: "pol_1", rule_name: "All", destination_id: "ch_1", destination_name: "Ember", unsubscribe: "https://www.cloudflarestatus.com/notifications/unsubscribe?token=t" };
+    const incident = {
+      name: "Elevated API Errors",
+      status: "investigating",
+      impact: "major",
+      incident_type: "incident",
+      notification_type: "new",
+      shortlink: "https://www.cloudflarestatus.com/incidents/abc123",
+      scheduled_for: null,
+      scheduled_until: null,
+      updated_at: "2026-05-15T10:00:00Z",
+      components: [{ id: "c1", name: "API" }, { id: "c2", name: "Workers KV" }],
+      latest_update: { id: "u1", status: "investigating", body: "We are investigating elevated error rates in our EU region.", created_at: "2026-05-15T10:00:00Z" },
+    };
+    expect(await answerTo(bot.key, general, { meta, incident })).toEqual(OK);
+    const { message } = await inRoom.next("message.created");
+    expect(message.cards).toEqual([
+      {
+        source: "attachment",
+        color: "#e67e22",
+        parts: [
+          { kind: "title", text: "Elevated API Errors", href: "https://www.cloudflarestatus.com/incidents/abc123" },
+          { kind: "text", html: "<p>We are investigating elevated error rates in our EU region.</p>" },
+          {
+            kind: "fields",
+            fields: [
+              { title: "Status", html: "<p>Investigating</p>", short: true },
+              { title: "Impact", html: "<p>Major</p>", short: true },
+              { title: "Components", html: "<p>API, Workers KV</p>", short: false },
+            ],
+          },
+          { kind: "footer", at: Date.parse("2026-05-15T10:00:00Z") / 1000 },
+        ],
+      },
+    ]);
+
+    const maintenance = {
+      ...incident,
+      name: "Scheduled maintenance in AMS",
+      incident_type: "maintenance",
+      impact: "none",
+      status: "scheduled",
+      scheduled_for: "2026-05-20T02:00:00Z",
+      scheduled_until: "2026-05-20T06:00:00Z",
+      latest_update: { status: "scheduled", body: "Traffic might be re-routed.", created_at: "2026-05-15T12:00:00Z" },
+    };
+    expect(await answerTo(bot.key, general, { meta, incident: maintenance })).toEqual(OK);
+    const { message: scheduled } = await inRoom.next("message.created");
+    expect(scheduled.cards?.[0]).toMatchObject({ color: "#3498db" });
+    expect(scheduled.cards?.[0]?.parts).toContainEqual({
+      kind: "fields",
+      fields: [
+        { title: "Status", html: "<p>Scheduled</p>", short: true },
+        { title: "Window", html: "<p>2026-05-20 02:00 UTC – 2026-05-20 06:00 UTC</p>", short: false },
+        { title: "Components", html: "<p>API, Workers KV</p>", short: false },
+      ],
+    });
+
+    expect(await answerTo(bot.key, general, { meta, incident: { ...maintenance, status: "completed", latest_update: { status: "completed", body: "Done." } } })).toEqual(OK);
+    const { message: completed } = await inRoom.next("message.created");
+    expect(completed.cards?.[0]).toMatchObject({ color: "#2fcc66" });
+  });
+
+  it("shows a Statuspage component's change of status as a line in its new status's color", async () => {
+    const { administrator, bot, general } = await withBot();
+    const inRoom = await connect(general, administrator);
+    const payload = {
+      meta: { unsubscribe: "https://status.example.com/?unsubscribe=x" },
+      page: { id: "p1", status_indicator: "none", status_description: "All Systems Operational" },
+      component_update: { created_at: "2026-11-13T11:00:00Z", new_status: "operational", old_status: "major_outage", id: "u1", component_id: "c1" },
+      component: { created_at: "2026-01-01T00:00:00Z", id: "c1", name: "API & Webhooks", status: "operational" },
+    };
+    expect(await answerTo(bot.key, general, payload)).toEqual(OK);
+
+    const { message } = await inRoom.next("message.created");
+    expect(message.cards).toEqual([
+      { source: "attachment", color: "#2fcc66", parts: [{ kind: "text", html: "<p><strong>API &amp; Webhooks</strong>: Major outage → Operational</p>" }] },
+    ]);
+    expect(message.plainText).toBe("API & Webhooks: Major outage → Operational");
+    expect(await answerTo(bot.key, general, { meta: {}, incident: {} })).toEqual(refused(400, "no_text"));
+  });
+
+  it("shows a Statuspage update's line breaks, those githubstatus.com writes in HTML too, any other tag as its text, and a postmortem's Markdown", async () => {
+    const { administrator, bot, general } = await withBot();
+    const inRoom = await connect(general, administrator);
+    const meta = { unsubscribe: "https://status.example.com/?unsubscribe=x" };
+    // As githubstatus.com writes an update, whose `<br />` Statuspage shows as a line break.
+    const resolved = { status: "resolved", body: 'Copilot is available again.<br /><br />Calls using `<Gather input="speech">` failed.<BR>Fixed.', display_at: "2026-11-18T09:34:07Z" };
+    const incident = { name: "Disruption with some GitHub services", status: "resolved", impact: "minor", incident_updates: [resolved] };
+    expect(await answerTo(bot.key, general, { meta, incident })).toEqual(OK);
+    const { message } = await inRoom.next("message.created");
+    expect(message.cards?.[0]?.parts).toContainEqual({ kind: "text", html: '<p>Copilot is available again.<br><br>Calls using `&lt;Gather input="speech"&gt;` failed.<br>Fixed.</p>' });
+
+    // A postmortem's update, which Statuspage shows as Markdown, and which says no time it's shown at.
+    const postmortem = { status: "postmortem", body: "### Summary\n\nJobs were **delayed**.\n\n- Retried\n- Fixed", display_at: null, created_at: "2026-11-19T18:24:30Z" };
+    expect(await answerTo(bot.key, general, { meta, incident: { ...incident, status: "postmortem", incident_updates: [postmortem, resolved] } })).toEqual(OK);
+    const { message: published } = await inRoom.next("message.created");
+    expect(published.cards).toEqual([
+      {
+        source: "attachment",
+        color: "#2fcc66",
+        parts: [
+          { kind: "title", text: "Disruption with some GitHub services" },
+          { kind: "text", html: "<div><h4>Summary</h4></div><p>Jobs were <strong>delayed</strong>.</p><ul><li>Retried</li><li>Fixed</li></ul>" },
+          {
+            kind: "fields",
+            fields: [
+              { title: "Status", html: "<p>Postmortem</p>", short: true },
+              { title: "Impact", html: "<p>Minor</p>", short: true },
+            ],
+          },
+          { kind: "footer", at: Date.parse("2026-11-19T18:24:30Z") / 1000 },
+        ],
+      },
+    ]);
+
+    // An impact or status that names one of every object's properties, such as `constructor`, has no color.
+    expect(slackMessage({ meta, incident: { name: "Odd", impact: "constructor" } })).toEqual({
+      markup: "",
+      cards: [{ source: "attachment", parts: [{ kind: "title", text: "Odd" }, { kind: "fields", fields: [{ title: "Impact", html: "<p>Constructor</p>", short: true }] }] }],
+    });
+    expect(slackMessage({ meta, component_update: { new_status: "__proto__" }, component: { name: "API" } })).toEqual({
+      markup: "",
+      cards: [{ source: "attachment", parts: [{ kind: "text", html: "<p><strong>API</strong>: Proto</p>" }] }],
+    });
+  });
+
   it("answers no_text when neither text nor cards show anything, and msg_too_long for cards longer than a message's markup can be, text and cards longer than a message, or more Markdown than Slack takes", async () => {
     const { bot, general } = await withBot();
     expect(await answerTo(bot.key, general, { attachments: [{ color: "good" }, { fallback: " ", footer: " " }] })).toEqual(refused(400, "no_text"));
     // Each escaped ampersand takes five characters.
     const attachments = Array.from({ length: 25 }, () => ({ text: "&".repeat(900) }));
     expect(await answerTo(bot.key, general, { attachments })).toEqual(refused(400, "msg_too_long"));
-    const long = [{ text: "x".repeat(6000) }, { text: "y".repeat(6000) }];
+    const long = [{ text: "x".repeat(24_000) }, { text: "y".repeat(24_000) }];
     expect(await answerTo(bot.key, general, { attachments: long })).toEqual(refused(400, "msg_too_long"));
     expect(await answerTo(bot.key, general, { text: "Hi", attachments: long })).toEqual(refused(400, "msg_too_long"));
     // Slack takes 12,000 characters of Markdown across a payload's markdown blocks, its attachments' too.
     const markdown = (length: number) => ({ type: "markdown", text: "x".repeat(length) });
     expect(await answerTo(bot.key, general, { blocks: [markdown(6000)], attachments: [{ blocks: [markdown(6001)] }] })).toEqual(refused(400, "msg_too_long"));
+    // Within that, a table whose rows each write a cell of the header's 1,500 reads as more markup than a card's part
+    // holds, so the card shows nothing, and the payload nothing else.
+    const table = [`|${"h|".repeat(1_500)}`, `|${"-|".repeat(1_500)}`, ...Array<string>(2_990).fill("a")].join("\n");
+    expect(await answerTo(bot.key, general, { blocks: [{ type: "markdown", text: table }] })).toEqual(refused(400, "no_text"));
     expect(await bodiesIn(general)).toEqual([]);
 
     expect(await answerTo(bot.key, general, { blocks: [markdown(6000)], attachments: [{ blocks: [markdown(3000)] }] })).toEqual(OK);

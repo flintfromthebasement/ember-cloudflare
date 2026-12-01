@@ -12,16 +12,24 @@ const EMBER: Account = {
   hideTranslationButtons: true,
   customStyles: "",
   restrictRoomCreation: false,
+  restrictChannelMentions: false,
+  restrictEveryoneMention: false,
+  warnBeforeNotifying: true,
   logo: null,
   customDomain: null,
   joinLink: true,
   openSignUp: false,
   memberfulJoin: false,
   memberfulSignIn: false,
+  ssoJoin: false,
+  ssoSignIn: false,
   emailDomainSignUp: false,
   emailDomains: [],
   navigationIcons: {},
   huddles: false,
+  huddleCameras: true,
+  huddleScreens: true,
+  huddleVideo: "hd",
 };
 
 /** How a new workspace sends email: with the binding wrangler.jsonc declares, from no address yet. */
@@ -141,7 +149,7 @@ describe("Sending email", () => {
     const { user, onClose } = showSetup(NEW_EMAIL);
     const setup = await dialog("Set up email");
     expect(within(setup).getByRole("heading", { name: "Set up email" })).toHaveFocus();
-    expect(setup).toHaveAccessibleDescription("Ember emails invitations, the links people at your email domains join with, and codes to reset a forgotten password. Choose what sends them.");
+    expect(setup).toHaveAccessibleDescription("Ember emails invitations, the links people at your email domains join with, and codes to reset a forgotten password or sign in. Choose what sends them.");
     expect(choice("Resend")).not.toBeChecked();
     expect(choice("Resend")).toHaveAccessibleDescription(
       "Free for up to 100 emails a day, and 3,000 a month, whatever your Cloudflare plan. It takes a Resend account, and a domain to send from.",
@@ -227,6 +235,16 @@ describe("Sending email", () => {
     expect(keyField()).toHaveValue(RESEND_KEY);
     expect(button("Continue")).toBeEnabled();
     expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it("keeps the API key out of its field's value attribute, where custom CSS could read it", async () => {
+    serve(NEW_EMAIL);
+    const { user } = showSetup(NEW_EMAIL);
+    await user.click(await screen.findByRole("radio", { name: "Resend" }));
+    await user.click(button("Continue"));
+    await user.type(await screen.findByRole("textbox", { name: "API key" }), RESEND_KEY);
+    expect(keyField()).toHaveValue(RESEND_KEY);
+    expect(keyField()).not.toHaveAttribute("value");
   });
 
   it("can't be closed while it checks a key, and says Checking…", async () => {

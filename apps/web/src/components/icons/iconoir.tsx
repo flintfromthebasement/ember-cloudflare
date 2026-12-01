@@ -157,6 +157,17 @@ export function BellOff(props: IconoirIconProps) {
   );
 }
 
+export function Bold(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="bold" {...props}>
+      <path
+        d="M12 11.6667H8M12 11.6667C12 11.6667 15.3333 11.6667 15.3333 8.33333C15.3333 5.00002 12 5 12 5C12 5 12 5 12 5H8.6C8.26863 5 8 5.26863 8 5.6V11.6667M12 11.6667C12 11.6667 16 11.6667 16 15.3333C16 19 12 19 12 19C12 19 12 19 12 19H8.6C8.26863 19 8 18.7314 8 18.4V11.6667"
+        {...OUTLINE}
+      />
+    </IconoirIcon>
+  );
+}
+
 export function Box(props: IconoirIconProps) {
   return (
     <IconoirIcon name="box" {...props}>
@@ -255,6 +266,15 @@ export function CheckCircle(props: IconoirIconProps) {
   );
 }
 
+export function Clock(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="clock" {...props}>
+      <path d="M12 6L12 12L18 12" {...LINE} />
+      <path d="M12 22C17.5228 22 22 17.5228 22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22Z" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
 export function ClockRotateRight(props: IconoirIconProps) {
   return (
     <IconoirIcon name="clock-rotate-right" {...props}>
@@ -264,6 +284,61 @@ export function ClockRotateRight(props: IconoirIconProps) {
         {...LINE}
       />
       <path d="M17 16H21.4C21.7314 16 22 16.2686 22 16.6V21" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
+export function Code(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="code" {...props}>
+      <path d="M13.5 6L10 18.5" {...LINE} />
+      <path d="M6.5 8.5L3 12L6.5 15.5" {...LINE} />
+      <path d="M17.5 8.5L21 12L17.5 15.5" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
+export function CodeBrackets(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="code-brackets" {...props}>
+      <path
+        d="M9.00001 21L8.00001 21C6.89544 21 6.00001 20.1057 6.00001 19.0011C6.00001 17.4501 6.00001 15.3443 6 14C6 13 4.5 12 4.5 12C4.5 12 6.00001 11 6.00001 10C6.00001 8.827 6.00001 6.62207 6.00001 4.99914C6.00001 3.89457 6.89544 3 8.00001 3L9.00001 3"
+        {...LINE}
+      />
+      <path
+        d="M15 21L16 21C17.1046 21 18 20.1057 18 19.0011C18 17.4501 18 15.3443 18 14C18 13 19.5 12 19.5 12C19.5 12 18 11 18 10C18 8.827 18 6.62207 18 4.99914C18 3.89457 17.1046 3 16 3L15 3"
+        {...LINE}
+      />
+    </IconoirIcon>
+  );
+}
+
+export function CodeBracketsSquare(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="code-brackets-square" {...props}>
+      <path
+        d="M10 17L9.33334 17C8.22877 17 7.33334 16.1047 7.33334 15.0002C7.33334 14.3284 7.33334 13.6211 7.33333 13.1111C7.33333 12.5556 6 12 6 12C6 12 7.33333 11.4444 7.33334 10.8889C7.33334 10.4359 7.33334 9.70586 7.33334 8.99998C7.33334 7.89541 8.22877 7 9.33334 7L10 7"
+        {...LINE}
+      />
+      <path
+        d="M14 17L14.6667 17C15.7712 17 16.6667 16.1047 16.6667 15.0002C16.6667 14.3284 16.6667 13.6211 16.6667 13.1111C16.6667 12.5556 18 12 18 12C18 12 16.6667 11.4444 16.6667 10.8889C16.6667 10.4359 16.6667 9.70586 16.6667 8.99998C16.6667 7.89541 15.7712 7 14.6667 7L14 7"
+        {...LINE}
+      />
+      <path
+        d="M21 3.6V20.4C21 20.7314 20.7314 21 20.4 21H3.6C3.26863 21 3 20.7314 3 20.4V3.6C3 3.26863 3.26863 3 3.6 3H20.4C20.7314 3 21 3.26863 21 3.6Z"
+        {...LINE}
+      />
+    </IconoirIcon>
+  );
+}
+
+export function Collapse(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="collapse" {...props}>
+      <path d="M20 20L15 15M15 15V19M15 15H19" {...LINE} />
+      <path d="M4 20L9 15M9 15V19M9 15H5" {...LINE} />
+      <path d="M20 4L15 9M15 9V5M15 9H19" {...LINE} />
+      <path d="M4 4L9 9M9 9V5M9 9H5" {...LINE} />
     </IconoirIcon>
   );
 }
@@ -404,6 +479,17 @@ export function Emoji(props: IconoirIconProps) {
   );
 }
 
+export function Expand(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="expand" {...props}>
+      <path d="M9 9L4 4M4 4V8M4 4H8" {...LINE} />
+      <path d="M15 9L20 4M20 4V8M20 4H16" {...LINE} />
+      <path d="M9 15L4 20M4 20V16M4 20H8" {...LINE} />
+      <path d="M15 15L20 20M20 20V16M20 20H16" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
 export function Eye(props: IconoirIconProps) {
   return (
     <IconoirIcon name="eye" {...props}>
@@ -507,6 +593,18 @@ export function Home(props: IconoirIconProps) {
   );
 }
 
+export function HSquare(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="h-square" {...props}>
+      <path
+        d="M21 3.6V20.4C21 20.7314 20.7314 21 20.4 21H3.6C3.26863 21 3 20.7314 3 20.4V3.6C3 3.26863 3.26863 3 3.6 3H20.4C20.7314 3 21 3.26863 21 3.6Z"
+        {...LINE}
+      />
+      <path d="M10 8V12M10 16V12M10 12H14M14 12L14 8M14 12L14 16" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
 export function Internet(props: IconoirIconProps) {
   return (
     <IconoirIcon name="internet" {...props}>
@@ -521,6 +619,14 @@ export function Internet(props: IconoirIconProps) {
         clipRule="evenodd"
         stroke="currentColor"
       />
+    </IconoirIcon>
+  );
+}
+
+export function Italic(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="italic" {...props}>
+      <path d="M11 5L14 5M17 5L14 5M14 5L10 19M10 19L7 19M10 19L13 19" {...LINE} />
     </IconoirIcon>
   );
 }
@@ -548,6 +654,19 @@ export function Link(props: IconoirIconProps) {
         d="M10 11.9976C10 14.4893 12.317 16.9952 15.1429 16.9952C15.4776 16.9952 16.581 16.9952 16.8571 16.9952C19.6975 16.9952 22 14.7577 22 11.9976C22 9.6192 20.2903 7.62884 18 7.12383C17.6324 7.04278 17.2499 6.99999 16.8571 6.99999"
         {...LINE}
       />
+    </IconoirIcon>
+  );
+}
+
+export function List(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="list" {...props}>
+      <path d="M8 6L20 6" {...LINE} />
+      <path d="M4 6.01L4.01 5.99889" {...LINE} />
+      <path d="M4 12.01L4.01 11.9989" {...LINE} />
+      <path d="M4 18.01L4.01 17.9989" {...LINE} />
+      <path d="M8 12L20 12" {...LINE} />
+      <path d="M8 18L20 18" {...LINE} />
     </IconoirIcon>
   );
 }
@@ -639,6 +758,18 @@ export function Minus(props: IconoirIconProps) {
   );
 }
 
+export function ModernTv(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="modern-tv" {...props}>
+      <path d="M7 21L17 21" {...LINE} />
+      <path
+        d="M2 16.4V3.6C2 3.26863 2.26863 3 2.6 3H21.4C21.7314 3 22 3.26863 22 3.6V16.4C22 16.7314 21.7314 17 21.4 17H2.6C2.26863 17 2 16.7314 2 16.4Z"
+        {...OUTLINE}
+      />
+    </IconoirIcon>
+  );
+}
+
 export function MoreHoriz(props: IconoirIconProps) {
   return (
     <IconoirIcon name="more-horiz" {...props}>
@@ -708,6 +839,31 @@ export function NavArrowRight(props: IconoirIconProps) {
   );
 }
 
+export function NavArrowUp(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="nav-arrow-up" {...props}>
+      <path d="M6 15L12 9L18 15" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
+export function NumberedListLeft(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="numbered-list-left" {...props}>
+      <path d="M9 5L21 5" {...LINE} />
+      <path d="M5 7L5 3L3.5 4.5" {...LINE} />
+      <path
+        d="M5.5 14L3.5 14L5.40471 11.0371C5.46692 10.9403 5.50215 10.8268 5.47709 10.7145C5.41935 10.4557 5.216 10 4.5 10C3.50001 10 3.5 10.8889 3.5 10.8889C3.5 10.8889 3.5 10.8889 3.5 10.8889L3.5 11.1111"
+        {...LINE}
+      />
+      <path d="M4 19L4.5 19C5.05228 19 5.5 19.4477 5.5 20V20C5.5 20.5523 5.05228 21 4.5 21L3.5 21" {...LINE} />
+      <path d="M3.5 17L5.5 17L4 19" {...LINE} />
+      <path d="M9 12L21 12" {...LINE} />
+      <path d="M9 19L21 19" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
 export function Page(props: IconoirIconProps) {
   return (
     <IconoirIcon name="page" {...props}>
@@ -735,6 +891,38 @@ export function Palette(props: IconoirIconProps) {
       <path d="M8 8.01L8.01 7.99889" {...LINE} />
       <path d="M12 6.01L12.01 5.99889" {...LINE} />
       <path d="M16 8.01L16.01 7.99889" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
+export function PauseSolid(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="pause-solid" strokeWidth={undefined} {...props}>
+      <path
+        d="M6 18.4V5.6C6 5.26863 6.26863 5 6.6 5H9.4C9.73137 5 10 5.26863 10 5.6V18.4C10 18.7314 9.73137 19 9.4 19H6.6C6.26863 19 6 18.7314 6 18.4Z"
+        fill="currentColor"
+        {...OUTLINE}
+      />
+      <path
+        d="M14 18.4V5.6C14 5.26863 14.2686 5 14.6 5H17.4C17.7314 5 18 5.26863 18 5.6V18.4C18 18.7314 17.7314 19 17.4 19H14.6C14.2686 19 14 18.7314 14 18.4Z"
+        fill="currentColor"
+        {...OUTLINE}
+      />
+    </IconoirIcon>
+  );
+}
+
+export function PlaySolid(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="play-solid" strokeWidth={undefined} {...props}>
+      <path
+        d="M6.90588 4.53682C6.50592 4.2998 6 4.58808 6 5.05299V18.947C6 19.4119 6.50592 19.7002 6.90588 19.4632L18.629 12.5162C19.0211 12.2838 19.0211 11.7162 18.629 11.4838L6.90588 4.53682Z"
+        fill="currentColor"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </IconoirIcon>
   );
 }
@@ -794,6 +982,21 @@ export function QrCode(props: IconoirIconProps) {
   );
 }
 
+export function Quote(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="quote" {...props}>
+      <path
+        d="M10 12H5C4.44772 12 4 11.5523 4 11V7.5C4 6.94772 4.44772 6.5 5 6.5H9C9.55228 6.5 10 6.94772 10 7.5V12ZM10 12C10 14.5 9 16 6 17.5"
+        {...ROUND_ENDS}
+      />
+      <path
+        d="M20 12H15C14.4477 12 14 11.5523 14 11V7.5C14 6.94772 14.4477 6.5 15 6.5H19C19.5523 6.5 20 6.94772 20 7.5V12ZM20 12C20 14.5 19 16 16 17.5"
+        {...ROUND_ENDS}
+      />
+    </IconoirIcon>
+  );
+}
+
 export function QuoteMessage(props: IconoirIconProps) {
   return (
     <IconoirIcon name="quote-message" {...props}>
@@ -818,6 +1021,20 @@ export function RefreshDouble(props: IconoirIconProps) {
   );
 }
 
+export function RotateCameraRight(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="rotate-camera-right" {...props}>
+      <path d="M22.0028 3V7.49704C22.0028 7.77482 21.7776 8 21.4998 8V8C21.2999 8 21.12 7.88104 21.034 7.70059C19.4262 4.32948 15.9866 2 12.0028 2C6.81746 2 2.55391 5.94668 2.05219 11" {...LINE} />
+      <path
+        d="M6 16.4V9.39365C6 9.06228 6.26863 8.79365 6.6 8.79365H7.77283C7.97677 8.79365 8.16674 8.69006 8.2772 8.51863L9.7228 6.27502C9.83326 6.10359 10.0232 6 10.2272 6H13.7728C13.9768 6 14.1667 6.10359 14.2772 6.27502L15.7228 8.51863C15.8333 8.69006 16.0232 8.79365 16.2272 8.79365H17.4C17.7314 8.79365 18 9.06228 18 9.39365V16.4C18 16.7314 17.7314 17 17.4 17H6.6C6.26863 17 6 16.7314 6 16.4Z"
+        {...LINE}
+      />
+      <path d="M12 14C13.1046 14 14 13.1046 14 12C14 10.8954 13.1046 10 12 10C10.8954 10 10 10.8954 10 12C10 13.1046 10.8954 14 12 14Z" {...LINE} />
+      <path d="M2.05078 21V16.503C2.05078 16.2252 2.27596 16 2.55374 16V16C2.75366 16 2.93357 16.119 3.01963 16.2994C4.62737 19.6705 8.06703 22 12.0508 22C17.2361 22 21.4997 18.0533 22.0014 13" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
 export function Search(props: IconoirIconProps) {
   return (
     <IconoirIcon name="search" {...props}>
@@ -826,6 +1043,15 @@ export function Search(props: IconoirIconProps) {
         d="M3 11C3 15.4183 6.58172 19 11 19C13.213 19 15.2161 18.1015 16.6644 16.6493C18.1077 15.2022 19 13.2053 19 11C19 6.58172 15.4183 3 11 3C6.58172 3 3 6.58172 3 11Z"
         {...LINE}
       />
+    </IconoirIcon>
+  );
+}
+
+export function Send(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="send" {...props}>
+      <path d="M22 12L3 20L6.5625 12L3 4L22 12Z" {...LINE} />
+      <path d="M6.5 12L22 12" {...LINE} />
     </IconoirIcon>
   );
 }
@@ -863,6 +1089,18 @@ export function ShareIos(props: IconoirIconProps) {
   );
 }
 
+export function SlashSquare(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="slash-square" {...props}>
+      <path
+        d="M21 3.6V20.4C21 20.7314 20.7314 21 20.4 21H3.6C3.26863 21 3 20.7314 3 20.4V3.6C3 3.26863 3.26863 3 3.6 3H20.4C20.7314 3 21 3.26863 21 3.6Z"
+        {...LINE}
+      />
+      <path d="M10 16L14 8" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
 export function SmartphoneDevice(props: IconoirIconProps) {
   return (
     <IconoirIcon name="smartphone-device" {...props}>
@@ -883,6 +1121,58 @@ export function Sort(props: IconoirIconProps) {
       <path d="M6 6H2" {...LINE} />
       <path d="M12 18H2" {...LINE} />
       <path d="M19 20V4M19 20L22 17M19 20L16 17M19 4L22 7M19 4L16 7" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
+export function SoundHighSolid(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="sound-high-solid" {...props}>
+      <path
+        d="M16.9697 6.96967C17.2626 6.67678 17.7374 6.67678 18.0303 6.96967L17.5 7.5C18.0303 6.96967 18.0306 6.96989 18.0308 6.97012L18.0313 6.9706L18.0323 6.97168L18.0349 6.97426L18.0416 6.98113L18.0613 7.00165C18.0771 7.01833 18.0982 7.04101 18.1237 7.06959C18.1747 7.1267 18.2439 7.20756 18.325 7.31121C18.487 7.51816 18.6983 7.8181 18.9084 8.20336C19.3286 8.97364 19.75 10.0966 19.75 11.5C19.75 12.9034 19.3286 14.0264 18.9084 14.7966C18.6983 15.1819 18.487 15.4818 18.325 15.6888C18.2439 15.7924 18.1747 15.8733 18.1237 15.9304C18.0982 15.959 18.0771 15.9817 18.0613 15.9984L18.0416 16.0189L18.0349 16.0257L18.0323 16.0283L18.0313 16.0294L18.0308 16.0299C18.0306 16.0301 18.0303 16.0303 17.5207 15.5207L18.0303 16.0303C17.7374 16.3232 17.2626 16.3232 16.9697 16.0303C16.6776 15.7383 16.6768 15.2654 16.9671 14.9723C16.9679 14.9714 16.9688 14.9705 16.9697 14.9697L17.5 15.5C16.9697 14.9697 16.9695 14.9699 16.9693 14.9701L16.9689 14.9705L16.9682 14.9711L16.9673 14.9721L16.9724 14.9667C16.9786 14.9602 16.9897 14.9482 17.0052 14.9309C17.0362 14.8962 17.0842 14.8404 17.1437 14.7643C17.263 14.6119 17.4267 14.3806 17.5916 14.0784C17.9214 13.4736 18.25 12.5966 18.25 11.5C18.25 10.4034 17.9214 9.52636 17.5916 8.92164C17.4267 8.6194 17.263 8.38809 17.1437 8.23567C17.0842 8.15963 17.0362 8.10377 17.0052 8.06908C16.9897 8.05176 16.9786 8.03978 16.9724 8.03326L16.9671 8.02774C16.6768 7.73464 16.6776 7.2617 16.9697 6.96967Z"
+        fillRule="evenodd"
+        clipRule="evenodd"
+        fill="currentColor"
+      />
+      <path
+        d="M19.9697 3.96967C20.2626 3.67678 20.7374 3.67678 21.0303 3.96967L20.5 4.5C21.0303 3.96967 21.0306 3.96991 21.0308 3.97017L21.0314 3.97072L21.0327 3.972L21.0359 3.97527L21.045 3.98462C21.0523 3.9921 21.0619 4.00207 21.0736 4.01451C21.0971 4.03939 21.1292 4.0742 21.1688 4.11882C21.2478 4.20802 21.3566 4.33662 21.4851 4.50365C21.7419 4.83749 22.0786 5.32653 22.4137 5.96319C23.0845 7.23773 23.75 9.10689 23.75 11.5C23.75 13.8931 23.0845 15.7623 22.4137 17.0368C22.0786 17.6735 21.7419 18.1625 21.4851 18.4963C21.3566 18.6634 21.2478 18.792 21.1688 18.8812C21.1292 18.9258 21.0971 18.9606 21.0736 18.9855C21.0619 18.9979 21.0523 19.0079 21.045 19.0154L21.0359 19.0247L21.0327 19.028L21.0314 19.0293L21.0308 19.0298C21.0306 19.0301 21.0303 19.0303 20.5 18.5L21.0303 19.0303C20.7374 19.3232 20.2626 19.3232 19.9697 19.0303C19.6771 18.7378 19.6768 18.2636 19.9687 17.9706C19.9688 17.9706 19.9689 17.9705 19.969 17.9704L19.9689 17.9705L19.9687 17.9706L19.9683 17.9711L19.9678 17.9716C19.9679 17.9714 19.9684 17.9709 19.9693 17.97L19.9825 17.9562C19.9957 17.9422 20.0173 17.9189 20.0461 17.8864C20.1038 17.8213 20.1903 17.7194 20.2962 17.5818C20.5081 17.3062 20.7964 16.889 21.0863 16.3382C21.6655 15.2377 22.25 13.6069 22.25 11.5C22.25 9.39311 21.6655 7.76227 21.0863 6.66181C20.7964 6.11097 20.5081 5.69376 20.2962 5.41822C20.1903 5.28057 20.1038 5.17869 20.0461 5.1136C20.0173 5.08107 19.9957 5.05777 19.9825 5.04384L19.9693 5.03C19.9683 5.02899 19.9678 5.02845 19.9677 5.02839L19.9683 5.02891L19.9689 5.02951L19.9692 5.02989C19.6768 4.73696 19.6769 4.26242 19.9697 3.96967ZM19.9677 5.02838C19.9677 5.02838 19.9677 5.02838 19.9677 5.02839L19.9677 5.02838Z"
+        fillRule="evenodd"
+        clipRule="evenodd"
+        fill="currentColor"
+      />
+      <path
+        d="M12.0367 3.3964C13.2002 2.62923 14.75 3.46373 14.75 4.85741V19.1431C14.75 20.5368 13.2002 21.3713 12.0367 20.6041L6.03762 16.6487C5.99677 16.6218 5.94892 16.6074 5.9 16.6074H3C1.48122 16.6074 0.25 15.3762 0.25 13.8574V10.1431C0.25 8.62434 1.48122 7.39313 3 7.39313H5.9C5.94892 7.39313 5.99677 7.37877 6.03762 7.35184L12.0367 3.3964Z"
+        fillRule="evenodd"
+        clipRule="evenodd"
+        fill="currentColor"
+      />
+    </IconoirIcon>
+  );
+}
+
+/** Iconoir's file clips it to its own 24px box, which every copy on a page names alike, as it clips nothing. */
+export function SoundOffSolid(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="sound-off-solid" {...props}>
+      <g clipPath="url(#clip0_4223_8258)">
+        <path
+          d="M17.4696 9.46973C17.7625 9.1768 18.2373 9.17675 18.5303 9.46961L20.0003 10.9393L21.4696 9.46973C21.7625 9.1768 22.2373 9.17675 22.5303 9.46961C22.8232 9.76247 22.8232 10.2373 22.5304 10.5303L21.061 12L22.5304 13.4697C22.8232 13.7627 22.8232 14.2375 22.5303 14.5304C22.2373 14.8233 21.7625 14.8232 21.4696 14.5303L20.0003 13.0607L18.5303 14.5304C18.2373 14.8233 17.7625 14.8232 17.4696 14.5303C17.1767 14.2373 17.1768 13.7625 17.4697 13.4696L18.9397 12L17.4697 10.5304C17.1768 10.2375 17.1767 9.76266 17.4696 9.46973Z"
+          fillRule="evenodd"
+          clipRule="evenodd"
+          fill="currentColor"
+        />
+        <path
+          d="M13.0367 3.3964C14.2002 2.62923 15.75 3.46373 15.75 4.85741V19.1431C15.75 20.5368 14.2002 21.3713 13.0367 20.6041L7.03762 16.6487C6.99677 16.6218 6.94892 16.6074 6.9 16.6074H4C2.48122 16.6074 1.25 15.3762 1.25 13.8574V10.1431C1.25 8.62434 2.48122 7.39313 4 7.39313H6.9C6.94892 7.39313 6.99677 7.37877 7.03762 7.35184L13.0367 3.3964Z"
+          fillRule="evenodd"
+          clipRule="evenodd"
+          fill="currentColor"
+        />
+      </g>
+      <defs>
+        <clipPath id="clip0_4223_8258">
+          <rect width="24" height="24" fill="white" />
+        </clipPath>
+      </defs>
     </IconoirIcon>
   );
 }
@@ -925,6 +1215,18 @@ export function StarSolid(props: IconoirIconProps) {
         strokeWidth="1.5"
         strokeLinecap="round"
         strokeLinejoin="round"
+      />
+    </IconoirIcon>
+  );
+}
+
+export function Strikethrough(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="strikethrough" {...props}>
+      <path d="M3 12L21 12" {...LINE} />
+      <path
+        d="M16.2857 3L10.068 3C7.82129 3 6 4.82129 6 7.06797C6 8.81895 7.12044 10.3735 8.78157 10.9272L12 12M6 21H13.932C16.1787 21 18 19.1787 18 16.932C18 16.2409 17.8255 15.5804 17.512 15"
+        {...LINE}
       />
     </IconoirIcon>
   );
@@ -992,6 +1294,32 @@ export function Trash(props: IconoirIconProps) {
   );
 }
 
+export function TriangleFlag(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="triangle-flag" {...props}>
+      <path d="M8 21L8 16M8 16V3.57709C8 3.10699 8.5161 2.81949 8.91581 3.06693L17.7061 8.50854C18.0775 8.73848 18.0866 9.2756 17.7231 9.51793L8 16Z" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
+export function Underline(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="underline" {...props}>
+      <path d="M16 5V11C16 13.2091 14.2091 15 12 15V15C9.79086 15 8 13.2091 8 11V5" {...LINE} />
+      <path d="M6 19L18 19" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
+export function Upload(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="upload" {...props}>
+      <path d="M6 20L18 20" {...LINE} />
+      <path d="M12 16V4M12 4L15.5 7.5M12 4L8.5 7.5" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
 export function User(props: IconoirIconProps) {
   return (
     <IconoirIcon name="user" {...props}>
@@ -1011,6 +1339,39 @@ export function UserPlus(props: IconoirIconProps) {
   );
 }
 
+export function UserXmark(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="user-xmark" {...props}>
+      <path d="M18.6213 12.1213L20.7426 10M22.864 7.87868L20.7426 10M20.7426 10L18.6213 7.87868M20.7426 10L22.864 12.1213" {...LINE} />
+      <path d="M1 20V19C1 15.134 4.13401 12 8 12V12C11.866 12 15 15.134 15 19V20" {...LINE} />
+      <path d="M8 12C10.2091 12 12 10.2091 12 8C12 5.79086 10.2091 4 8 4C5.79086 4 4 5.79086 4 8C4 10.2091 5.79086 12 8 12Z" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
+export function VideoCamera(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="video-camera" {...props}>
+      <path
+        d="M15 12V16.4C15 16.7314 14.7314 17 14.4 17H3.6C3.26863 17 3 16.7314 3 16.4V7.6C3 7.26863 3.26863 7 3.6 7H14.4C14.7314 7 15 7.26863 15 7.6V12ZM15 12L20.0159 7.82009C20.4067 7.49443 21 7.77232 21 8.28103V15.719C21 16.2277 20.4067 16.5056 20.0159 16.1799L15 12Z"
+        {...LINE}
+      />
+    </IconoirIcon>
+  );
+}
+
+export function VideoCameraOff(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="video-camera-off" {...props}>
+      <path
+        d="M6.5 7H3.6C3.26863 7 3 7.26863 3 7.6V16.4C3 16.7314 3.26863 17 3.6 17H14.4C14.7314 17 15 16.7314 15 16.4V15M11.5 7H14.4C14.7314 7 15 7.26863 15 7.6V10.719C15 11.2277 15.5933 11.5056 15.9841 11.1799L20.0159 7.82009C20.4067 7.49443 21 7.77232 21 8.28103V15.5"
+        {...LINE}
+      />
+      <path d="M3 3L21 21" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
 export function WarningTriangle(props: IconoirIconProps) {
   return (
     <IconoirIcon name="warning-triangle" {...props}>
@@ -1020,6 +1381,19 @@ export function WarningTriangle(props: IconoirIconProps) {
       />
       <path d="M12 9V13" {...ROUND_ENDS} />
       <path d="M12 17.01L12.01 16.9989" {...LINE} />
+    </IconoirIcon>
+  );
+}
+
+export function WifiWarning(props: IconoirIconProps) {
+  return (
+    <IconoirIcon name="wifi-warning" {...props}>
+      <path
+        d="M2.12636 8.32361C1.92567 8.06248 1.97135 7.71868 2.21158 7.53482C5.2903 5.17827 8.55286 4 11.9993 4C15.4457 4 18.7082 5.17827 21.7869 7.53482C22.0388 7.74708 22.0676 8.09272 21.8722 8.32367L12.4174 19.4967C12.3978 19.5199 12.3763 19.5414 12.3531 19.561C12.1222 19.7564 11.7765 19.7276 11.5811 19.4967L2.12636 8.32361Z"
+        {...OUTLINE}
+      />
+      <path d="M12 8V10" {...LINE} />
+      <path d="M12 14.01L12.01 13.9989" {...LINE} />
     </IconoirIcon>
   );
 }

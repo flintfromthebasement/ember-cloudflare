@@ -127,7 +127,7 @@ describe("Check that people are people with Cloudflare Turnstile", () => {
 
     checkSays({ token: TOKEN });
     expect(await dialog("Turnstile is set up")).toHaveAccessibleDescription(
-      "Turnstile now checks that whoever signs up, or asks Ember to email them a link to join or a code to reset a password, is a person, in place of the limits on each network.",
+      "Turnstile now checks that whoever signs up, or asks Ember to email them a link to join or a code to reset a password or sign in, is a person, in place of the limits on each network.",
     );
     expect(onSaved).toHaveBeenCalledExactlyOnceWith("saved");
     expect(asked()).toEqual([["PUT /api/account/turnstile_keys", { ...KEYS, turnstileToken: TOKEN }]]);
@@ -171,6 +171,19 @@ describe("Check that people are people with Cloudflare Turnstile", () => {
     expect(secretKeyField()).toHaveValue(KEYS.secretKey);
     expect(onSaved).not.toHaveBeenCalled();
     expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it("keeps the secret key out of its field's value attribute, where custom CSS could read it, also once it's back on its field", async () => {
+    serve();
+    const { user } = showSetup();
+    await user.type(secretKeyField(), KEYS.secretKey);
+    expect(secretKeyField()).not.toHaveAttribute("value");
+    await user.type(siteKeyField(), KEYS.siteKey);
+    await user.click(button("Continue"));
+    await user.click(button("Back"));
+    expect(await dialog("Set up Turnstile")).toBeInTheDocument();
+    expect(secretKeyField()).toHaveValue(KEYS.secretKey);
+    expect(secretKeyField()).not.toHaveAttribute("value");
   });
 
   it("sends a site key Turnstile doesn't know back to its field, as its check says", async () => {

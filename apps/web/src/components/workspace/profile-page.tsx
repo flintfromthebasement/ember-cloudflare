@@ -6,8 +6,11 @@ import {
   MAX_EMAIL_ADDRESS_LENGTH,
   MAX_PASSWORD_LENGTH,
   MAX_USER_NAME_LENGTH,
+  MEMBERFUL_CONNECTED_NOTICE,
   MEMBERFUL_DISCONNECTED_NOTICE,
   MIN_PASSWORD_LENGTH,
+  type AccountDeletion,
+  type DirectoryUser,
   type Me,
   type MemberfulStatus,
   type Profile,
@@ -15,11 +18,15 @@ import {
   type ProfileChanges,
   type SidebarRoom,
 } from "@ember/protocol";
+import { MEMBERFUL_WITH_SSO, SSO_DISCONNECTED_NOTICE, SSO_WITH_MEMBERFUL, type SsoStatus } from "@ember/protocol/sso";
+import type { HuddleSounds } from "@ember/protocol/huddles";
 import { AUTH_FORM } from "@/components/auth-page";
 import { FIELD_INPUT, Field, SubmitButton } from "@/components/field";
 import { useFlash } from "@/components/flash";
 import { LogOut } from "@/components/icons/iconoir";
 import { Input } from "@/components/ui/input";
+import { UsernameField } from "@/components/username-field";
+import { useAccount } from "@/hooks/use-account";
 import { PeopleContext } from "@/hooks/use-directory";
 import { useMounted } from "@/hooks/use-mounted";
 import { usePush } from "@/hooks/use-push";
@@ -31,14 +38,21 @@ import { pushEndpoint } from "@/lib/push";
 import type { RoomAnswer } from "@/lib/room-list";
 import { cn } from "@/lib/utils";
 import { AnswerLevels } from "./answer-levels";
+import { BlockedPeople } from "./blocked-people";
 import { ConversationNotifications } from "./conversation-notifications";
+import { DeleteAccount } from "./delete-account";
+import { HuddleSoundSwitches } from "./huddle-sound-switches";
+import { PauseNotifications } from "./pause-notifications";
 import { MemberfulConnection } from "./memberful-connection";
 import { InstallInstructions } from "./notification-help";
 import { HEADER_TEXT_BUTTON } from "./page-header";
 import { PicturePicker } from "./picture-picker";
 import { PageHeading, Panel, SettingsPage } from "./settings-page";
 import { SignInLink } from "./sign-in-link";
+import { SingleSignOnConnection } from "./sso-connection";
 import { avatarUrlOf, avatarVersionOf } from "./user-avatar";
+import { YourApps } from "./your-apps";
+import { YourOutsideAi } from "./your-outside-ai";
 
 interface Props {
   me: Me;
@@ -46,13 +60,21 @@ interface Props {
   rooms: SidebarRoom[] | null;
   /** Called as a bell saves your level in a room, with what gives the room the level the server answers. */
   askForRoom: () => (answer: RoomAnswer) => void;
+  /** Which of a huddle's sounds you hear, as the sidebar's list has them, or null while huddles are off, and until the list has loaded. */
+  huddleSounds: HuddleSounds | null;
+  /** Called as a switch saves one of a huddle's sounds, with what keeps the sounds the server answers. */
+  askForHuddleSounds: () => (sounds: HuddleSounds) => void;
+  /** Called as Pause notifications pauses them, or resumes them, with what lists you in the people directory as the server answers. */
+  askForPause: () => (me: DirectoryUser) => void;
   /** Signs out, settling with whether it did. */
   onSignOut: () => Promise<boolean>;
+  /** Deletes your account and goes to sign in, settling once it's deleted, or failing with why not. */
+  onDeleteAccount: (deletion: AccountDeletion) => Promise<void>;
   /** Says why loading or saving failed, as the workspace's alerts do. */
   onFailed: (error: unknown) => void;
 }
 
-const FIELDS = ["name", "emailAddress", "bio"] as const;
+const FIELDS = ["name", "username", "emailAddress", "bio"] as const;
 
 /** What the profile says once it has saved a new avatar. */
 export const AVATAR_CHANGED = "It may take up to 30 minutes to change everywhere.";
@@ -64,7 +86,7 @@ type Picture = Pick<Profile, "avatarUrl" | "avatar">;
 type Fields = Record<(typeof FIELDS)[number], string>;
 
 /** A profile in the form. */
-const fieldsOf = ({ name, emailAddress, bio }: Profile): Fields => ({ name, emailAddress: emailAddress ?? "", bio: bio ?? "" });
+const fieldsOf = ({ name, username, emailAddress, bio }: Profile): Fields => ({ name, username: username ?? "", emailAddress: emailAddress ?? "", bio: bio ?? "" });
 
 /**
  * The fields `typed` differently from `saved`, the profile as the page last loaded or saved it, and
@@ -97,20 +119,31 @@ function settled(typed: Fields, sent: Fields, saved: Fields): Fields {
   return fields;
 }
 
+/** What the new password field adds that saving one disconnects: the accounts elsewhere you've connected, or nothing. */
+function disconnectsWithNewPassword(memberful: MemberfulStatus | null, sso: SsoStatus | null): string {
+  if (memberful?.connected && sso?.connected) return " Changing it disconnects Memberful and single sign-on.";
+  if (memberful?.connected) return " Changing it disconnects Memberful.";
+  return sso?.connected ? " Changing it disconnects single sign-on." : "";
+}
+
 /**
  * Your profile: how to install Ember, for the browsers that get steps, then your avatar, which a photo
  * picked saves at once, showing it meanwhile, with the notice "It may take up to 30 minutes to change
- * everywhere.", and Remove avatar takes away, then your name, email address, a new password, your
- * current password while you have one, which changing your email address or password takes, and your
+ * everywhere.", and Remove avatar takes away, then your name, username, email address, a new password,
+ * unless Memberful or single sign-on signs you in without one, your current password while you have
+ * one, which changing your email address or password takes, and your
  * bio, which Save changes saves with the notice "✓", keeping the page, then, while members sign in with
- * Memberful, connecting your Memberful account, or the one you've connected, which Disconnect Memberful
- * unlinks with the notice "Your Memberful account is disconnected.", then, while Ember AI is on, how much @ember thinks and
- * how long it answers you, then your notification level in each of your rooms and DMs, then a sign-in
- * link for you, a new one each time the page loads or saves, and Log out in the top bar. Go Back
- * returns to the page it was opened from. Your avatar, name and bio reach everyone's open pages at
- * once, through the workspace socket, as they reach the rail.
+ * Memberful, connecting your Memberful account, with a code Ember emails while it can, which shows the
+ * notice "Your Memberful account is connected.", or the one you've connected, which Disconnect Memberful
+ * unlinks with the notice "Your Memberful account is disconnected.", then, likewise, while members sign
+ * in with single sign-on, connecting your account at the provider, then, while Ember AI is on, how much
+ * @ember thinks and how long it answers you, then, while huddles are on, which of a huddle's sounds you
+ * hear, then your notification level in each of your rooms and DMs, then a sign-in
+ * link for you, a new one each time the page loads or saves, then Delete my account, and Log out in
+ * the top bar. Go Back returns to the page it was opened from. Your avatar, name, username and bio
+ * reach everyone's open pages at once, through the workspace socket, as they reach the rail.
  */
-export function ProfilePage({ me, rooms, askForRoom, onSignOut, onFailed }: Props) {
+export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHuddleSounds, askForPause, onSignOut, onDeleteAccount, onFailed }: Props) {
   const [fields, setFields] = useState<Fields | null>(null);
   /** The profile as the page last loaded or saved it. */
   const saved = useRef<Fields | null>(null);
@@ -122,22 +155,41 @@ export function ProfilePage({ me, rooms, askForRoom, onSignOut, onFailed }: Prop
   /** Whether you have a password, which the form then asks for to change your email address or password. */
   const [hasPassword, setHasPassword] = useState(false);
   /**
-   * Whether you have an email address saved, which signing in with your password takes, so disconnecting
-   * Memberful needs it: from loading and saving the profile alone, which change it, so a photo's answer
-   * arriving late doesn't take it away.
+   * Your name as the profile last loaded or saved it, which Delete my account asks someone without a
+   * password to type, as the server has it: a name saved while the workspace socket is down reaches
+   * `me` only once it's back. A photo's answer, which can arrive after a save, has the name from before.
    */
-  const [hasEmailAddress, setHasEmailAddress] = useState(false);
+  const [savedName, setSavedName] = useState(me.name);
+  /**
+   * Your email address as the profile last loaded or saved it, which signing in with your password takes,
+   * so disconnecting Memberful needs it, and which asking for a code to connect Memberful offers: from
+   * loading and saving the profile alone, which change it, so a photo's answer arriving late doesn't take it away.
+   */
+  const [savedEmailAddress, setSavedEmailAddress] = useState<string | null>(null);
+  const hasEmailAddress = savedEmailAddress !== null;
   /** The Memberful account you've connected, or none to connect yet, or null while there's nothing to show. */
   const [memberful, setMemberful] = useState<MemberfulStatus | null>(null);
-  /** Whether you need Memberful to sign in while it's members only, unlike administrators and the people they invite. */
+  /** The account at the single sign-on provider you've connected, or none to connect yet, or null while there's nothing to show. */
+  const [sso, setSso] = useState<SsoStatus | null>(null);
+  /** Whether you need Memberful, or single sign-on, to sign in while it's the only way in, unlike administrators and the people they invite. */
   const [membershipNeeded, setMembershipNeeded] = useState(true);
   /** Which model @ember answers you with, how much it thinks and how long its answers are, or null while Ember AI is off. */
   const [assistant, setAssistant] = useState<Profile["assistant"]>(null);
+  /** The connected apps you can sign in to yourself, each with your sign-in to it, if you've made one. */
+  const [apps, setApps] = useState<Profile["apps"]>([]);
+  const [outsideAi, setOutsideAi] = useState<Profile["outsideAi"]>(null);
   const [saving, setSaving] = useState(false);
   const passwordInput = useRef<HTMLInputElement>(null);
   const currentPasswordInput = useRef<HTMLInputElement>(null);
-  /** Whether you've disconnected your Memberful account here, since when no answer shows it connected: connecting one reloads the page. */
-  const disconnectedMemberful = useRef(false);
+  /**
+   * Where you stand with Memberful as the last change made here answered it, connecting your account with a
+   * code, or disconnecting it with Disconnect or a new password, or null before one, which an answer arriving
+   * late, from before it, doesn't undo: connecting on Memberful's page reloads the page.
+   */
+  const changedMemberful = useRef<{ memberful: MemberfulStatus | null } | null>(null);
+  /** Likewise for your account at the single sign-on provider. */
+  const disconnectedSso = useRef(false);
+  const account = useAccount();
   const people = useContext(PeopleContext);
   const back = useBackPath();
   const flash = useFlash();
@@ -152,11 +204,15 @@ export function ProfilePage({ me, rooms, askForRoom, onSignOut, onFailed }: Prop
         if (stopped) return;
         saved.current = fieldsOf(answer.profile);
         setFields(saved.current);
-        setHasEmailAddress(answer.profile.emailAddress !== null);
+        setSavedName(answer.profile.name);
+        setSavedEmailAddress(answer.profile.emailAddress);
         showAnswer(answer);
         // Only from here and the Ember AI section's own saves, as a save of the profile or a photo can
         // answer after a change there, with your model and levels from before it.
         setAssistant(answer.profile.assistant);
+        // The same goes for the Apps section, which signing out there changes.
+        setApps(answer.profile.apps);
+        setOutsideAi(answer.profile.outsideAi);
       },
       (error: unknown) => {
         // A page left before its profile loads only reports a session that's ended, which goes to sign in.
@@ -170,7 +226,7 @@ export function ProfilePage({ me, rooms, askForRoom, onSignOut, onFailed }: Prop
   useEffect(() => () => void (picked && URL.revokeObjectURL(picked)), [picked]);
 
   /**
-   * Shows your avatar, whether you have a password, where you stand with Memberful and whether you need
+   * Shows your avatar, whether you have a password, where you stand with Memberful and single sign-on and whether you need
    * it, and a new sign-in link, as an answer has them. An answer can arrive after a later one, as a
    * profile's save can after a photo's, and the later avatar stays then.
    */
@@ -179,19 +235,36 @@ export function ProfilePage({ me, rooms, askForRoom, onSignOut, onFailed }: Prop
     setPicture((shown) => (shown && avatarVersionOf(shown.avatarUrl) > avatarVersionOf(answered.avatarUrl) ? shown : answered));
     // Nothing takes a password away, so an answer arriving late doesn't hide the field.
     setHasPassword((had) => had || profile.password);
-    // Nothing connects a Memberful account without a reload, so once it's disconnected here, an answer
-    // arriving late doesn't show it connected again, and shows what the Worker does for one disconnected.
+    // Once your Memberful account is connected or disconnected here, an answer arriving late, as a photo's can,
+    // that doesn't have it so shows it as the change left it.
     const { memberful } = profile;
-    setMemberful(disconnectedMemberful.current && memberful?.connected ? (memberful.membersOnly ? { membersOnly: true, connected: null } : null) : memberful);
+    const changed = changedMemberful.current;
+    setMemberful(changed && Boolean(changed.memberful?.connected) !== Boolean(memberful?.connected) ? changed.memberful : memberful);
+    const { sso } = profile;
+    setSso(disconnectedSso.current && sso?.connected ? (sso.ssoOnly ? { ...sso, connected: null } : null) : sso);
     setMembershipNeeded(profile.membershipNeeded);
     setTransferId(transferId);
   }
 
+  /** Shows your profile as connecting your Memberful account with a code answered it, with the notice. */
+  function connectedMemberful(answer: ProfileAnswer) {
+    changedMemberful.current = { memberful: answer.profile.memberful };
+    showAnswer(answer);
+    flash("notice", MEMBERFUL_CONNECTED_NOTICE);
+  }
+
   /** Shows your profile as disconnecting your Memberful account answered it, with the notice. */
   function disconnected(answer: ProfileAnswer) {
-    disconnectedMemberful.current = true;
+    changedMemberful.current = { memberful: answer.profile.memberful };
     showAnswer(answer);
     flash("notice", MEMBERFUL_DISCONNECTED_NOTICE);
+  }
+
+  /** Shows your profile as disconnecting your account at the single sign-on provider answered it, with the notice. */
+  function disconnectedFromSso(answer: ProfileAnswer) {
+    disconnectedSso.current = true;
+    showAnswer(answer);
+    flash("notice", SSO_DISCONNECTED_NOTICE);
   }
 
   /** Saves `file` as your avatar, once a photo is picked. */
@@ -237,11 +310,18 @@ export function ProfilePage({ me, rooms, askForRoom, onSignOut, onFailed }: Prop
         setSaving(false);
         const now = fieldsOf(answer.profile);
         saved.current = now;
+        setSavedName(answer.profile.name);
         setFields((fields) => fields && settled(fields, sent, now));
-        setHasEmailAddress(answer.profile.emailAddress !== null);
+        setSavedEmailAddress(answer.profile.emailAddress);
         // The passwords leave their fields, unless others were typed meanwhile.
         if (passwordInput.current?.value === password) passwordInput.current.value = "";
         if (currentPasswordInput.current?.value === currentPassword) currentPasswordInput.current.value = "";
+        // A new password disconnects the accounts elsewhere, as Disconnect does, while your email address
+        // lets it sign you in, so an answer arriving late, as a photo's can, doesn't show them connected again.
+        if (password !== "") {
+          if (!answer.profile.memberful?.connected) changedMemberful.current = { memberful: answer.profile.memberful };
+          if (!answer.profile.sso?.connected) disconnectedSso.current = true;
+        }
         showAnswer(answer);
         flash("notice", "✓");
       },
@@ -256,6 +336,12 @@ export function ProfilePage({ me, rooms, askForRoom, onSignOut, onFailed }: Prop
   // Another tab's change reaches the people directory, whose address is the later one then.
   const listed = avatarUrlOf(people, me);
   const avatarUrl = picture && avatarVersionOf(picture.avatarUrl) >= avatarVersionOf(listed) ? picture.avatarUrl : listed;
+  // Someone Memberful or single sign-on signs in who has no password is given none, as the Worker refuses one: it's their way in.
+  const signsInElsewhereAlone = !hasPassword && Boolean(memberful?.connected || sso?.connected);
+  // A way in signs nobody in while the other is the only way in without it, as the Worker has it (`rulesOf`).
+  const ssoName = sso?.name ?? "single sign-on";
+  const memberfulClosed = account.ssoSignIn && !account.memberfulSignIn ? `Signing in with Memberful is off while members sign in with ${ssoName}.` : undefined;
+  const ssoClosed = account.memberfulSignIn && !account.ssoSignIn ? `Signing in with ${ssoName} is off while members sign in with Memberful.` : undefined;
 
   const logOut = (
     <button type="button" onClick={() => leave(onSignOut)} className={HEADER_TEXT_BUTTON}>
@@ -295,6 +381,7 @@ export function ProfilePage({ me, rooms, askForRoom, onSignOut, onFailed }: Prop
               className={FIELD_INPUT}
             />
           </Field>
+          <UsernameField value={fields?.username ?? ""} onChange={(username) => setFields((fields) => fields && { ...fields, username })} disabled={!fields} />
           <Field id="user_email_address" label="Email address" translation="email_address">
             <Input
               id="user_email_address"
@@ -308,27 +395,29 @@ export function ProfilePage({ me, rooms, askForRoom, onSignOut, onFailed }: Prop
               className={FIELD_INPUT}
             />
           </Field>
-          <Field id="user_password" label="New password" translation="update_password">
-            {/* Uncontrolled, so what's typed never reaches its `value` attribute, where custom CSS could read it. */}
-            <Input
-              ref={passwordInput}
-              id="user_password"
-              type="password"
-              autoComplete="new-password"
-              placeholder="Change password"
-              minLength={MIN_PASSWORD_LENGTH}
-              maxLength={MAX_PASSWORD_LENGTH}
-              aria-describedby="profile-password-help"
-              disabled={!fields}
-              className={FIELD_INPUT}
-            />
-            <p id="profile-password-help" className="text-[0.8em] text-muted-foreground">
-              {/* Someone who signed in with Memberful or just a name has no password. */}
-              {fields && !hasPassword ? "Leave blank to keep signing in without a password." : "Leave blank to keep your current password."}
-              {/* As the one it replaces connected it, while it's saved with an email address to sign in by. */}
-              {fields && hasPassword && memberful?.connected && fields.emailAddress.trim() !== "" && " A new one disconnects your Memberful account."}
-            </p>
-          </Field>
+          {!signsInElsewhereAlone && (
+            <Field id="user_password" label="New password" translation="update_password">
+              {/* Uncontrolled, so what's typed never reaches its `value` attribute, where custom CSS could read it. */}
+              <Input
+                ref={passwordInput}
+                id="user_password"
+                type="password"
+                autoComplete="new-password"
+                placeholder="Change password"
+                minLength={MIN_PASSWORD_LENGTH}
+                maxLength={MAX_PASSWORD_LENGTH}
+                aria-describedby="profile-password-help"
+                disabled={!fields}
+                className={FIELD_INPUT}
+              />
+              <p id="profile-password-help" className="text-[0.8em] text-muted-foreground">
+                {/* Someone who signed in with just a name has no password, nor has someone who joined with Memberful or single sign-on once it no longer signs them in. */}
+                {fields && !hasPassword ? "Leave blank to keep signing in without a password." : "Leave blank to keep your current password."}
+                {/* As the one it replaces connected it, while it's saved with an email address to sign in by. */}
+                {fields && hasPassword && fields.emailAddress.trim() !== "" && disconnectsWithNewPassword(memberful, sso)}
+              </p>
+            </Field>
+          )}
           {hasPassword && (
             <Field id="user_current_password" label="Current password" translation="password">
               {/* Uncontrolled too, and asked for as sign-in asks for it. */}
@@ -367,16 +456,41 @@ export function ProfilePage({ me, rooms, askForRoom, onSignOut, onFailed }: Prop
           <MemberfulConnection
             connected={memberful.connected}
             membersOnly={memberful.membersOnly}
+            codes={memberful.codes === true}
+            emailAddress={savedEmailAddress ?? ""}
             hasPassword={hasPassword}
             hasEmailAddress={hasEmailAddress}
             membershipNeeded={membershipNeeded}
+            signsInOtherwise={!hasPassword && sso?.connected ? MEMBERFUL_WITH_SSO : undefined}
+            closed={memberfulClosed}
+            onConnected={connectedMemberful}
             onDisconnected={disconnected}
             onFailed={onFailed}
           />
         )}
+        {sso && (
+          <SingleSignOnConnection
+            name={sso.name}
+            connected={sso.connected}
+            ssoOnly={sso.ssoOnly}
+            hasPassword={hasPassword}
+            hasEmailAddress={hasEmailAddress}
+            membershipNeeded={membershipNeeded}
+            signsInOtherwise={!hasPassword && memberful?.connected ? SSO_WITH_MEMBERFUL : undefined}
+            closed={ssoClosed}
+            onDisconnected={disconnectedFromSso}
+            onFailed={onFailed}
+          />
+        )}
         {assistant && <AnswerLevels assistant={assistant} onChanged={setAssistant} onFailed={onFailed} />}
+        {apps.length > 0 && <YourApps apps={apps} onChanged={setApps} onFailed={onFailed} />}
+        {outsideAi && <YourOutsideAi connections={outsideAi} onChanged={setOutsideAi} onFailed={onFailed} />}
+        <PauseNotifications meId={me.id} askForPause={askForPause} onFailed={onFailed} />
+        {huddleSounds && <HuddleSoundSwitches sounds={huddleSounds} askForSounds={askForHuddleSounds} onFailed={onFailed} />}
         {rooms && <ConversationNotifications me={me} rooms={rooms} askForRoom={askForRoom} onFailed={onFailed} />}
+        <BlockedPeople />
         {transferId && <SignInLink transferId={transferId} mine />}
+        {fields && <DeleteAccount name={savedName} hasPassword={hasPassword} onDelete={onDeleteAccount} onFailed={onFailed} />}
       </Panel>
     </SettingsPage>
   );

@@ -4,11 +4,11 @@ import { editableBody, MENTION_CONTENT_TYPE, mentionSgid, writtenBody } from "@e
 import { ChatBubbleEmpty, NavArrowDown, NavArrowRight, Sort } from "@/components/icons/iconoir";
 import { useComments } from "@/hooks/use-comments";
 import { PeopleContext, type People } from "@/hooks/use-directory";
-import { isTooLong, type RoomFrames } from "@/hooks/use-room";
+import { isTooLong, previewAdderOf, type RoomFrames } from "@/hooks/use-room";
 import { hasOlderComments, shownComments, type CommentsState } from "@/lib/comments-state";
 import { uploadFile } from "@/lib/uploads";
 import { cn } from "@/lib/utils";
-import { Composer, type ComposerHandle } from "./composer";
+import { Composer, type AddPreview, type ComposerHandle } from "./composer";
 import { MessageItem, repliesLabel, type MessageActions, type MessageEditors, type ThreadPlace } from "./message-item";
 import { avatarUrlOf, UserAvatar } from "./user-avatar";
 
@@ -244,9 +244,11 @@ function mentionMarkup(person: User, people: People): string {
 }
 
 /** Sends `body` as a comment on `postId`, or a reply to `replyToId`, answering whether it went. */
-function sendComment(frames: RoomFrames, postId: string, body: string, replyToId?: string): boolean {
-  if (isTooLong(body, writtenBody(body).plainText)) return false;
-  return frames.send({ type: "message.create", clientMessageId: crypto.randomUUID(), body, parentId: postId, ...(replyToId !== undefined && { replyToId }) });
+function sendComment(frames: RoomFrames, postId: string, body: string, replyToId?: string): AddPreview | null {
+  if (isTooLong(body, writtenBody(body).plainText)) return null;
+  const clientMessageId = crypto.randomUUID();
+  const sent = frames.send({ type: "message.create", clientMessageId, body, parentId: postId, ...(replyToId !== undefined && { replyToId }) });
+  return sent ? previewAdderOf(frames.send, clientMessageId) : null;
 }
 
 /**
