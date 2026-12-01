@@ -1,3 +1,4 @@
+import { DurableObject } from "cloudflare:workers";
 import {
   AVATAR_PATH,
   CloseCode,
@@ -161,6 +162,10 @@ export { ChatRoom } from "./chat-room";
 export { PasswordHasher } from "./passwords";
 export { SearchIndex } from "./search-index";
 export { Unfurler } from "./unfurl";
+
+/** PMPro rollback from the 0.7.0 sync: the Durable Object classes 0.7.0 made, kept so a deploy can go back. They hold nothing this code reads. */
+export class AppConnector extends DurableObject<Env> {}
+export class OutsideAi extends DurableObject<Env> {}
 export { Workspace } from "./workspace";
 
 const MAX_NAME_LENGTH = 48;

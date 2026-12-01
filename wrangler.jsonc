@@ -46,7 +46,10 @@
       { "name": "WORKSPACE", "class_name": "Workspace" },
       { "name": "PASSWORD_HASHER", "class_name": "PasswordHasher" },
       { "name": "UNFURLER", "class_name": "Unfurler" },
-      { "name": "SEARCH_INDEX", "class_name": "SearchIndex" }
+      { "name": "SEARCH_INDEX", "class_name": "SearchIndex" },
+      // PMPro rollback from the 0.7.0 sync: Ember 0.7.0 made these, which a deploy can't take away.
+      { "name": "APP_CONNECTOR", "class_name": "AppConnector" },
+      { "name": "OUTSIDE_AI", "class_name": "OutsideAi" }
     ]
   },
   "migrations": [
@@ -54,7 +57,9 @@
     { "tag": "v2", "new_sqlite_classes": ["Workspace"] },
     { "tag": "v3", "new_sqlite_classes": ["PasswordHasher"] },
     { "tag": "v4", "new_sqlite_classes": ["Unfurler"] },
-    { "tag": "v5", "new_sqlite_classes": ["SearchIndex"] }
+    { "tag": "v5", "new_sqlite_classes": ["SearchIndex"] },
+    { "tag": "v6", "new_sqlite_classes": ["AppConnector"] },
+    { "tag": "v7", "new_sqlite_classes": ["OutsideAi"] }
   ],
 
   // The files people upload to rooms. Deploying binds the account's bucket of this name, and creates
