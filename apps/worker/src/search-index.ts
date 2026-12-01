@@ -3,6 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { migrate } from "./migrations";
 import { keyedText, matchOf, pairedKeyedText, plainText, runsOf, termsOf, unkeyed, wordsOf, type Readers, type RoomReaders } from "./search-words";
+import { restoreStorage } from "./pmpro-restore";
 import { workspace } from "./workspace";
 
 // The search index (search-migrations/): every message's plain text in one FTS5 table, an open room's as
@@ -366,9 +367,7 @@ export class SearchIndex extends DurableObject<Env> {
 
   /** PMPro: restores this object's storage as it was at `at`, milliseconds since the epoch, from its next start, and restarts it. */
   async pmproRestore(at: number): Promise<void> {
-    const bookmark = await this.ctx.storage.getBookmarkForTime(at);
-    await this.ctx.storage.onNextSessionRestoreBookmark(bookmark);
-    this.ctx.abort("PMPro: restoring");
+    await restoreStorage(this.ctx, at);
   }
 
   private readonly sql: SqlStorage;

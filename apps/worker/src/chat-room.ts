@@ -122,6 +122,7 @@ import { CLOSE_REASONS, closedAtOnce, closeTooLarge, isTooLarge, MAX_ROOM_FRAME_
 import { MessageStore, type Deletion, type InThread, type PageCursor, type PostedFile, type StoredBody } from "./store";
 import { isOnHost, unfurler } from "./unfurl";
 import { viewersOf, type Viewing } from "./viewing";
+import { restoreStorage } from "./pmpro-restore";
 import { workspace, type AssistantAccess, type BotAccess, type OutsideSender, type WebhookAccess } from "./workspace";
 import type { AssistantAsk, InvitationPush, MessagePush, MessageWebhook } from "./workspace-store";
 
@@ -488,9 +489,7 @@ export class ChatRoom extends DurableObject<Env> {
 
   /** PMPro: restores this object's storage as it was at `at`, milliseconds since the epoch, from its next start, and restarts it. */
   async pmproRestore(at: number): Promise<void> {
-    const bookmark = await this.ctx.storage.getBookmarkForTime(at);
-    await this.ctx.storage.onNextSessionRestoreBookmark(bookmark);
-    this.ctx.abort("PMPro: restoring");
+    await restoreStorage(this.ctx, at);
   }
 
   private db: Db | null = null;

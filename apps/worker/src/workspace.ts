@@ -172,6 +172,7 @@ import { AddressLimit, FixedWindowLimit } from "./rate-limit";
 import { urlOf } from "./request-url";
 import { OPEN_ROOMS_ONLY, sessionTag } from "./revocations";
 import type { HuddleChange, RoomEvent } from "./room-log";
+import { restoreStorage } from "./pmpro-restore";
 import { searchIndex } from "./search-index";
 import type { RoomReaders } from "./search-words";
 import { appConnector } from "./apps/connector";
@@ -1521,39 +1522,22 @@ export class Workspace extends DurableObject<Env> {
     return { at, workspace, search, rooms: rooms.length };
   }
 
-  /**
-   * PMPro: restores every room's storage and the search index's as they were at `at`, milliseconds since
-   * the epoch, within the last 30 days, each from its next start, for an administrator; the Worker then
-   * restores the workspace's own (`restoreSelf`). Rooms made since come back empty. Answers how many it asked.
-   */
-  async restoreRooms(credentials: Credentials, at: number): Promise<{ rooms: number; failed: number } | "forbidden" | null> {
+  /** PMPro: every room's id, deleted ones' too, for an administrator's restore (pmpro-restore.ts); "forbidden" for anyone else, null without a valid session. */
+  async restoreTargets(credentials: Credentials): Promise<{ roomIds: string[] } | "forbidden" | null> {
     const administrator = await this.pmproAdministrator(credentials);
     if (administrator === null) return null;
     if (!administrator) return "forbidden";
-    const ids = await this.store.everyRoomId();
-    let failed = 0;
-    for (const id of ids) {
-      try {
-        await this.env.CHAT_ROOM.getByName(id).pmproRestore(at);
-      } catch (error) {
-        // Restarting to restore answers with an error; one that comes before the restore is set means it wasn't.
-        if (!(error instanceof Error && /restor/i.test(error.message))) failed++;
-      }
-    }
-    try {
-      await searchIndex(this.env).pmproRestore(at);
-    } catch (error) {
-      if (!(error instanceof Error && /restor/i.test(error.message))) failed++;
-    }
-    console.log(`Restoring ${ids.length} room(s) and the search index to ${new Date(at).toISOString()}; ${failed} failed`);
-    return { rooms: ids.length, failed };
+    return { roomIds: await this.store.everyRoomId() };
   }
 
-  /** PMPro: restores the workspace's own storage as it was at `at`, from its next start, and restarts it. Called by the Worker after `restoreRooms`. */
-  async restoreSelf(at: number): Promise<void> {
-    const bookmark = await this.ctx.storage.getBookmarkForTime(at);
-    await this.ctx.storage.onNextSessionRestoreBookmark(bookmark);
-    this.ctx.abort("PMPro: restoring");
+  /** PMPro: this object's storage bookmark now. */
+  async pmproBookmark(): Promise<string> {
+    return this.ctx.storage.getCurrentBookmark();
+  }
+
+  /** PMPro: restores the workspace's own storage as it was at `at`, from its next start, and restarts it (pmpro-restore.ts). */
+  async pmproRestore(at: number): Promise<void> {
+    await restoreStorage(this.ctx, at);
   }
 
   /**

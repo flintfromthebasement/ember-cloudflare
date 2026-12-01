@@ -222,6 +222,7 @@ import { deletePushSubscription, listPushSubscriptions, savePushSubscription, se
 import { showQrCode } from "./qr-code";
 import { RECOVERY_PATH, resetPassword } from "./recovery";
 import { releaseCheck } from "./releases";
+import { restoreObjects, restoreOne, restoreTimeOf, type Restorable } from "./pmpro-restore";
 import { urlOf } from "./request-url";
 import { taggedAddress } from "./revocations";
 import { clearSearches, recordSearch, searchMessages } from "./searches";
@@ -2063,18 +2064,14 @@ async function restore(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
   if (!credentials) return problem(401, "Not signed in");
   const { at, confirm } = await fieldsOf(request);
-  const time = typeof at === "string" ? Date.parse(at) : NaN;
-  if (confirm !== "restore" || !Number.isFinite(time) || time > Date.now() || time < Date.now() - 30 * 24 * 60 * 60 * 1000) {
-    return problem(422, "at must be a time in the last 30 days, and confirm \"restore\"");
-  }
-  const answer = await workspace(env).restoreRooms(credentials, time);
-  const refused = refusalOf(answer);
+  const time = restoreTimeOf(at);
+  if (confirm !== "restore" || time === null) return problem(422, 'at must be a time in the last 30 days, and confirm "restore"');
+  const targets = await workspace(env).restoreTargets(credentials);
+  const refused = refusalOf(targets);
   if (refused) return refused;
-  try {
-    await workspace(env).restoreSelf(time);
-  } catch {
-    // Restarting to restore answers with an error.
-  }
-  return json({ restoredTo: new Date(time).toISOString(), ...(answer as object) });
+  const { roomIds } = targets as { roomIds: string[] };
+  const objects = await restoreObjects(env, roomIds, time);
+  const self = await restoreOne(() => workspace(env) as unknown as Restorable, time);
+  return json({ restoredTo: new Date(time).toISOString(), rooms: roomIds.length, ...objects, workspace: self ?? "restored" });
 }
 
