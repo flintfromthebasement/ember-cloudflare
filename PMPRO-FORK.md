@@ -35,9 +35,8 @@ Ask whether any Ember deployment would want it, with no PMPro in the picture.
   "PMPro", no PMPro-only assumptions). Examples: bots reading threads (#273), files in bot deliveries
   (#274), a request-to-join flow for private rooms, an import API, email digests.
 - **Ours, at least for now:** deployment config (`wrangler.jsonc` names), anything only PMPro needs,
-  and features upstream has said no to or hasn't decided on yet. The WordPress sign-in
-  (`1eab1a18`) stays here for now: it uses generic names, but a bare WordPress site rarely manages
-  access by itself, so it's unclear upstream would want it.
+  and features upstream has said no to or hasn't decided on yet. Our own WordPress sign-in
+  (`1eab1a18`) was reverted at the 0.7.0 sync: upstream's generic single sign-on replaced it.
 - **Ask upstream first:** big product changes, such as posts rooms (slow, Facebook-group-style
   rooms where every reply is in a thread) and a home feed across rooms. Open an issue before writing
   code; if they decline, the work becomes ours.
@@ -96,7 +95,43 @@ env -i PATH="$PATH" HOME="$HOME" CLOUDFLARE_API_TOKEN="$T" CLOUDFLARE_ACCOUNT_ID
 ```
 
 The deploy's first line says which keys it is uploading: only `CLOUDFLARE_ACCOUNT_ID` is expected. The
-WordPress sign-in keys are already secrets on the Worker and stay without being passed. Afterwards,
+single sign-on keys (`SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET`) are already secrets on the Worker
+and stay without being passed; set or change one with
+`env -i … pnpm exec wrangler secret put SSO_CLIENT_SECRET`, piping the value in, never on a command line.
+
+After a deploy the Workspace and busy rooms can run the previous code for a minute or more: new methods
+answer "The RPC receiver does not implement the method" and sign-in callbacks can fail until they've
+switched. Polling them every few seconds keeps the old ones alive longer, so check every 20 seconds or so.
+
+Migrations keep their file names forever, since each Durable Object records applied ones by name. Ours
+(`0052_posts_rooms`, `0053_comment_replies`, `0054_posts_by_admins`) share numbers with upstream's and
+sit among them in file-name order in `MIGRATIONS`, as the storage test reads the directory.
+
+### The test site
+
+`pmpro-chat-staging` (`https://pmpro-chat-staging.bitter-truth-8702.workers.dev`, R2 bucket
+`pmpro-chat-staging-files`, its own Durable Objects, no real member data) signs in against
+staging.paidmembershipspro.com. Deploy to it from a worktree with an untracked `wrangler.staging.jsonc`,
+made from that branch's `wrangler.jsonc` with the names changed, and `pnpm run deploy --config
+wrangler.staging.jsonc`, in the same empty environment. Check the config's `name` before every deploy.
+Its admin's sign-in, the WordPress test users and the OIDC client are in `~/logs/ember-staging/` (mode
+600). Every change to `pmpro` goes there before live.
+
+### Going back after a deploy
+
+`POST /api/pmpro/restore_point` (administrators) answers the time and the workspace's and search index's
+storage bookmarks; note it before a deploy, then wait 30 seconds, since restoring to a time can lose the
+last seconds before it. To go back: deploy a rollback build first, then
+`POST /api/pmpro/restore` `{ "at": "<time>", "confirm": "restore" }`, which sets every room, the search
+index and the workspace to restore their storage as it was then (Durable Objects' point-in-time recovery,
+30 days) and restarts them, losing everything since. Run it again if it lists failures: an object still
+on older code lacks the method a while. `src/pmpro-restore.ts` is the same file in both builds.
+
+A rollback build is the earlier `pmpro` plus whatever the newer code made that a deploy can't take away:
+for the 0.7.0 sync that's the `AppConnector` and `OutsideAi` Durable Object classes and their `v6`/`v7`
+migration tags (Cloudflare refuses the plain earlier build, code 10074), plus `pmpro-restore.ts`. Branch
+`rollback-sso-sync` is that build on `b0142704`. The earlier code runs on the newer storage, so a
+rollback without a restore works too, once single sign-on's accounts are moved back (below). Afterwards,
 check `https://chat.paidmembershipspro.com/api/health` and that a string new in the web app is in the
 live `assets/index-*.js`.
 
@@ -113,10 +148,40 @@ and `Sec-Fetch-Site: same-origin`, or Ember refuses the request as cross-site. K
 scratchpad, make the change (for example `PATCH /api/rooms/<id>` with `{"posts": true}`), then
 `DELETE /api/session` and delete the cookie file.
 
+## Sign-in: single sign-on with Paid Memberships Pro
+
+People sign in with upstream's OpenID Connect single sign-on, the `pmpro-ember` plugin on
+www.paidmembershipspro.com being the provider. Workspace settings: Single sign-on and SSO only on, named
+"Paid Memberships Pro"; Members only, Memberful, Open, the join link and email domains off; "Link
+accounts by verified email" off (www doesn't verify addresses, and the plugin says `email_verified`).
+Allowed groups empty: the plugin's "everyone with an account" setting decides who gets in, and `groups`
+lists level IDs for later.
+
+**The issuer is `https://www.paidmembershipspro.com/wp-json/pmpro-ember/oidc` and never changes.** Ember
+links accounts by issuer and subject (the WordPress user ID), so another issuer, even www's own root,
+which pmpro-mcp's OAuth server holds, makes everyone a new person. Staging's is
+`https://staging.paidmembershipspro.com/wp-json/pmpro-ember/oidc`.
+
+Ours-only on top of upstream:
+
+- The sign-in page offers only the Paid Memberships Pro button; `/session/new?password=1` adds the
+  password form, for the PMPro Admin account, testing, and members who had a password connecting their
+  account with upstream's own flow (Jason, 2026-12-01).
+- `/auth/login`, and `/auth/memberful` while no Memberful site is set, start `/auth/sso`.
+- The app shell, error pages, `/favicon.ico` and `/apple-touch-icon.png` use the workspace logo.
+- Administrators' API: `GET /api/pmpro/sign_ins` (everyone but guests, bots and agents, with their linked
+  accounts, and the issuer); `POST /api/pmpro/identities` `{ userId, subject }` links a person to a
+  WordPress user at the issuer, `DELETE` with `{ userId }` undoes it; `POST /api/pmpro/identities/move`
+  `{ from, to?, via? }` moves every account linked at `from` to `to` (the issuer unless given), as the
+  cutover moved the WordPress sign-in's links (`from: "https://www.paidmembershipspro.com"`), and back
+  with `{ from: <issuer>, to: "https://www.paidmembershipspro.com", via: "memberful" }`. Moving to single
+  sign-on tags members' sessions from before, so a back-channel logout naming them ends those too.
+
 ## Related code outside this repo
 
-- `pmpro-ember` WordPress plugin (`/home/flint/projects/pmpro-ember/`): the site side of the
-  WordPress sign-in, using the generic wire names `ember/v1` and `X-Ember-Webhook-Signature`.
+- `pmpro-ember` WordPress plugin (`/home/flint/projects/pmpro-ember/`, strangerstudios/pmpro-ember):
+  the OpenID Connect provider (0.3.0). Its 0.2 `ember/v1` endpoints stay on behind "Earlier sign-in"
+  until the cutover is settled, for a rollback.
 - Flint's and Nugget's Ember bots live in the Stranger Agents gateway (`strangerstudios/agents`),
   not here. See `docs/ops/nugget.md` in Flint's home repo.
 
@@ -124,12 +189,13 @@ scratchpad, make the change (for example `PATCH /api/rooms/<id>` with `{"posts":
 
 | PR | Branch | Status |
 |---|---|---|
-| [#273](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/pull/273) Let bots read a thread | `bot-thread-read` | Open, no review yet; merged into `pmpro` |
-| [#274](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/pull/274) Give bots the files people post | `bot-attachments` | Open, no review yet; merged into `pmpro` |
+| [#273](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/pull/273) Let bots read a thread | `bot-thread-read` | Merged upstream (in 0.7.0); delete the branch |
+| [#274](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/pull/274) Give bots the files people post | `bot-attachments` | Merged upstream (in 0.7.0); delete the branch |
 | — Posts rooms: Facebook-group-style feed, comments two levels deep, post icon, only-admins-post setting | `posts-rooms` | Not proposed upstream yet: open an issue first. Merged into `pmpro` and live since 2026-11-10 |
-| [#285](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/pull/285) Quote line by line in the composer, as Slack does | `composer-quotes` | Open; merged into `pmpro` |
+| [#285](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/pull/285) Quote line by line in the composer, as Slack does | `composer-quotes` | Merged upstream (in 0.7.0); delete the branch |
 | — A hand cursor over everything that can be pressed | `pointer-cursors` | Upstream candidate, not proposed yet; merged into `pmpro` |
-| — Preview a message's link after it's sent, when the composer didn't | `server-link-previews` | Upstream candidate, not proposed yet; merged into `pmpro` and live since 2026-11-10 |
+| — Preview a message's link after it's sent, when the composer didn't | `server-link-previews` | Upstream candidate, not proposed yet; merged into `pmpro` and live since 2026-11-10. Since 0.7.0 it uses upstream's `store.addPreview`, beside upstream's own late preview of pasted links |
+| [fork #2](https://github.com/flintfromthebasement/ember-cloudflare/pull/2) Count unread conversations in the tab's title and dot its icon | `tab-badge` | Ours for now (upstream candidate); merged into `pmpro` and live since 2026-12-01 (`b0142704`) |
+| Fork PR: catch up with upstream 0.7.0, signing in with single sign-on | `sso-sync` | Tested on the test site; not merged. Its rollback build is `rollback-sso-sync` |
 
-`pmpro` also carries `f351abf2`, an early draft of #273 that the PR replaced. Drop it at the next
-sync if it conflicts. Update this table whenever a PR opens, merges or closes.
+Update this table whenever a PR opens, merges or closes.
