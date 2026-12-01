@@ -9,7 +9,6 @@ import { useAccount } from "@/hooks/use-account";
 import { useAppBadge } from "@/hooks/use-app-badge";
 import { DirectoryLoaded, PeopleContext, useDirectory } from "@/hooks/use-directory";
 import { useHuddle } from "@/hooks/use-huddle";
-import { useMembershipProvider } from "@/hooks/use-membership-provider";
 import { useMounted } from "@/hooks/use-mounted";
 import { useReleaseCheck } from "@/hooks/use-release-check";
 import { useSidebar } from "@/hooks/use-sidebar";
@@ -351,15 +350,14 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onSe
 
   const flash = useFlash();
   const mounted = useMounted();
-  const { name: provider } = useMembershipProvider();
   // Why the room ended this tab's huddle, when it does. Whoever's signed in next starts in none.
   useEffect(() => hearHuddleEnd((why) => flash("alert", why)), [flash]);
   useEffect(() => leaveHuddle, []);
   // What connecting a Memberful account came to, as the address Memberful sent this browser back to says.
   useEffect(() => {
-    const message = takeMemberfulFlash(provider);
+    const message = takeMemberfulFlash();
     if (message) flash(message.kind, message.text);
-  }, [flash, provider]);
+  }, [flash]);
   // A session that's ended goes to sign in; anything else is an alert. Once another person's workspace
   // has taken this one's place, as another tab signing in makes it, what this one's pages hear is
   // about a session already replaced.
