@@ -2151,6 +2151,23 @@ describe("Tab badge", () => {
     await waitFor(() => expect(document.title).toBe("(1) general"));
   });
 
+  it("counts a message a reconnect catches up on while the tab is hidden, but not an edit of one it had", async () => {
+    const room = await openRoom();
+    const lunch = said(grace, { createdAt: "2026-12-01T12:00:00.000Z" });
+    room.says(lunch);
+    expect(document.title).toBe("general");
+
+    hidden(true);
+    const resumed = (...messages: Message[]) => ({ type: "resumed", you: ada, messages, deletedIds: [], present: [ada], seq: 10 });
+    room.says(resumed({ ...lunch.message, plainText: "Lunch at 1?", updatedAt: "2026-12-01T12:05:00.000Z", editedAt: "2026-12-01T12:05:00.000Z" }));
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(document.title).toBe("general");
+    room.says(resumed(said(grace, { createdAt: "2026-12-01T12:06:00.000Z" }).message));
+    await waitFor(() => expect(document.title).toBe("(1) general"));
+    hidden(false);
+    await waitFor(() => expect(document.title).toBe("general"));
+  });
+
   it("counts nothing in the room shown when it's hidden, as Activity counts nothing in a hidden room", async () => {
     const room = await openRoom(rooms.map((r) => (r.id === "general" ? { ...r, involvement: "invisible" } : r) as Room));
     hidden(true);

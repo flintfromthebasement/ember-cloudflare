@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@ember/protocol";
-import { countsWhileAway, useMissedHere, useTabBadge } from "./use-tab-badge";
+import { arrivals, countsWhileAway, useMissedHere, useTabBadge } from "./use-tab-badge";
 import { useTitle } from "./use-title";
 
 // jsdom decodes no pictures and draws nothing, so these stand in for the browser's decoding and canvas:
@@ -240,6 +240,34 @@ describe("Messages the room on screen gets while the tab is away", () => {
     expect(countsWhileAway(message(), "u2")).toBe(false);
     expect(countsWhileAway(message({ parentId: "m0", alsoSent: false }), "u1")).toBe(false);
     expect(countsWhileAway(message({ parentId: "m0" }), "u1")).toBe(false);
+  });
+
+  it("tells which of a room's frames bring a message it counts: a new one, but not an edit", () => {
+    const brings = arrivals("u1", "2026-12-01T12:00:00.000Z");
+    const created = (m: Message) => ({ type: "message.created" as const, message: m, seq: 1 });
+    expect(brings(created(message({ createdAt: "2026-12-01T12:01:00.000Z" })))).toBe(true);
+    expect(brings(created(message({ creator: { id: "u1", name: "Ada" } })))).toBe(false);
+    expect(brings(created(message({ parentId: "m0" })))).toBe(false);
+    expect(brings({ type: "message.updated", message: message(), seq: 2 })).toBe(false);
+  });
+
+  it("counts the messages a reconnect catches up on that were written after the newest the room had brought, not its edits of older ones", () => {
+    const brings = arrivals("u1", "2026-12-01T12:00:00.000Z");
+    const resumed = (...messages: Message[]) => ({ type: "resumed" as const, you: { id: "u1", name: "Ada" }, messages, deletedIds: [], present: [], seq: 3 });
+    const edited = message({ createdAt: "2026-12-01T11:00:00.000Z", updatedAt: "2026-12-01T12:30:00.000Z" });
+    expect(brings(resumed(edited))).toBe(false);
+    expect(brings(resumed(edited, message({ id: "m2", createdAt: "2026-12-01T12:10:00.000Z" })))).toBe(true);
+    // Once caught up on, it's no longer newer than the newest.
+    expect(brings(resumed(message({ id: "m2", createdAt: "2026-12-01T12:10:00.000Z", updatedAt: "2026-12-01T12:40:00.000Z" })))).toBe(false);
+    expect(brings(resumed(message({ id: "m3", createdAt: "2026-12-01T12:20:00.000Z", creator: { id: "u1", name: "Ada" } })))).toBe(false);
+  });
+
+  it("counts nothing in the page a room welcomes a socket with first, but what's new in one it welcomes a reconnect with", () => {
+    const brings = arrivals("u1", null);
+    const welcome = (...messages: Message[]) => ({ type: "welcome" as const, you: { id: "u1", name: "Ada" }, present: [], seq: 0, messages, hasMore: false, hasNewer: false, around: null });
+    expect(brings(welcome(message({ createdAt: "2026-12-01T11:00:00.000Z" })))).toBe(false);
+    expect(brings(welcome(message({ createdAt: "2026-12-01T11:00:00.000Z" })))).toBe(false);
+    expect(brings(welcome(message({ createdAt: "2026-12-01T11:00:00.000Z" }), message({ id: "m2", createdAt: "2026-12-01T11:05:00.000Z" })))).toBe(true);
   });
 
   it("marks the room on screen missed for a message that comes while the tab is hidden, until the tab is shown and focused again", () => {

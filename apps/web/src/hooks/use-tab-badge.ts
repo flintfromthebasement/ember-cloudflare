@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Message, RoomId } from "@ember/protocol";
+import { isInRoom, type Message, type RoomId, type ServerFrame } from "@ember/protocol";
 
 /**
  * Shows `count` in the browser tab, as `useAppBadge` shows it on an installed app's icon: "(3) " before
@@ -21,7 +21,41 @@ export const isAway = () => document.visibilityState === "hidden" || !document.h
  * Whether `message`, new in the room on screen, is one the tab badge counts while the tab is away: one
  * someone else wrote that reaches the room's timeline, as those the server marks a room unread for.
  */
-export const countsWhileAway = (message: Message, meId: string) => message.creator.id !== meId && (message.parentId === undefined || message.alsoSent === true);
+export const countsWhileAway = (message: Message, meId: string) => message.creator.id !== meId && isInRoom(message);
+
+/**
+ * Tells, of each frame a room's socket brings, whether it brings a message `countsWhileAway` counts: a new
+ * one, or one of those a socket that connected again catches up on or is welcomed with, which are new only
+ * when written after the newest the room had brought, the rest being edits or history. `newest` is when the newest message the timeline
+ * holds was written as it starts listening, or null for none.
+ */
+export function arrivals(meId: string, newest: string | null): (frame: ServerFrame) => boolean {
+  const counts = (message: Message) => countsWhileAway(message, meId);
+  const isNew = (message: Message) => newest === null || message.createdAt > newest;
+  const saw = (messages: Message[]) => {
+    for (const message of messages) if (newest === null || message.createdAt > newest) newest = message.createdAt;
+  };
+  return (frame) => {
+    switch (frame.type) {
+      case "message.created":
+        saw([frame.message]);
+        return counts(frame.message);
+      case "resumed": {
+        const brings = frame.messages.some((message) => isNew(message) && counts(message));
+        saw(frame.messages);
+        return brings;
+      }
+      // A room that lets the socket in afresh brings its newest page: new only past what it had brought, if anything.
+      case "welcome": {
+        const brings = newest !== null && frame.messages.some((message) => isNew(message) && counts(message));
+        saw(frame.messages);
+        return brings;
+      }
+      default:
+        return false;
+    }
+  };
+}
 
 export interface MissedHere {
   /** Whether a message came in room `roomId`, the one on screen, while the tab was away, until it's back. */
