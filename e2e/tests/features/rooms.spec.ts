@@ -157,7 +157,7 @@ test.describe("Tab badge", () => {
     await expect(grace.page).toHaveTitle(`(1) ${rooms.random.name}`);
     await expect(icon).toHaveAttribute("href", /^data:image\/png;base64,/);
     // The dot is drawn at the icon's top right, in the palette's red.
-    const [red, green, blue, alpha] = await grace.page.evaluate(async (href) => {
+    const [red = 0, green = 255, blue = 255, alpha = 0] = await grace.page.evaluate(async (href) => {
       const image = new Image();
       image.src = href;
       await image.decode();

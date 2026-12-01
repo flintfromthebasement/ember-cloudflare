@@ -86,6 +86,28 @@ describe("Tab badge", () => {
     expect(document.title).not.toMatch(/\(4\) \(4\)/);
   });
 
+  it("takes the count off a title a page puts back after the count has cleared, which it kept while the count was on", async () => {
+    const badge = renderHook(({ count }) => useTabBadge(count), { initialProps: { count: 1 as number | null } });
+    const search = renderHook(() => useTitle("Search"));
+    await waitFor(() => expect(document.title).toBe("(1) Search"));
+
+    badge.rerender({ count: 0 });
+    expect(document.title).toBe("Search");
+    // Search puts back the title it found, "(1) general".
+    search.unmount();
+    await waitFor(() => expect(document.title).toBe("general"));
+  });
+
+  it("forgets the titles it wrote once the workspace closes, so a page's own title like one isn't taken for it", () => {
+    const first = renderHook(() => useTabBadge(2));
+    expect(document.title).toBe("(2) general");
+    first.unmount();
+
+    document.title = "(2) general";
+    renderHook(() => useTabBadge(1));
+    expect(document.title).toBe("(1) (2) general");
+  });
+
   it("takes the count off when the workspace closes, leaving the page's own title", async () => {
     const badge = renderHook(() => useTabBadge(1));
     document.title = "Search";
@@ -134,6 +156,21 @@ describe("Tab badge", () => {
 
     rerender({ count: 0 });
     expect(link.getAttribute("href")).toBe("/account/logo?v=2&size=small");
+  });
+
+  it("takes an icon it drew that App points the icon back at for the one it was drawn on, so the dot comes off at 0", async () => {
+    const link = icon("/logos/stock.png");
+    const { rerender } = renderHook(({ count }) => useTabBadge(count), { initialProps: { count: 1 } });
+    await waitFor(() => expect(link.getAttribute("href")).toBe(dotted("/logos/stock.png")));
+    // An administrator uploads a logo, App saving the dotted icon as the one to point back at, then removes it.
+    link.setAttribute("href", "/account/logo?v=2&size=small");
+    await waitFor(() => expect(link.getAttribute("href")).toBe(dotted("/account/logo?v=2&size=small")));
+    link.setAttribute("href", dotted("/logos/stock.png"));
+    await waitFor(() => expect(drawn).toEqual(["/logos/stock.png", "/account/logo?v=2&size=small", "/logos/stock.png"]));
+    await waitFor(() => expect(link.getAttribute("href")).toBe(dotted("/logos/stock.png")));
+
+    rerender({ count: 0 });
+    expect(link.getAttribute("href")).toBe("/logos/stock.png");
   });
 
   it("leaves an icon it can't draw on as it is, still counting in the title", async () => {

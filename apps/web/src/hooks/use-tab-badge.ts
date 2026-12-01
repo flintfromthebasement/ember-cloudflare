@@ -7,7 +7,8 @@ import { useEffect } from "react";
  * logo, so the badge goes on whatever they set, and comes off whatever they set back.
  */
 export function useTabBadge(count: number | null): void {
-  useEffect(() => (count ? badgeTitle(count) : undefined), [count]);
+  useEffect(() => (count === null ? undefined : badgeTitle(count)), [count]);
+  useEffect(() => forgetTitles, []);
   const dotted = count !== null && count > 0;
   useEffect(() => (dotted ? badgeIcons() : undefined), [dotted]);
 }
@@ -22,16 +23,19 @@ const pageTitle = () => written.get(document.title) ?? document.title;
 
 /**
  * Puts "(count) " before the page's title, and again on each title a page sets while it's there, until
- * the answered function takes it off.
+ * the answered function takes it off. At 0 it keeps taking the count off the titles pages put back,
+ * which they kept while it was on.
  */
 function badgeTitle(count: number): () => void {
   const apply = () => {
     const page = pageTitle();
-    const title = `(${count}) ${page}`;
+    const title = count > 0 ? `(${count}) ${page}` : page;
     if (document.title === title) return;
-    written.delete(title);
-    written.set(title, page);
-    if (written.size > MAX_WRITTEN) written.delete(written.keys().next().value!);
+    if (count > 0) {
+      written.delete(title);
+      written.set(title, page);
+      if (written.size > MAX_WRITTEN) written.delete(written.keys().next().value!);
+    }
     document.title = title;
   };
   apply();
@@ -42,6 +46,11 @@ function badgeTitle(count: number): () => void {
     observer.disconnect();
     document.title = pageTitle();
   };
+}
+
+/** Forgets the titles the badge wrote, once the workspace that counts is gone, so none is taken for one later. */
+function forgetTitles(): void {
+  written.clear();
 }
 
 /** Puts a dot on each of the page's icons until the answered function takes it off. */
@@ -55,21 +64,25 @@ function badgeIcons(): () => void {
  * meanwhile, until the answered function points it back. An icon that can't be drawn on stays as it is.
  */
 function badgeIcon(link: HTMLLinkElement): () => void {
-  let source = link.getAttribute("href");
+  // An icon the badge drew, which App can point the link back at, stands for the one it was drawn on.
+  const sourceOf = (href: string | null) => (href === null ? null : (drawnOn.get(href) ?? href));
+  let source = sourceOf(link.getAttribute("href"));
   let drawn: string | null = null;
   let stopped = false;
   const draw = async () => {
     const from = source;
     const icon = from === null ? null : await withDot(from).catch(() => null);
     // The icon may have changed, or the badge come off, while it was drawn.
-    if (stopped || from !== source || icon === null) return;
+    if (stopped || from === null || from !== source || icon === null) return;
     drawn = icon;
+    drawnOn.set(icon, from);
+    if (drawnOn.size > MAX_DRAWN) drawnOn.delete(drawnOn.keys().next().value!);
     link.setAttribute("href", icon);
   };
   const observer = new MutationObserver(() => {
     const href = link.getAttribute("href");
     if (href === drawn) return;
-    source = href;
+    source = sourceOf(href);
     drawn = null;
     void draw();
   });
@@ -81,6 +94,11 @@ function badgeIcon(link: HTMLLinkElement): () => void {
     if (drawn !== null && link.getAttribute("href") === drawn && source !== null) link.setAttribute("href", source);
   };
 }
+
+/** The icons the badge has drawn, each with the address of the icon it was drawn on, newest last. */
+const drawnOn = new Map<string, string>();
+/** How many of them it keeps: a few logos' worth. */
+const MAX_DRAWN = 10;
 
 /** The side of the icon drawn, in pixels: twice a tab's 16, for screens that draw it at 2x. */
 const ICON_SIZE = 32;
