@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, type Ref } from "react";
-import type { Favorites, Invitation, Involvement, Me, SidebarRoom, User } from "@ember/protocol";
+import type { Favorites, Invitation, Involvement, Me, RoomId, SidebarRoom, User } from "@ember/protocol";
 import { useFlash } from "@/components/flash";
 import { MainContent } from "@/components/main-content";
 import { useNameOf } from "@/hooks/use-directory";
@@ -9,6 +9,7 @@ import { useMessageEditors } from "@/hooks/use-message-editors";
 import { useRoom } from "@/hooks/use-room";
 import { useVisit } from "@/hooks/use-route";
 import { useSlashCommands } from "@/hooks/use-slash-commands";
+import { arrivals } from "@/hooks/use-tab-badge";
 import { useTitle } from "@/hooks/use-title";
 import type { Room } from "@/lib/api";
 import { roomName } from "@/lib/directs";
@@ -71,6 +72,8 @@ interface Props {
   onFailed: (error: unknown) => void;
   /** When the room turns out to be gone for this person: deleted, or no longer theirs. */
   onGone: (room: Room) => void;
+  /** Tells of each frame that brings a message someone else sent to the room's timeline, for the tab badge (`arrivals`). */
+  onArrival?: (roomId: RoomId) => void;
   ref?: Ref<RoomViewHandle>;
 }
 
@@ -99,6 +102,7 @@ export function RoomView({
   onSessionChanged,
   onFailed,
   onGone,
+  onArrival,
   ref,
 }: Props) {
   const { state, frames, postMessage, postFiles, typing, loadOlder, loadNewer, jump, messageActions, scheduling, dismissNotice, givenBack } = useRoom(room.id, me, onSessionChanged, messageId);
@@ -111,6 +115,13 @@ export function RoomView({
   );
   // Slack's / commands, in the room's composer and its thread's.
   const slash = useSlashCommands({ room, me, involvement, rooms, askForRoom, onFailed, onOpenDirects, onOpenShortcuts, onSend: (body) => postMessage(body) !== null });
+  // The newest message the timeline holds as the room's frames start being heard, which a reconnect's catch-up is newer than.
+  const counter = useEffectEvent(() => arrivals(me.id, state.messages.findLast((m) => !isPending(m))?.createdAt ?? null));
+  const arrived = useEffectEvent(() => onArrival?.(room.id));
+  useEffect(() => {
+    const brings = counter();
+    return frames.listen((frame) => brings(frame) && arrived());
+  }, [frames]);
   const nameOf = useNameOf();
   const name = roomName(room, me.id, nameOf);
   const direct = room.kind === "direct";

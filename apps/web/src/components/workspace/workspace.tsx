@@ -9,6 +9,7 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@
 import { useAccount, useCamerasAllowed, useHuddleVideo, useScreensAllowed } from "@/hooks/use-account";
 import { useAppBadge } from "@/hooks/use-app-badge";
 import { BlockingContext, type Blocking } from "@/hooks/use-blocking";
+import { useMissedHere, useTabBadge } from "@/hooks/use-tab-badge";
 import { ActivePeople, DirectoryLoaded, PeopleContext, useDirectory, usePauseEnd } from "@/hooks/use-directory";
 import { RoomsContext, useRoomCards } from "@/hooks/use-rooms";
 import { useHuddle } from "@/hooks/use-huddle";
@@ -28,6 +29,7 @@ import { lastRoomVisited } from "@/lib/last-room";
 import { takeMemberfulFlash } from "@/lib/memberful";
 import { takeSsoFlash } from "@/lib/sso";
 import { loadPage } from "@/lib/page";
+import { isHidden } from "@/lib/involvement";
 import { updateOf } from "@/lib/release-check";
 import { isQuietWelcome, markedUnread } from "@/lib/room-list";
 import { cn } from "@/lib/utils";
@@ -783,6 +785,11 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   useAppBadge(answered ? activity.unread : null);
   // The desktop app shows notifications itself, and a click on one opens its page here, as a push's does in a browser.
   useEffect(() => desktopApp()?.onOpen((path) => navigate(path)), []);
+  // And the tab's title and icon count the same, for a browser tab, which has no app badge, and the room on
+  // screen too while a message has come in it unseen, the tab being hidden or its window out of focus.
+  const { missed, arrived } = useMissedHere(currentRoomId);
+  const missedHere = missed && (rooms ?? NO_ROOMS).some((r) => r.id === currentRoomId && !isHidden(r));
+  useTabBadge(answered ? activity.unread + (missedHere ? 1 : 0) : null);
   const rail = (
     <Rail
       me={me}
@@ -951,6 +958,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
               onSessionChanged={onSessionChanged}
               onFailed={failed}
               onGone={roomGone}
+              onArrival={arrived}
             />
           );
         if (route.page === "home" && rooms && !goingOn) return <WelcomePage me={me} />;
