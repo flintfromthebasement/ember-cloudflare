@@ -124,13 +124,16 @@ people. Bots sign in with their keys and aren't affected. Ours-only changes on `
   password?" for the PMPro Admin account and testing.
 - A member's password never starts connecting their account (upstream's password-then-connect flow).
   Someone whose PMPro email address belongs to an unlinked account here gets the `taken` message, which
-  asks them to contact us, and an administrator links them by hand.
+  asks them to contact us, and an administrator links them by hand. That message assumes Members only
+  is on.
 - `GET /api/pmpro/sign_ins` (administrators): everyone but guests, bots and agents, with their linked
   accounts. `POST /api/pmpro/identities` `{ userId, subject, name?, emailAddress? }` (administrators):
-  links Ember person `userId` to WordPress user `subject` at the deployment's site. Flint's
+  links Ember person `userId` to WordPress user `subject` at the deployment's site; `DELETE` with
+  `{ userId }` undoes a mistaken link. Flint's
   `scripts/ember-pmpro-accounts.mjs report|link` drives both, looking WordPress users up on www.
 - `WORDPRESS_MOVED_FROM` (`wrangler.jsonc` var): an account linked at staging moves to www on its next
-  sign-in when www gives the same user id and the email address staging gave.
+  sign-in when www gives the same user id and the email address staging gave (logged as "Moved the
+  link"). Remove the var once `report` shows no staging-linked accounts left.
 - Pre-sign-in pages (the app shell, error pages, `/favicon.ico`, `/apple-touch-icon.png`) use the
   workspace logo (`/account/logo`), not Ember's stock icon.
 

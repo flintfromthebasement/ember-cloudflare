@@ -278,13 +278,6 @@ async function me(request: Request, env: Env): Promise<Response> {
   return json({ user }, { headers: { "Set-Cookie": sessionCookie(request, token) } });
 }
 
-/**
- * Workspace settings, which anyone signed in may see, read-only unless they're an administrator, with
- * the Memberful site whose members can sign in, once the deployment has its keys, whether it hears the
- * site's webhooks, where Turnstile's keys come from, the deployment's taking the place of any an
- * administrator gave, and, for administrators, the Cloudflare account Ember is deployed to. They hold
- * the join code, which no cache should keep, as the sidebar's invitation does.
- */
 /** PMPro: a redirect from a page's old address to `pathname`, keeping its query, for a GET or HEAD. */
 function movedTo(request: Request, pathname: string): Response {
   if (request.method !== "GET" && request.method !== "HEAD") return notFound(request);
@@ -315,7 +308,7 @@ async function linkIdentityByHand(request: Request, env: Env): Promise<Response>
   const body: unknown = await jsonBodyOf(request);
   const { userId, subject, name, emailAddress } = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
   const text = (value: unknown) => (typeof value === "string" && value.trim() !== "" ? value.trim().slice(0, 320) : null);
-  if (typeof userId !== "string" || typeof subject !== "string" || !/^[0-9]{1,20}$/.test(subject)) return problem(422, "userId and a numeric subject are needed");
+  if (typeof userId !== "string" || typeof subject !== "string" || !/^[1-9][0-9]{0,19}$/.test(subject)) return problem(422, "userId and a numeric subject are needed");
   const outcome = await workspace(env).linkIdentityByHand(credentials, userId as UserId, { issuer: site, subject, name: text(name), emailAddress: text(emailAddress) });
   if (outcome === null) return problem(401, "Not signed in");
   if (outcome === "forbidden") return problem(403, "Only administrators can link accounts");
@@ -325,6 +318,36 @@ async function linkIdentityByHand(request: Request, env: Env): Promise<Response>
   return json({ linked: { userId, issuer: site, subject } }, { status: 201 });
 }
 
+/**
+ * PMPro: `DELETE /api/pmpro/identities`, `{ userId }`, for an administrator: unlinks the person `userId`
+ * from their account at the deployment's membership site, to undo a link made by mistake. 204 once unlinked.
+ */
+async function unlinkIdentityByHand(request: Request, env: Env): Promise<Response> {
+  const site = membershipKeysOf(env)?.site;
+  if (!site) return problem(404, "This deployment has no membership site");
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const body: unknown = await jsonBodyOf(request);
+  const userId = typeof body === "object" && body !== null ? (body as Record<string, unknown>).userId : undefined;
+  if (typeof userId !== "string") return problem(422, "userId is needed");
+  const outcome = await workspace(env).unlinkIdentityByHand(credentials, userId as UserId, site);
+  if (outcome === null) return problem(401, "Not signed in");
+  if (outcome === "forbidden") return problem(403, "Only administrators can unlink accounts");
+  if (outcome === "not linked") return problem(404, "They aren't linked to an account at the site");
+  return new Response(null, { status: 204 });
+}
+
+/** PMPro: the icons the unsupported-browser page and every other page point at, which it must still answer as images. */
+const isIconPath = (pathname: string) =>
+  isAccountLogoPath(pathname) || pathname === "/favicon.ico" || pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png";
+
+/**
+ * Workspace settings, which anyone signed in may see, read-only unless they're an administrator, with
+ * the Memberful site whose members can sign in, once the deployment has its keys, whether it hears the
+ * site's webhooks, where Turnstile's keys come from, the deployment's taking the place of any an
+ * administrator gave, and, for administrators, the Cloudflare account Ember is deployed to. They hold
+ * the join code, which no cache should keep, as the sidebar's invitation does.
+ */
 async function workspaceSettings(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
   const settings = credentials && (await workspace(env).workspaceSettings(credentials));
@@ -1115,6 +1138,7 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (pathname === "/api/account" && request.method === "GET") return () => workspaceSettings(request, env);
   if (pathname === "/api/pmpro/sign_ins" && request.method === "GET") return () => signInReport(request, env);
   if (pathname === "/api/pmpro/identities" && request.method === "POST") return () => linkIdentityByHand(request, env);
+  if (pathname === "/api/pmpro/identities" && request.method === "DELETE") return () => unlinkIdentityByHand(request, env);
   if (pathname === "/api/account" && request.method === "PATCH") return () => changeAccount(request, env);
   if (pathname === "/api/account/join_code" && request.method === "POST") return () => regenerateJoinCode(request, env);
   if (pathname === "/api/account/test_email" && request.method === "POST") return () => sendTestEmail(request, env);
@@ -1280,7 +1304,7 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   // change anything, sign in or join.
   if (write && action && (await isFromBannedAddress(request, env))) return tooManyRequests();
   // Then: a browser too old for the app has nothing to sign in to.
-  if (isFromUnsupportedBrowser(request)) return unsupportedBrowserPage(request, env);
+  if (isFromUnsupportedBrowser(request) && !isIconPath(pathname)) return unsupportedBrowserPage(request, env);
   if (write && pathname.startsWith("/api/") && isCrossSite(request)) return problem(422, "Requests from other sites are refused");
   if (action) return action();
   if (pathname.startsWith("/api/")) return problem(404, "Not found");

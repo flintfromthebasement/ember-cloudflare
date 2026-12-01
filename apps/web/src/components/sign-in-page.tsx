@@ -58,7 +58,7 @@ export function SignInPage({ workspace, onSignedIn }: { workspace: SignedOutWork
   const [arrival] = useState(memberfulProblemOnArrival);
   const [asGuest, setAsGuest] = useState(false);
   // PMPro: only an address that asks for it shows the password form while Memberful is members only.
-  const [passwordAsked] = useState(() => new URLSearchParams(location.search).has(PASSWORD_SIGN_IN_PARAM));
+  const [passwordAsked] = useState(() => new URLSearchParams(location.search).get(PASSWORD_SIGN_IN_PARAM) === "1");
   const [withPassword, setWithPassword] = useState(!membersOnly);
   const [emailAddress, setEmailAddress] = useState(() => new URLSearchParams(location.search).get("email_address") ?? "");
   const [busy, setBusy] = useState(false);

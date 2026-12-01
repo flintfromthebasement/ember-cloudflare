@@ -1336,8 +1336,8 @@ export const MEMBERFUL_SIGN_IN_PROBLEMS = {
   /** The Memberful account has no active subscription, nor the all access pass. */
   membership: "Your Memberful account has no active membership.",
   /**
-   * Someone here has the Memberful account's email address already, and accounts are never matched by it,
-   * but connected by its owner, as signing in with that password does while Memberful is members only.
+   * Someone here has the Memberful account's email address already, and accounts are never matched by it.
+   * PMPro: with Members only on, nobody connects by password, so an administrator links the two by hand.
    */
   // PMPro: accounts made before sign-in with Memberful are linked by hand (POST /api/pmpro/identities; see PMPRO-FORK.md).
   taken:

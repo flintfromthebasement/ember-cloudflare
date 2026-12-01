@@ -288,11 +288,6 @@ export interface NewLinkedPerson {
   emailAddress: string | null;
 }
 
-/**
- * An account elsewhere, as `issuer`, the address of the Memberful site it's on, and `subject`, its member
- * id there, name it, and what it says of itself: its name and email address there, or null for either
- * it didn't say, or Ember didn't keep, for one linked before it kept them.
- */
 /** PMPro: someone as an administrator's sign-in report lists them. */
 export interface SignInReportRow {
   id: UserId;
@@ -306,6 +301,11 @@ export interface SignInReportRow {
   links: { issuer: string; subject: string; emailAddress: string | null }[];
 }
 
+/**
+ * An account elsewhere, as `issuer`, the address of the Memberful site it's on, and `subject`, its member
+ * id there, name it, and what it says of itself: its name and email address there, or null for either
+ * it didn't say, or Ember didn't keep, for one linked before it kept them.
+ */
 export interface LinkedAccount {
   issuer: string;
   subject: string;
@@ -743,7 +743,6 @@ const TRY_PASSWORD_RESET = `UPDATE password_resets SET attempts = attempts + 1 W
 /** Whose that code is, if its digest is ?3. */
 const PASSWORD_RESET_HOLDER = `SELECT user_id FROM password_resets WHERE ${WORKING_PASSWORD_RESET} AND code_digest = ?3`;
 
-/** The lowercase email addresses, among those in ?1, a JSON array, that someone has whatever their case. */
 /** PMPro: `relinkMovedIdentity`'s statement: ?1 the issuer now, ?2 the old ones as JSON, ?3 the subject, ?4 the email address, ?5 now. */
 const RELINK_MOVED_IDENTITY = `UPDATE identities SET issuer = ?1, updated_at = ?5
   WHERE rowid = (SELECT old.rowid FROM identities AS old
@@ -760,6 +759,7 @@ const SIGN_IN_REPORT = `SELECT users.id, users.name, users.email_address, users.
   FROM users WHERE users.guest = 0 AND users.role <> ?1 AND NOT EXISTS (SELECT 1 FROM agents WHERE agents.user_id = users.id)
   ORDER BY users.created_at`;
 
+/** The lowercase email addresses, among those in ?1, a JSON array, that someone has whatever their case. */
 const TAKEN_EMAIL_ADDRESSES = `SELECT lower(email_address) AS email_address FROM users WHERE lower(email_address) IN (SELECT lower(value) FROM json_each(?1))`;
 
 /** The people the accounts at issuer ?1 with the subjects ?2, a JSON array, are linked to, with when each account's membership was last read. */
@@ -2681,6 +2681,11 @@ export class WorkspaceStore {
       emailAddress,
     );
     return "linked";
+  }
+
+  /** PMPro: unlinks `userId` from their account at `issuer`, by an administrator's hand. Whether they had one. */
+  async unlinkIdentityByHand(userId: UserId, issuer: string): Promise<boolean> {
+    return (await this.db.all(`DELETE FROM identities WHERE user_id = ? AND issuer = ? RETURNING subject`, userId, issuer)).length > 0;
   }
 
   /** Whether anyone, whatever their status, has an account at `issuer` linked to them. */

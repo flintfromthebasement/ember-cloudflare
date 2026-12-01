@@ -1932,6 +1932,7 @@ export class Workspace extends DurableObject<Env> {
       // address that site gave, is the same account, and moves to `issuer`. Ember's own addresses never count.
       if (!linked && movedFrom.length > 0 && member.emailAddress !== null) {
         if (await this.store.relinkMovedIdentity(movedFrom, issuer, member.id, member.emailAddress, new Date().toISOString())) {
+          console.log(`Moved the link of account ${member.id} from ${movedFrom.join(", ")} to ${issuer}`);
           this.linkedSites.add(issuer);
           linked = await this.store.linkedPerson(issuer, member.id);
         }
@@ -1993,6 +1994,18 @@ export class Workspace extends DurableObject<Env> {
       const outcome = await this.store.linkIdentityByHand(userId, account, new Date().toISOString());
       if (outcome === "linked") this.linkedSites.add(account.issuer);
       return outcome;
+    });
+  }
+
+  /** PMPro: unlinks `userId` from their account at `issuer`, for an administrator: "not linked" without one, "forbidden" for anyone else, null without a valid session. */
+  async unlinkIdentityByHand(credentials: Credentials, userId: UserId, issuer: string): Promise<"unlinked" | "not linked" | "forbidden" | null> {
+    const session = await this.session(credentials);
+    if (!session) return null;
+    if (session.guest || !(await this.store.isAdministrator(session.user.id))) return "forbidden";
+    return this.closingSockets(async () => {
+      if (!(await this.store.unlinkIdentityByHand(userId, issuer))) return "not linked";
+      await this.forgetUnlinked();
+      return "unlinked";
     });
   }
 

@@ -328,9 +328,22 @@ describe("PMPro sign-in", () => {
     fakeWordPress();
     const bea = await addPasswordPerson("bea", "Bea", "ann@example.com");
     await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address) VALUES (?, '123', ?, 0, ?, ?, 'Ann Lee', 'someone@example.com')", OLD, bea, now, now);
-    await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address) VALUES (?, '999', ?, 0, ?, ?, 'Ann Lee', NULL)", `${OLD}:8443`, bea, now, now);
+    const cy = await addPasswordPerson("cy", "Cy", "cy@example.com");
+    const di = await addPasswordPerson("di", "Di", "di@example.com");
+    // The same email address there, but another id.
+    await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address) VALUES (?, '999', ?, 0, ?, ?, 'Ann Lee', 'ann@example.com')", OLD, cy, now, now);
     expect(locationOf(await signInWith(MOVED))).toBe(backToSignIn("taken"));
-    expect(((await identitiesNow()) as { issuer: string }[]).map((row) => row.issuer)).toEqual([OLD, `${OLD}:8443`]);
+    // The same id, but no email address there, which never moves; and one at a site it didn't move from.
+    await workspaceSql("UPDATE identities SET subject = '998' WHERE user_id = ?", bea);
+    await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address) VALUES (?, '123', ?, 0, ?, ?, 'Ann Lee', NULL)", OLD, di, now, now);
+    await workspaceSql("INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address) VALUES (?, '123', ?, 0, ?, ?, 'Ann Lee', 'ann@example.com')", `${OLD}:8443`, di, now, now);
+    expect(locationOf(await signInWith(MOVED))).toBe(backToSignIn("taken"));
+    expect(await workspaceSql("SELECT issuer, subject, user_id FROM identities ORDER BY user_id, issuer")).toEqual([
+      { issuer: OLD, subject: "998", user_id: bea },
+      { issuer: OLD, subject: "999", user_id: cy },
+      { issuer: OLD, subject: "123", user_id: di },
+      { issuer: `${OLD}:8443`, subject: "123", user_id: di },
+    ]);
   });
 
   it("lets an administrator list everyone with their linked accounts, and link one by hand", async () => {
@@ -354,6 +367,11 @@ describe("PMPro sign-in", () => {
     expect((await link({ userId: bea, subject: "456" })).status).toBe(409);
     expect((await link({ userId: administrator.user.id, subject: "123" })).status).toBe(409);
     expect(await identitiesNow()).toEqual([{ issuer: SITE, subject: "123", user_id: bea }]);
+    const unlink = (userId: string) => withKeys("/api/pmpro/identities", { method: "DELETE", headers: as(administrator), body: JSON.stringify({ userId }) });
+    expect((await link({ userId: bea, subject: "0123" })).status).toBe(422);
+    expect((await unlink(bea)).status).toBe(204);
+    expect((await unlink(bea)).status).toBe(404);
+    expect((await link({ userId: bea, subject: "123" })).status).toBe(201);
 
     // Her next sign-in with it signs her in, and she can't see the report.
     fakeWordPress();
@@ -365,10 +383,11 @@ describe("PMPro sign-in", () => {
     expect((await withKeys("/api/pmpro/sign_ins")).status).toBe(401);
   });
 
-  it("answers the icons browsers ask for by their well-known addresses with the workspace's logo", async () => {
+  it("answers the icons browsers ask for by their well-known addresses with the workspace's logo, unsupported browsers too", async () => {
     await setUpWithWordPress();
-    for (const path of ["/favicon.ico", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"]) {
-      const icon = await withKeys(path);
+    const oldSafari = "Mozilla/5.0 (iPhone; CPU iPhone OS 12_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/12.1.2 Mobile/15E148 Safari/604.1";
+    for (const [path, agent] of [["/favicon.ico", ""], ["/apple-touch-icon.png", ""], ["/apple-touch-icon-precomposed.png", ""], ["/favicon.ico", oldSafari], ["/account/logo?size=small", oldSafari]]) {
+      const icon = await withKeys(path!, agent ? { headers: { "User-Agent": agent } } : {});
       expect(icon.status, path).toBe(200);
       expect(icon.headers.get("Content-Type")).toBe("image/png");
     }
