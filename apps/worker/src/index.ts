@@ -1894,8 +1894,9 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   if (!write && !upgrading && pathname.startsWith("/api/") && isReadFromAnotherSite(request)) return problem(422, "Requests from other sites are refused");
   if (action) return action();
   if (pathname.startsWith("/api/")) return problem(404, "Not found");
-  // PMPro: the sign-in links the site and emails have used, /auth/login and Memberful's, start single sign-on.
-  if (pathname === PMPRO_SIGN_IN_PATH || (pathname === MEMBERFUL_SIGN_IN_PATH && !env.MEMBERFUL_URL?.trim())) return toSsoSignIn(request);
+  // PMPro: the sign-in links the site and emails have used, /auth/login and, on a deployment whose single
+  // sign-on comes from its secrets, as ours does, Memberful's, start single sign-on.
+  if (pathname === PMPRO_SIGN_IN_PATH || (pathname === MEMBERFUL_SIGN_IN_PATH && env.SSO_ISSUER?.trim())) return toSsoSignIn(request);
   if (pathname === MEMBERFUL_SIGN_IN_PATH) return startMemberfulSignIn(request, env);
   // Signing in, which a banned IP address can't do, though it's a GET.
   if (pathname === MEMBERFUL_CALLBACK_PATH) return (await isFromBannedAddress(request, env)) ? tooManyRequests() : finishMemberfulSignIn(request, env);

@@ -1548,8 +1548,10 @@ describe("PMPro: moving linked accounts to single sign-on", () => {
 
   it("starts single sign-on from the sign-in links the site and emails have used", async () => {
     await setUpWithSso({ only: true });
+    const secrets = { SSO_ISSUER: ISSUER, SSO_CLIENT_ID: CLIENT_ID, SSO_CLIENT_SECRET: CLIENT_SECRET };
+    expect(locationOf(await page("/auth/memberful"))).not.toContain("/auth/sso");
     for (const path of ["/auth/login", "/auth/memberful"]) {
-      const answer = await page(`${path}?return_to=%2Frooms%2Fabc`);
+      const answer = await apiWith(secrets, `${path}?return_to=%2Frooms%2Fabc`);
       expect(answer.status, path).toBe(302);
       expect(locationOf(answer), path).toBe(`${origin}/auth/sso?return_to=%2Frooms%2Fabc`);
     }
