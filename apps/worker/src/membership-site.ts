@@ -29,3 +29,10 @@ export function membershipApiOf(env: Env): MemberfulApi | null {
   const apiKey = keys && env[keys.provider.apiKeyName]?.trim();
   return keys && apiKey ? { site: keys.site, apiKey, provider: keys.provider } : null;
 }
+
+/** PMPro: the origins of the WordPress sites `WORDPRESS_MOVED_FROM` names, whose linked accounts move to the deployment's site. */
+export function movedFromOf(env: Env): string[] {
+  if (providerOf(env).kind !== "wordpress") return [];
+  const origins = (env.WORDPRESS_MOVED_FROM ?? "").split(",").map((address) => URL.parse(address.trim())?.origin);
+  return origins.filter((origin): origin is string => typeof origin === "string" && origin.startsWith("https://"));
+}

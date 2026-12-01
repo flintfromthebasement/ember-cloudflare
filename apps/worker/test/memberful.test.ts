@@ -628,7 +628,7 @@ describe("Sign in with Memberful", () => {
       expect(used.status).toBe(200);
       const moved = await start("/rooms/abc");
       expect(moved.status).toBe(302);
-      expect(locationOf(moved)).toBe("https://chat.example.com/auth/memberful?return_to=%2Frooms%2Fabc");
+      expect(locationOf(moved)).toBe("https://chat.example.com/auth/login?return_to=%2Frooms%2Fabc");
       expect(moved.headers.get("Set-Cookie")).toBeNull();
       expect(new URL(locationOf(await start("/rooms/abc", "https://chat.example.com"))!).origin).toBe(SITE);
     });
@@ -1705,35 +1705,18 @@ describe("Connect Memberful", () => {
     });
   });
 
+  // PMPro: a member's password never starts connecting their account; administrators link it by hand.
   describe("at sign in", () => {
-    it("sends a member whose password checks out on to Memberful, which brings them back signed in", async () => {
-      const { administrator, member } = await setUpWithGrace();
-      fakeMemberful(gracesAccount);
-      const connection = await connectionOf(await signInWithPasswordToConnect(grace, "/rooms/abc?tab=pins"));
-      const back = await finish(connection);
-      expect(locationOf(back)).toBe(`${origin}/rooms/abc?tab=pins`);
-      expect((await signedInAs(back)).id).toBe(member.user.id);
-      expect(await identities()).toEqual([{ issuer: SITE, subject: "4250", user_id: member.user.id }]);
-
-      // Once she has, her password signs her in no more, and an administrator's still does.
-      const again = await signInWithPasswordToConnect(grace);
-      expect(again.status).toBe(403);
-      expect(await again.json()).toEqual({ error: MEMBERFUL_SIGN_IN_NEEDED });
-      expect((await signInWithPasswordToConnect(ada)).status).toBe(201);
-      void administrator;
-    });
-
-    it("goes back to sign in, which says why, when connecting doesn't work", async () => {
+    it("refuses a member's password, keeping nothing, and still signs an administrator in", async () => {
       await setUpWithGrace();
-      fakeMemberful({ ...gracesAccount, subscriptions: [] });
-      expect(locationOf(await finish(await connectionOf(await signInWithPasswordToConnect(grace))))).toBe(backToSignIn("membership"));
+      fakeMemberful(gracesAccount);
+      const refused = await signInWithPasswordToConnect(grace, "/rooms/abc?tab=pins");
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({ error: MEMBERFUL_SIGN_IN_NEEDED });
+      expect(refused.headers.get("Set-Cookie")).toBeNull();
+      expect(await count("pending_identities")).toBe(0);
       expect(await identities()).toEqual([]);
-    });
-
-    it("comes back home rather than to a page that isn't the workspace's", async () => {
-      await setUpWithGrace();
-      fakeMemberful(gracesAccount);
-      expect(locationOf(await finish(await connectionOf(await signInWithPasswordToConnect(grace, "https://example.com/rooms/abc"))))).toBe(`${origin}/`);
+      expect((await signInWithPasswordToConnect(ada)).status).toBe(201);
     });
   });
 
@@ -1838,10 +1821,8 @@ describe("Connect Memberful", () => {
       expect(await fromProfile.json()).toEqual({ memberfulConnection: "https://chat.example.com/users/me/profile" });
       expect(fromProfile.headers.get("Set-Cookie")).toBeNull();
       expect(fromProfile.headers.get("Cache-Control")).toBe("no-store");
-      const atSignIn = await signInWithPasswordToConnect(grace, "/rooms/abc?tab=pins");
-      expect(atSignIn.status).toBe(202);
-      expect(await atSignIn.json()).toEqual({ memberfulConnection: "https://chat.example.com/rooms/abc?tab=pins" });
-      expect(atSignIn.headers.get("Set-Cookie")).toBeNull();
+      // PMPro: signing in with a password connects nothing.
+      expect((await signInWithPasswordToConnect(grace, "/rooms/abc?tab=pins")).status).toBe(403);
       expect(await count("pending_identities")).toBe(0);
 
       const there = await apiWith(KEYS, `https://chat.example.com${MEMBERFUL_CONNECTIONS_PATH}`, {

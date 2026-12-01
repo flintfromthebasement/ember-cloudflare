@@ -293,6 +293,19 @@ export interface NewLinkedPerson {
  * id there, name it, and what it says of itself: its name and email address there, or null for either
  * it didn't say, or Ember didn't keep, for one linked before it kept them.
  */
+/** PMPro: someone as an administrator's sign-in report lists them. */
+export interface SignInReportRow {
+  id: UserId;
+  name: string;
+  emailAddress: string | null;
+  role: Role;
+  status: UserStatus;
+  invited: boolean;
+  hasPassword: boolean;
+  createdAt: string;
+  links: { issuer: string; subject: string; emailAddress: string | null }[];
+}
+
 export interface LinkedAccount {
   issuer: string;
   subject: string;
@@ -731,6 +744,22 @@ const TRY_PASSWORD_RESET = `UPDATE password_resets SET attempts = attempts + 1 W
 const PASSWORD_RESET_HOLDER = `SELECT user_id FROM password_resets WHERE ${WORKING_PASSWORD_RESET} AND code_digest = ?3`;
 
 /** The lowercase email addresses, among those in ?1, a JSON array, that someone has whatever their case. */
+/** PMPro: `relinkMovedIdentity`'s statement: ?1 the issuer now, ?2 the old ones as JSON, ?3 the subject, ?4 the email address, ?5 now. */
+const RELINK_MOVED_IDENTITY = `UPDATE identities SET issuer = ?1, updated_at = ?5
+  WHERE rowid = (SELECT old.rowid FROM identities AS old
+    WHERE old.issuer IN (SELECT value FROM json_each(?2)) AND old.subject = ?3
+      AND old.email_address IS NOT NULL AND lower(old.email_address) = lower(?4)
+      AND NOT EXISTS (SELECT 1 FROM identities AS cur WHERE cur.issuer = ?1 AND (cur.user_id = old.user_id OR cur.subject = ?3))
+    LIMIT 1)
+  RETURNING user_id`;
+
+/** PMPro: `signInReport`'s statement: ?1 the bot role. */
+const SIGN_IN_REPORT = `SELECT users.id, users.name, users.email_address, users.role, users.status, users.invited_by IS NOT NULL AS invited,
+    users.password_digest IS NOT NULL AND users.password_digest <> '' AS has_password, users.created_at,
+    (SELECT json_group_array(json_object('issuer', issuer, 'subject', subject, 'emailAddress', email_address)) FROM identities WHERE identities.user_id = users.id) AS links
+  FROM users WHERE users.guest = 0 AND users.role <> ?1 AND NOT EXISTS (SELECT 1 FROM agents WHERE agents.user_id = users.id)
+  ORDER BY users.created_at`;
+
 const TAKEN_EMAIL_ADDRESSES = `SELECT lower(email_address) AS email_address FROM users WHERE lower(email_address) IN (SELECT lower(value) FROM json_each(?1))`;
 
 /** The people the accounts at issuer ?1 with the subjects ?2, a JSON array, are linked to, with when each account's membership was last read. */
@@ -2586,6 +2615,72 @@ export class WorkspaceStore {
       statement(DISCONNECT_IDENTITY, userId, issuer, passwordDigest),
     ]);
     return { disconnected: unlinked!.length > 0, queued: queued!.length > 0 };
+  }
+
+  /**
+   * PMPro: moves the link of the account `subject` at one of `movedFrom`, sites the membership site has
+   * moved from, to `issuer`, while that site said it had `emailAddress` too, unless an account at
+   * `issuer` is linked to its person, or to someone else, already. Whether it moved one.
+   */
+  async relinkMovedIdentity(movedFrom: string[], issuer: string, subject: string, emailAddress: string, now: string): Promise<boolean> {
+    const rows = await this.db.all(RELINK_MOVED_IDENTITY, issuer, JSON.stringify(movedFrom), subject, emailAddress, now);
+    return rows.length > 0;
+  }
+
+  /** PMPro: everyone but guests, bots and agents, with the accounts elsewhere linked to them, for an administrator's report. */
+  async signInReport(): Promise<SignInReportRow[]> {
+    const rows = await this.db.all<{
+      id: UserId;
+      name: string;
+      email_address: string | null;
+      role: number;
+      status: number;
+      invited: number;
+      has_password: number;
+      created_at: string;
+      links: string;
+    }>(SIGN_IN_REPORT, BOT);
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      emailAddress: row.email_address,
+      role: ROLES[row.role] ?? "member",
+      status: STATUSES[row.status] ?? "active",
+      invited: row.invited === 1,
+      hasPassword: row.has_password === 1,
+      createdAt: row.created_at,
+      links: JSON.parse(row.links) as SignInReportRow["links"],
+    }));
+  }
+
+  /**
+   * PMPro: links `account` to `userId` by an administrator's hand, as someone who signs in with it,
+   * unless they aren't a person who can have one, an account at its issuer is theirs already, or it's
+   * someone else's: what came of it.
+   */
+  async linkIdentityByHand(userId: UserId, account: LinkedAccount, now: string): Promise<"linked" | "no person" | "another" | "claimed"> {
+    const { issuer, subject, name, emailAddress } = account;
+    const [person] = await this.db.all<{ theirs: string | null }>(
+      `SELECT (SELECT subject FROM identities WHERE identities.user_id = users.id AND identities.issuer = ?2) AS theirs FROM users
+        WHERE users.id = ?1 AND users.guest = 0 AND users.role <> ?3 AND NOT EXISTS (SELECT 1 FROM agents WHERE agents.user_id = users.id)`,
+      userId,
+      issuer,
+      BOT,
+    );
+    if (!person) return "no person";
+    if (person.theirs !== null) return person.theirs === subject ? "linked" : "another";
+    if (await this.linkedPerson(issuer, subject)) return "claimed";
+    await this.db.run(
+      `INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address) VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
+      issuer,
+      subject,
+      userId,
+      now,
+      now,
+      name,
+      emailAddress,
+    );
+    return "linked";
   }
 
   /** Whether anyone, whatever their status, has an account at `issuer` linked to them. */
