@@ -1,0 +1,115 @@
+import { useEffect } from "react";
+
+/**
+ * Shows `count` in the browser tab, as `useAppBadge` shows it on an installed app's icon: "(3) " before
+ * the page's title and a dot on the page's icon, or neither at 0. Null, while the sidebar loads, leaves
+ * the tab as it is. Pages name the tab themselves (`useTitle`) and App points the icon at the workspace's
+ * logo, so the badge goes on whatever they set, and comes off whatever they set back.
+ */
+export function useTabBadge(count: number | null): void {
+  useEffect(() => (count ? badgeTitle(count) : undefined), [count]);
+  const dotted = count !== null && count > 0;
+  useEffect(() => (dotted ? badgeIcons() : undefined), [dotted]);
+}
+
+/** The titles the badge has written, each with the page's title it was written over, newest last. */
+const written = new Map<string, string>();
+/** How many of them it keeps: enough for a page to put back the title it found, badged or not. */
+const MAX_WRITTEN = 50;
+
+/** The page's title, without a badge the tab badge wrote on it. */
+const pageTitle = () => written.get(document.title) ?? document.title;
+
+/**
+ * Puts "(count) " before the page's title, and again on each title a page sets while it's there, until
+ * the answered function takes it off.
+ */
+function badgeTitle(count: number): () => void {
+  const apply = () => {
+    const page = pageTitle();
+    const title = `(${count}) ${page}`;
+    if (document.title === title) return;
+    written.delete(title);
+    written.set(title, page);
+    if (written.size > MAX_WRITTEN) written.delete(written.keys().next().value!);
+    document.title = title;
+  };
+  apply();
+  // A page setting the title replaces the text of <title>, or adds the element.
+  const observer = new MutationObserver(apply);
+  observer.observe(document.head, { subtree: true, childList: true, characterData: true });
+  return () => {
+    observer.disconnect();
+    document.title = pageTitle();
+  };
+}
+
+/** Puts a dot on each of the page's icons until the answered function takes it off. */
+function badgeIcons(): () => void {
+  const stops = [...document.head.querySelectorAll<HTMLLinkElement>('link[rel="icon"]')].map(badgeIcon);
+  return () => stops.forEach((stop) => stop());
+}
+
+/**
+ * Points `link` at its icon with a dot drawn on it, and draws the dot again on any icon it's pointed at
+ * meanwhile, until the answered function points it back. An icon that can't be drawn on stays as it is.
+ */
+function badgeIcon(link: HTMLLinkElement): () => void {
+  let source = link.getAttribute("href");
+  let drawn: string | null = null;
+  let stopped = false;
+  const draw = async () => {
+    const from = source;
+    const icon = from === null ? null : await withDot(from).catch(() => null);
+    // The icon may have changed, or the badge come off, while it was drawn.
+    if (stopped || from !== source || icon === null) return;
+    drawn = icon;
+    link.setAttribute("href", icon);
+  };
+  const observer = new MutationObserver(() => {
+    const href = link.getAttribute("href");
+    if (href === drawn) return;
+    source = href;
+    drawn = null;
+    void draw();
+  });
+  observer.observe(link, { attributes: true, attributeFilter: ["href"] });
+  void draw();
+  return () => {
+    stopped = true;
+    observer.disconnect();
+    if (drawn !== null && link.getAttribute("href") === drawn && source !== null) link.setAttribute("href", source);
+  };
+}
+
+/** The side of the icon drawn, in pixels: twice a tab's 16, for screens that draw it at 2x. */
+const ICON_SIZE = 32;
+/** The dot's color: the palette's destructive red, which shows on light and dark tabs alike. */
+const dotColor = () => getComputedStyle(document.documentElement).getPropertyValue("--destructive").trim() || "#b91c1c";
+
+/**
+ * The icon at `src` with a dot at its top right, cut out of it by a clear ring so it reads on any logo,
+ * as a PNG data URL, or null where the browser can't draw.
+ */
+export async function withDot(src: string): Promise<string | null> {
+  const image = new Image();
+  image.src = src;
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = ICON_SIZE;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.drawImage(image, 0, 0, ICON_SIZE, ICON_SIZE);
+  const radius = ICON_SIZE * 0.22;
+  const center = ICON_SIZE - radius - 1;
+  context.globalCompositeOperation = "destination-out";
+  context.beginPath();
+  context.arc(center, ICON_SIZE - center, radius + 2, 0, 2 * Math.PI);
+  context.fill();
+  context.globalCompositeOperation = "source-over";
+  context.fillStyle = dotColor();
+  context.beginPath();
+  context.arc(center, ICON_SIZE - center, radius, 0, 2 * Math.PI);
+  context.fill();
+  return canvas.toDataURL("image/png");
+}

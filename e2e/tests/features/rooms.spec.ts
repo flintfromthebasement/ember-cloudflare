@@ -145,6 +145,40 @@ test.describe("Activity filter", () => {
   });
 });
 
+test.describe("Tab badge", () => {
+  test("counts the unread conversations in the tab's title and dots its icon, until they're read", async ({ members, rooms }) => {
+    const ada = await members.signIn("Ada");
+    const grace = await members.signIn("Grace", { path: `/rooms/${rooms.random.id}` });
+    const icon = grace.page.locator('link[rel="icon"]').first();
+    const stock = await icon.getAttribute("href");
+    await expect(grace.page).toHaveTitle(rooms.random.name);
+
+    await ada.send("Lunch?");
+    await expect(grace.page).toHaveTitle(`(1) ${rooms.random.name}`);
+    await expect(icon).toHaveAttribute("href", /^data:image\/png;base64,/);
+    // The dot is drawn at the icon's top right, in the palette's red.
+    const [red, green, blue, alpha] = await grace.page.evaluate(async (href) => {
+      const image = new Image();
+      image.src = href;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = image.width;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      const radius = image.width * 0.22;
+      return [...context.getImageData(image.width - radius - 1, radius + 1, 1, 1).data];
+    }, (await icon.getAttribute("href"))!);
+    expect(alpha).toBe(255);
+    expect(red).toBeGreaterThan(150);
+    expect(Math.max(green, blue)).toBeLessThan(80);
+
+    // Opening the room reads it, which takes the count and the dot off.
+    await grace.page.getByRole("region", { name: "Rooms" }).locator(`a[href="/rooms/${rooms.general.id}"]`).click();
+    await expect(grace.page).toHaveTitle(rooms.general.name);
+    await expect(icon).toHaveAttribute("href", stock!);
+  });
+});
+
 test.describe("Star rooms", () => {
   test("stars a room from its header, which every tab of yours lists first with a star, until it's unstarred", async ({ members, rooms }) => {
     const grace = await members.signIn("Grace", { path: `/rooms/${rooms.random.id}` });
