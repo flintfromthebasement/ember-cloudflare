@@ -898,8 +898,8 @@ describe("Sign in with Memberful", () => {
   });
 
   it("names the page to come back to, if any, in Sign in with Memberful's address", () => {
-    expect(memberfulSignInPath(null)).toBe("/auth/login");
-    expect(memberfulSignInPath("/rooms/general?x=1#y")).toBe("/auth/login?return_to=%2Frooms%2Fgeneral%3Fx%3D1%23y");
+    expect(memberfulSignInPath(null)).toBe("/auth/memberful");
+    expect(memberfulSignInPath("/rooms/general?x=1#y")).toBe("/auth/memberful?return_to=%2Frooms%2Fgeneral%3Fx%3D1%23y");
   });
 
   it("reads only the problems it knows from the sign-in page's address", () => {

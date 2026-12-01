@@ -240,9 +240,9 @@ describe("Sign in with Memberful", () => {
     history.replaceState(null, "", "/session/new");
     render(<SignInPage workspace={withMemberful} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
     const memberful = screen.getByRole("link", { name: "Sign in with Memberful" });
-    expect(memberful).toHaveAttribute("href", "/auth/login?return_to=%2Frooms%2Fabc%3Ftab%3Dpins");
+    expect(memberful).toHaveAttribute("href", "/auth/memberful?return_to=%2Frooms%2Fabc%3Ftab%3Dpins");
     expect(screen.queryByLabelText("Email address")).not.toBeInTheDocument();
-    expect(screen.queryByText("Have a password?")).not.toBeInTheDocument();
+    expect(screen.getByText("Have a password?")).toBeInTheDocument();
 
     // The Worker opens that page once it's signed in, and this tab keeps it, for another try if Memberful
     // sends it back here, or an administrator's password. jsdom can't follow the link.
@@ -253,12 +253,11 @@ describe("Sign in with Memberful", () => {
 
   it("goes home once signed in when this tab came to sign in itself", () => {
     render(<SignInPage workspace={withMemberful} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
-    expect(screen.getByRole("link", { name: "Sign in with Memberful" })).toHaveAttribute("href", "/auth/login");
+    expect(screen.getByRole("link", { name: "Sign in with Memberful" })).toHaveAttribute("href", "/auth/memberful");
   });
 
   it("lets someone sign in with a password instead, and back", async () => {
     const user = userEvent.setup();
-    history.replaceState(null, "", "/session/new?password=1");
     render(<SignInPage workspace={withMemberful} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
     await user.click(screen.getByRole("button", { name: "Sign in with a password" }));
     expect(screen.getByLabelText("Email address")).toHaveFocus();
@@ -272,7 +271,6 @@ describe("Sign in with Memberful", () => {
 
   it("says what the server says when a member signs in with a password", async () => {
     respond(403, { error: MEMBERFUL_SIGN_IN_NEEDED });
-    history.replaceState(null, "", "/session/new?password=1");
     render(<SignInPage workspace={withMemberful} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
     await userEvent.click(screen.getByRole("button", { name: "Sign in with a password" }));
     await signIn("compiler");
@@ -305,7 +303,7 @@ describe("Sign in with Memberful", () => {
     expect(screen.getByLabelText("Email address")).toBeInTheDocument();
     expect(screen.getByText("Member?")).toBeInTheDocument();
     const memberful = screen.getByRole("link", { name: "Sign in with Memberful" });
-    expect(memberful).toHaveAttribute("href", "/auth/login?return_to=%2Frooms%2Fabc%3Ftab%3Dpins");
+    expect(memberful).toHaveAttribute("href", "/auth/memberful?return_to=%2Frooms%2Fabc%3Ftab%3Dpins");
     expect(screen.getByRole("button", { name: "Sign in" }).compareDocumentPosition(memberful)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(screen.queryByRole("button", { name: "Sign in with a password" })).not.toBeInTheDocument();
   });
@@ -313,7 +311,7 @@ describe("Sign in with Memberful", () => {
   it("offers it while anyone here signs in with Memberful, as those who joined with it do once it's off", () => {
     render(<SignInPage workspace={{ ...workspace, signInWithMemberful: true }} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
     expect(screen.getByLabelText("Email address")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sign in with Memberful" })).toHaveAttribute("href", "/auth/login");
+    expect(screen.getByRole("link", { name: "Sign in with Memberful" })).toHaveAttribute("href", "/auth/memberful");
   });
 
   it("names the deployment's WordPress site in Memberful's place, and its problems", () => {
@@ -324,7 +322,7 @@ describe("Sign in with Memberful", () => {
       </MembershipProviderContext>
     );
     render(<SignInPage workspace={{ ...workspace, signInWithMemberful: true }} onSignedIn={vi.fn()} />, { wrapper: wordpress });
-    expect(screen.getByRole("link", { name: "Sign in with Example Club" })).toHaveAttribute("href", "/auth/login");
+    expect(screen.getByRole("link", { name: "Sign in with Example Club" })).toHaveAttribute("href", "/auth/memberful");
     expect(screen.getByText("Your Example Club account has no active membership.")).toBeInTheDocument();
   });
 
@@ -414,7 +412,6 @@ describe("Connect Memberful", () => {
     sessionStorage.setItem("ember:return-to", "/rooms/abc?tab=pins");
     const fetch = respond(202, { memberfulConnection: MEMBERFUL_OAUTH });
     const onSignedIn = vi.fn();
-    history.replaceState(null, "", "/session/new?password=1");
     render(<SignInPage workspace={withMemberful} onSignedIn={onSignedIn} />, { wrapper: FlashProvider });
     await userEvent.click(screen.getByRole("button", { name: "Sign in with a password" }));
     await signIn("correct horse");
@@ -428,25 +425,15 @@ describe("Connect Memberful", () => {
     expect(onSignedIn).not.toHaveBeenCalled();
   });
 
-  it("says that an account with the Memberful email address will be linked by hand, without a password form, while Memberful is members only", () => {
+  it.each([
+    ["is members only", withMemberful],
+    ["lets its members in beside everyone else", { ...withMemberful, account: { ...withMemberful.account, memberfulSignIn: false } }],
+  ])("asks for a password at once when someone here has the Memberful email address already, while Memberful %s", (_, workspace) => {
     history.replaceState(null, "", "/session/new?memberful=taken");
-    render(<SignInPage workspace={withMemberful} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
+    render(<SignInPage workspace={workspace} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
     expect(screen.getByRole("alert")).toHaveTextContent(MEMBERFUL_SIGN_IN_PROBLEMS.taken);
-    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sign in with Memberful" })).toBeInTheDocument();
-  });
-
-  it("asks for a password when someone here has the Memberful email address already, while Memberful lets its members in beside everyone else", () => {
-    history.replaceState(null, "", "/session/new?memberful=taken");
-    render(<SignInPage workspace={{ ...withMemberful, account: { ...withMemberful.account, memberfulSignIn: false } }} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
-    expect(screen.getByRole("alert")).toHaveTextContent(MEMBERFUL_SIGN_IN_PROBLEMS.taken);
+    expect(screen.getByLabelText("Email address")).toHaveFocus();
     expect(screen.getByLabelText("Password")).toBeInTheDocument();
-  });
-
-  it("offers no password form while Memberful is members only, unless the address asks for it", () => {
-    render(<SignInPage workspace={withMemberful} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
-    expect(screen.queryByRole("button", { name: "Sign in with a password" })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
   });
 
   it("says nothing of a connection, which only a page of the workspace says", () => {
@@ -476,7 +463,6 @@ describe("Reset a forgotten password with an emailed code", () => {
     expect(resetIt()).not.toBeInTheDocument();
     cleanup();
     const membersOnly = { ...sendsEmail, signInWithMemberful: true, account: { ...workspace.account, memberfulJoin: true, memberfulSignIn: true } };
-    history.replaceState(null, "", "/session/new?password=1");
     render(<SignInPage workspace={membersOnly} onSignedIn={vi.fn()} />, { wrapper: FlashProvider });
     expect(resetIt()).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Sign in with a password" }));

@@ -7,7 +7,6 @@ import {
   MEMBERFUL_CONNECTED,
   MEMBERFUL_SIGN_IN_PROBLEMS,
   memberfulSignInPath,
-  PASSWORD_SIGN_IN_PARAM,
   PASSWORD_RESET_PATH,
   SIGN_IN_LIMITED,
   SIGN_IN_REJECTED,
@@ -37,8 +36,7 @@ import { returnPath } from "@/lib/return-path";
 // their Memberful account. Otherwise, while Memberful's members sign in with it, the card links to that
 // under the form. While anyone may sign up, it links to the page for that, and it says why a way to join
 // that's off sent someone here. While Ember can send email, the form links to resetting a forgotten
-// password with a code Ember emails. PMPro: while Memberful is members only, only this page's address with
-// `?password=1` offers the password form, for administrators and testing, and nobody connects by password.
+// password with a code Ember emails.
 
 /** What a Memberful sign-in that came back here says went wrong, as this page's address names it, if it does. */
 function memberfulProblemOnArrival() {
@@ -57,9 +55,8 @@ export function SignInPage({ workspace, onSignedIn }: { workspace: SignedOutWork
   const { name: provider } = useMembershipProvider();
   const [arrival] = useState(memberfulProblemOnArrival);
   const [asGuest, setAsGuest] = useState(false);
-  // PMPro: only an address that asks for it shows the password form while Memberful is members only.
-  const [passwordAsked] = useState(() => new URLSearchParams(location.search).get(PASSWORD_SIGN_IN_PARAM) === "1");
-  const [withPassword, setWithPassword] = useState(!membersOnly);
+  // Someone whose Memberful email address is someone's here is asked for that someone's password.
+  const [withPassword, setWithPassword] = useState(!membersOnly || arrival === "taken");
   const [emailAddress, setEmailAddress] = useState(() => new URLSearchParams(location.search).get("email_address") ?? "");
   const [busy, setBusy] = useState(false);
   const [shaking, setShaking] = useState(false);
@@ -169,7 +166,7 @@ export function SignInPage({ workspace, onSignedIn }: { workspace: SignedOutWork
               withPassword ? (
                 <AuthAlternative question="Member?" action={`Sign in with ${provider}`} onClick={() => setWithPassword(false)} disabled={busy} />
               ) : (
-                passwordAsked && <AuthAlternative question="Have a password?" action="Sign in with a password" onClick={() => setWithPassword(true)} />
+                <AuthAlternative question="Have a password?" action="Sign in with a password" onClick={() => setWithPassword(true)} />
               )
             ) : (
               workspace.signInWithMemberful && <AuthAlternative question="Member?" action={`Sign in with ${provider}`} href={memberfulSignInPath(returnPath())} />

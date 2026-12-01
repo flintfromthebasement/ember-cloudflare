@@ -80,12 +80,6 @@ export interface Env {
    * unused. Without either of the plugin's two keys below, nobody signs in with it.
    */
   WORDPRESS_URL?: string;
-  /**
-   * PMPro: the WordPress sites, by origin and comma separated, that `WORDPRESS_URL` replaced. An account
-   * linked at one of them moves to it the first time its owner signs in with the same id and the email
-   * address that site gave.
-   */
-  WORDPRESS_MOVED_FROM?: string;
   /** The client id the plugin gives Ember. */
   WORDPRESS_CLIENT_ID?: string;
   /** The plugin's client secret, which never leaves the Worker. */

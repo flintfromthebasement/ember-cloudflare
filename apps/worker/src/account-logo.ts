@@ -20,11 +20,11 @@ export const isAccountLogoPath = (pathname: string) => /^\/account\/logo(?:\.[^/
 /**
  * `GET /account/logo`: the variant within 512×512 of the logo an administrator uploaded, or the one
  * within 192×192 with `?size=small`, or the stock app icon or its 192-pixel one when there's no logo, or
- * none Campfire could resize, or as `size` says when given. A 304 says how long to keep the copy too, as avatars' do.
+ * none Campfire could resize. A 304 says how long to keep the copy too, as avatars' do.
  */
-export async function showAccountLogo(request: Request, env: Env, size?: boolean): Promise<Response> {
+export async function showAccountLogo(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return notFound(request);
-  const small = size ?? urlOf(request).searchParams.get("size") === "small";
+  const small = urlOf(request).searchParams.get("size") === "small";
   // Without R2 there's no logo to serve, and no need to ask the Workspace.
   const logo = env.FILES ? await workspace(env).logo() : null;
   const uploaded = logo?.variant ? await variant(request, env, logo, small ? LOGO_BOXES.small : LOGO_BOXES.large) : null;

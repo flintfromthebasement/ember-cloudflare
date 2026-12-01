@@ -1227,12 +1227,6 @@ export const SIGN_IN_REFUSED = "Too many requests or unauthorized.";
  */
 export const MEMBERFUL_SIGN_IN_PATH = "/auth/memberful";
 
-/** PMPro: the neutral address of the same, which `MEMBERFUL_SIGN_IN_PATH` now redirects to, so that old links keep working. */
-export const SIGN_IN_PATH = "/auth/login";
-
-/** PMPro: the sign-in page's query parameter that shows the password form while Memberful is members only, for administrators and testing. */
-export const PASSWORD_SIGN_IN_PARAM = "password";
-
 /** Where Memberful sends the browser back to, which the Memberful site's custom app names as its OAuth redirect URL. */
 export const MEMBERFUL_CALLBACK_PATH = "/auth/memberful/callback";
 
@@ -1264,7 +1258,7 @@ export const inTermsOf = (text: string, name: string) => (name === "Memberful" ?
 
 /** Signing in with Memberful, coming back to `returnTo`, a page of the workspace, once signed in, or home without one. */
 export const memberfulSignInPath = (returnTo: string | null) =>
-  returnTo === null ? SIGN_IN_PATH : `${SIGN_IN_PATH}?return_to=${encodeURIComponent(returnTo)}`;
+  returnTo === null ? MEMBERFUL_SIGN_IN_PATH : `${MEMBERFUL_SIGN_IN_PATH}?return_to=${encodeURIComponent(returnTo)}`;
 
 /**
  * Where your profile's Connect Memberful goes, which answers where to sign in at the Memberful site
@@ -1336,12 +1330,10 @@ export const MEMBERFUL_SIGN_IN_PROBLEMS = {
   /** The Memberful account has no active subscription, nor the all access pass. */
   membership: "Your Memberful account has no active membership.",
   /**
-   * Someone here has the Memberful account's email address already, and accounts are never matched by it.
-   * PMPro: with Members only on, nobody connects by password, so an administrator links the two by hand.
+   * Someone here has the Memberful account's email address already, and accounts are never matched by it,
+   * but connected by its owner, as signing in with that password does while Memberful is members only.
    */
-  // PMPro: accounts made before sign-in with Memberful are linked by hand (POST /api/pmpro/identities; see PMPRO-FORK.md).
-  taken:
-    "You already have an account here under your Memberful email address, from before sign-in with Memberful. We'll link the two for you: contact us at https://www.paidmembershipspro.com/contact/ and say which email address you use.",
+  taken: "Someone here has your Memberful email address already. If that's you, sign in with your password.",
   /** The Memberful account is connected to someone else here already. */
   claimed: "That Memberful account is connected to someone else here.",
   /** Your account is connected to another account at the Memberful site already. */

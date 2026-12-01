@@ -14,7 +14,7 @@ import { fromHex, toBase64url, urlsafeDecode64 } from "./encoding";
 import type { Env } from "./env";
 import { notFound } from "./error-pages";
 import type { MemberfulApi, MemberfulKeys } from "./memberful-api";
-import { membershipApiOf, membershipKeysOf, movedFromOf, providerOf } from "./membership-site";
+import { membershipApiOf, membershipKeysOf, providerOf } from "./membership-site";
 import { home, withCookies } from "./pages";
 import { urlOf } from "./request-url";
 import { isToken } from "./secrets";
@@ -204,7 +204,7 @@ async function signedInWithMemberful(request: Request, env: Env): Promise<Respon
   const staying = connecting !== null && signedIn?.user.id === connecting.userId;
   const user =
     connecting === null
-      ? await workspace(env).signInWithMemberful(keys.site, member, begunAt, digest, clientOf(request), movedFromOf(env))
+      ? await workspace(env).signInWithMemberful(keys.site, member, begunAt, digest, clientOf(request))
       : await workspace(env).connectMemberful(keys.site, member, begunAt, connecting, staying ? null : digest, clientOf(request));
   if (user === "connected") return backTo(request, kept.returnPath, MEMBERFUL_CONNECTED);
   if (typeof user === "string") return back(user);
