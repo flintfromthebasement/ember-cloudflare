@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
+import type { Message, RoomId } from "@ember/protocol";
 
 /**
  * Shows `count` in the browser tab, as `useAppBadge` shows it on an installed app's icon: "(3) " before
@@ -11,6 +12,48 @@ export function useTabBadge(count: number | null): void {
   useEffect(() => forgetTitles, []);
   const dotted = count !== null && count > 0;
   useEffect(() => (dotted ? badgeIcons() : undefined), [dotted]);
+}
+
+/** Whether the tab is out of sight, or its window out of focus, so that a message on screen goes unseen. */
+export const isAway = () => document.visibilityState === "hidden" || !document.hasFocus();
+
+/**
+ * Whether `message`, new in the room on screen, is one the tab badge counts while the tab is away: one
+ * someone else wrote that reaches the room's timeline, as those the server marks a room unread for.
+ */
+export const countsWhileAway = (message: Message, meId: string) => message.creator.id !== meId && (message.parentId === undefined || message.alsoSent === true);
+
+export interface MissedHere {
+  /** Whether a message came in room `roomId`, the one on screen, while the tab was away, until it's back. */
+  missed: boolean;
+  /** Tells of a message `countsWhileAway` counts, come in room `roomId` as the tab shows it. */
+  arrived: (roomId: RoomId) => void;
+}
+
+/**
+ * Follows the messages that come in the room on screen, `roomId`, while the tab is away (`isAway`), which
+ * the unread conversations never count, being the room on screen, until the tab is shown and focused again.
+ */
+export function useMissedHere(roomId: RoomId | null): MissedHere {
+  const [missedIn, setMissedIn] = useState<RoomId | null>(null);
+  useEffect(() => {
+    if (missedIn === null) return;
+    const back = () => {
+      if (!isAway()) setMissedIn(null);
+    };
+    // The tab may have come back before this listens.
+    back();
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("focus", back);
+    return () => {
+      document.removeEventListener("visibilitychange", back);
+      window.removeEventListener("focus", back);
+    };
+  }, [missedIn]);
+  const arrived = useCallback((roomId: RoomId) => {
+    if (isAway()) setMissedIn(roomId);
+  }, []);
+  return { missed: missedIn !== null && missedIn === roomId, arrived };
 }
 
 /** The titles the badge has written, each with the page's title it was written over, newest last. */

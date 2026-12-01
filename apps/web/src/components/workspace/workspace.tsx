@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useAccount } from "@/hooks/use-account";
 import { useAppBadge } from "@/hooks/use-app-badge";
-import { useTabBadge } from "@/hooks/use-tab-badge";
+import { useMissedHere, useTabBadge } from "@/hooks/use-tab-badge";
 import { DirectoryLoaded, PeopleContext, useDirectory } from "@/hooks/use-directory";
 import { useHuddle } from "@/hooks/use-huddle";
 import { useMembershipProvider } from "@/hooks/use-membership-provider";
@@ -21,6 +21,7 @@ import { opensFind, togglesHuddle, togglesMute } from "@/lib/keyboard";
 import { lastRoomVisited } from "@/lib/last-room";
 import { takeMemberfulFlash } from "@/lib/memberful";
 import { loadPage } from "@/lib/page";
+import { isHidden } from "@/lib/involvement";
 import { markedUnread } from "@/lib/room-list";
 import { cn } from "@/lib/utils";
 import { afterNavigating, messagePath, navigate, pageMark, roomPath, routeOf, useHash, useRoute, type Route } from "@/hooks/use-route";
@@ -590,8 +591,11 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onSe
   // The app's badge counts what Activity does, as badge_dot_controller.js counts the sidebar's unread rows,
   // once the server's list has come: the empty one a failed first load leaves knows nothing of what's unread.
   useAppBadge(answered ? activity.unread : null);
-  // And the tab's title and icon count the same, for a browser tab, which has no app badge.
-  useTabBadge(answered ? activity.unread : null);
+  // And the tab's title and icon count the same, for a browser tab, which has no app badge, and the room on
+  // screen too while a message has come in it unseen, the tab being hidden or its window out of focus.
+  const { missed, arrived } = useMissedHere(currentRoomId);
+  const missedHere = missed && (rooms ?? NO_ROOMS).some((r) => r.id === currentRoomId && !isHidden(r));
+  useTabBadge(answered ? activity.unread + (missedHere ? 1 : 0) : null);
   const rail = (
     <Rail me={me} workspaceName={workspaceName} current={RAIL_PAGES[route.page]} activity={activity} newRelease={newRelease} onNewDirect={openNewDirect} />
   );
@@ -718,6 +722,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onSe
               onSessionChanged={onSessionChanged}
               onFailed={failed}
               onGone={roomGone}
+              onArrival={arrived}
             />
           );
         if (route.page === "home" && rooms && !goingOn) return <WelcomePage me={me} />;

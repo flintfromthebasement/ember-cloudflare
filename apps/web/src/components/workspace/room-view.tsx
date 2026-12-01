@@ -1,11 +1,12 @@
 import { useEffect, useEffectEvent, useImperativeHandle, useRef, type Ref } from "react";
-import type { Favorites, Invitation, Involvement, Me } from "@ember/protocol";
+import type { Favorites, Invitation, Involvement, Me, Message, RoomId } from "@ember/protocol";
 import { MainContent } from "@/components/main-content";
 import { useNameOf } from "@/hooks/use-directory";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useMessageEditors } from "@/hooks/use-message-editors";
 import { useRoom } from "@/hooks/use-room";
 import { useVisit } from "@/hooks/use-route";
+import { countsWhileAway } from "@/hooks/use-tab-badge";
 import { useTitle } from "@/hooks/use-title";
 import type { Room } from "@/lib/api";
 import { roomName } from "@/lib/directs";
@@ -50,6 +51,8 @@ interface Props {
   onFailed: (error: unknown) => void;
   /** When the room turns out to be gone for this person: deleted, or no longer theirs. */
   onGone: (room: Room) => void;
+  /** Tells of each message someone else sends to the room's timeline as it comes, for the tab badge (`countsWhileAway`). */
+  onArrival?: (roomId: RoomId) => void;
   ref?: Ref<RoomViewHandle>;
 }
 
@@ -58,8 +61,10 @@ export interface RoomViewHandle {
   focusComposer(): void;
 }
 
-export function RoomView({ room, messageId, threadId, replyId, invitation, onDismissInvitation, me, favorite, gone, onStarred, involvement, askForRoom, onSessionChanged, onFailed, onGone, ref }: Props) {
+export function RoomView({ room, messageId, threadId, replyId, invitation, onDismissInvitation, me, favorite, gone, onStarred, involvement, askForRoom, onSessionChanged, onFailed, onGone, onArrival, ref }: Props) {
   const { state, frames, postMessage, postFiles, typing, loadOlder, loadNewer, jump, messageActions, dismissNotice } = useRoom(room.id, me, onSessionChanged, messageId);
+  const heard = useEffectEvent((message: Message) => countsWhileAway(message, me.id) && onArrival?.(room.id));
+  useEffect(() => frames.listen((frame) => frame.type === "message.created" && heard(frame.message)), [frames]);
   const nameOf = useNameOf();
   const name = roomName(room, me.id, nameOf);
   const direct = room.kind === "direct";

@@ -2050,6 +2050,116 @@ describe("App icon badge", () => {
   });
 });
 
+describe("Tab badge", () => {
+  /** The workspace's and each room's sockets: the workspace welcomes Ada, and the room lets her in, then plays what a test has it say. */
+  class TabSockets extends QuietSocket {
+    static room: TabSockets | null = null;
+    static workspace: TabSockets | null = null;
+    onopen: (() => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    constructor(url: string) {
+      super();
+      const room = url.includes("/api/rooms/");
+      if (room) TabSockets.room = this;
+      else if (url.includes("/api/socket")) TabSockets.workspace = this;
+      else return;
+      setTimeout(() => {
+        this.readyState = QuietSocket.OPEN;
+        this.onopen?.();
+        const welcome = room ? { type: "welcome", you: ada, messages: [], present: [ada], hasMore: false, hasNewer: false, around: null, seq: 0 } : { type: "welcome", you: ada };
+        this.onmessage?.({ data: JSON.stringify(welcome) });
+      });
+    }
+    says(frame: object) {
+      act(() => this.onmessage?.({ data: JSON.stringify(frame) }));
+    }
+  }
+
+  let seq = 0;
+  const said = (creator: { id: string; name: string }, overrides: Partial<Message> = {}) => {
+    seq += 1;
+    const message: Message = {
+      id: `m${seq}`,
+      clientMessageId: `c${seq}`,
+      roomId: "general",
+      creator,
+      body: "<p>Lunch?</p>",
+      plainText: "Lunch?",
+      mentions: [],
+      createdAt: "2026-12-01T12:00:00.000Z",
+      updatedAt: "2026-12-01T12:00:00.000Z",
+      editedAt: null,
+      boosts: [],
+      ...overrides,
+    };
+    return { type: "message.created", message, seq };
+  };
+  const grace = { id: "u2", name: "Grace" };
+
+  /** Has the tab hidden, or shown and focused again, telling the page. */
+  const hidden = (hidden: boolean) => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(hidden ? "hidden" : "visible");
+    vi.spyOn(document, "hasFocus").mockReturnValue(!hidden);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event(hidden ? "blur" : "focus"));
+    });
+  };
+
+  /** The room shown, let in by its socket. */
+  async function openRoom(listed = rooms.map((room) => ({ ...room }) as Room)) {
+    vi.stubGlobal("WebSocket", TabSockets);
+    serve({ "GET /api/sidebar": () => Response.json(roomList(listed)) });
+    showWorkspace("/rooms/general");
+    await roomHeading();
+    await waitFor(() => expect(document.title).toBe("general"));
+    await waitFor(() => expect(TabSockets.room?.readyState).toBe(QuietSocket.OPEN));
+    return TabSockets.room!;
+  }
+
+  it("counts the room shown while someone else's message comes in it with the tab hidden, until the tab is back, leaving the app badge as it was", async () => {
+    const badges = badgeTheApp();
+    const room = await openRoom();
+    await waitFor(() => expect(badges).toEqual(["cleared"]));
+
+    hidden(true);
+    room.says(said(ada));
+    expect(document.title).toBe("general");
+    room.says(said(grace, { parentId: "m0", alsoSent: false }));
+    expect(document.title).toBe("general");
+    room.says(said(grace));
+    await waitFor(() => expect(document.title).toBe("(1) general"));
+    room.says(said(grace));
+    expect(document.title).toBe("(1) general");
+
+    hidden(false);
+    await waitFor(() => expect(document.title).toBe("general"));
+    expect(badges).toEqual(["cleared"]);
+  });
+
+  it("adds the room shown to the conversations marked unread", async () => {
+    const room = await openRoom();
+    // Once the workspace has welcomed Ada and asked for her rooms again.
+    await waitFor(() => expect(roomListRequests()).toBe(2));
+    TabSockets.workspace!.says({ type: "room.unread", roomId: "random" });
+    await waitFor(() => expect(document.title).toBe("(1) general"));
+
+    hidden(true);
+    room.says(said(grace));
+    await waitFor(() => expect(document.title).toBe("(2) general"));
+    hidden(false);
+    await waitFor(() => expect(document.title).toBe("(1) general"));
+  });
+
+  it("counts nothing in the room shown when it's hidden, as Activity counts nothing in a hidden room", async () => {
+    const room = await openRoom(rooms.map((r) => (r.id === "general" ? { ...r, involvement: "invisible" } : r) as Room));
+    hidden(true);
+    room.says(said(grace));
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(document.title).toBe("general");
+  });
+});
+
 describe("Community settings page", () => {
   const settingsNavigation = () => screen.getByRole("navigation", { name: "Community settings" });
   const sectionMarked = () => within(settingsNavigation()).getByRole("link", { current: "page" });

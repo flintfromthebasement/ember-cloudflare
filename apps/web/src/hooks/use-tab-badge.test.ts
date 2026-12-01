@@ -1,6 +1,7 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useTabBadge } from "./use-tab-badge";
+import type { Message } from "@ember/protocol";
+import { countsWhileAway, useMissedHere, useTabBadge } from "./use-tab-badge";
 import { useTitle } from "./use-title";
 
 // jsdom decodes no pictures and draws nothing, so these stand in for the browser's decoding and canvas:
@@ -197,5 +198,101 @@ describe("Tab badge", () => {
     decoded();
     await new Promise((resolve) => setTimeout(resolve));
     expect(link.getAttribute("href")).toBe("/account/logo?size=small");
+  });
+});
+
+/** Has the tab hidden, or shown but with its window out of focus. */
+function away({ hidden = true } = {}) {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue(hidden ? "hidden" : "visible");
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+}
+
+/** Has the tab shown, then its window focused, as coming back to it does. */
+function back() {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  act(() => void window.dispatchEvent(new Event("focus")));
+}
+
+describe("Messages the room on screen gets while the tab is away", () => {
+  const message = (overrides: Partial<Message> = {}): Message => ({
+    id: "m1",
+    clientMessageId: "m1",
+    roomId: "general",
+    creator: { id: "u2", name: "Grace" },
+    body: "<p>Lunch?</p>",
+    plainText: "Lunch?",
+    mentions: [],
+    createdAt: "2026-12-01T12:00:00.000Z",
+    updatedAt: "2026-12-01T12:00:00.000Z",
+    editedAt: null,
+    boosts: [],
+    ...overrides,
+  });
+
+  it("counts someone else's message in the room's timeline, and their reply sent to the room too, as the server marks a room unread for them", () => {
+    expect(countsWhileAway(message(), "u1")).toBe(true);
+    expect(countsWhileAway(message({ parentId: "m0", alsoSent: true }), "u1")).toBe(true);
+  });
+
+  it("leaves out your own messages, from this tab or another, and replies only in a thread", () => {
+    expect(countsWhileAway(message(), "u2")).toBe(false);
+    expect(countsWhileAway(message({ parentId: "m0", alsoSent: false }), "u1")).toBe(false);
+    expect(countsWhileAway(message({ parentId: "m0" }), "u1")).toBe(false);
+  });
+
+  it("marks the room on screen missed for a message that comes while the tab is hidden, until the tab is shown and focused again", () => {
+    const { result } = renderHook(() => useMissedHere("general"));
+    away();
+    act(() => result.current.arrived("general"));
+    expect(result.current.missed).toBe(true);
+
+    // Shown, but not yet focused, the window still has it out of sight.
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(result.current.missed).toBe(true);
+
+    back();
+    expect(result.current.missed).toBe(false);
+  });
+
+  it("marks it missed while the tab is shown but its window is out of focus, as beside another window", () => {
+    const { result } = renderHook(() => useMissedHere("general"));
+    away({ hidden: false });
+    act(() => result.current.arrived("general"));
+    expect(result.current.missed).toBe(true);
+    back();
+    expect(result.current.missed).toBe(false);
+  });
+
+  it("marks nothing for a message that comes while the tab is in view", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { result } = renderHook(() => useMissedHere("general"));
+    act(() => result.current.arrived("general"));
+    expect(result.current.missed).toBe(false);
+  });
+
+  it("counts only the room it was missed in, and forgets it once the tab is back", () => {
+    const { result, rerender } = renderHook(({ roomId }) => useMissedHere(roomId), { initialProps: { roomId: "general" } });
+    away();
+    act(() => result.current.arrived("general"));
+    // A notification's click opens another room in the tab, which is still away.
+    rerender({ roomId: "random" });
+    expect(result.current.missed).toBe(false);
+    rerender({ roomId: "general" });
+    expect(result.current.missed).toBe(true);
+    back();
+    rerender({ roomId: "general" });
+    expect(result.current.missed).toBe(false);
+  });
+
+  it("forgets it when the tab came back before it listened", () => {
+    const { result } = renderHook(() => useMissedHere("general"));
+    // Hidden as the message comes, and shown and focused by the time the hook listens.
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValueOnce("hidden").mockReturnValue("visible");
+    act(() => result.current.arrived("general"));
+    expect(result.current.missed).toBe(false);
   });
 });
