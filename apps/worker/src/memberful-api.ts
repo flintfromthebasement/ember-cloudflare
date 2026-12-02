@@ -1,56 +1,55 @@
-import { isReservedName, MAX_EMAIL_ADDRESS_LENGTH, MAX_USER_NAME_LENGTH, MEMBERFUL_CALLBACK_PATH, MEMBERFUL_WEBHOOK_PATH, type MembershipProvider } from "@ember/protocol";
+import { isReservedName, MAX_EMAIL_ADDRESS_LENGTH, MAX_USER_NAME_LENGTH } from "@ember/protocol";
+import {
+  MEMBERFUL_API_KEY_UNKNOWN,
+  MEMBERFUL_CLIENT_UNKNOWN,
+  MEMBERFUL_KEYS_UNCHECKED,
+  MEMBERFUL_SITE_UNKNOWN,
+  MEMBERFUL_SITE_UNREACHABLE,
+  type MemberfulField,
+  type MemberfulKeysChange,
+} from "@ember/protocol/memberful";
 import type { Env } from "./env";
 import { isLoopback } from "./loopback";
+import { seal, unseal } from "./sealed";
 
-// What Ember asks the Memberful site whose members sign in, and the keys it asks with: its member API,
-// with the access token a sign-in's code is exchanged for, says who signed in, and its admin API, with
-// the custom app's API key, says whose memberships are active, which the Workspace checks when a webhook
-// says one changed, and once a day. Neither follows a redirect, which would take a secret elsewhere, and
-// Memberful's answers are logged by their status alone.
+// What Ember asks the Memberful site whose members sign in, and the keys it asks with, the deployment's
+// secrets or else the ones an administrator gave in Set up Memberful: its member API, with the access
+// token a sign-in's code is exchanged for, says who signed in, and its admin API, with the custom app's
+// API key, says whose memberships are active, which the Workspace checks when a webhook says one
+// changed, and once a day, and who has an email address, which a member signing in with a code Ember
+// emails them proves is theirs. Set up Memberful's keys are tried on both before Ember keeps them. None
+// of it follows a redirect, which would take a secret elsewhere, and Memberful's answers are logged by
+// their status alone.
 
-/**
- * How Ember talks to a kind of membership site: Memberful's, here, or a WordPress site's
- * (wordpress-api.ts). The deployment has one (membership-site.ts), whose members sign in, and whose
- * memberships are checked, the same way above this.
- */
-export interface ProviderApi extends MembershipProvider {
-  /** Where the site sends the browser back to, and its webhooks go. */
-  callbackPath: string;
-  webhookPath: string;
-  /** The header the site signs a webhook in: the HMAC-SHA256 of its body, under the webhook's secret, in hex. */
-  signatureHeader: string;
-  /** The Worker secrets that hold the API key and the webhook's secret, which hearing webhooks takes. */
-  apiKeyName: "MEMBERFUL_API_KEY" | "WORDPRESS_API_KEY";
-  webhookSecretName: "MEMBERFUL_WEBHOOK_SECRET" | "WORDPRESS_WEBHOOK_SECRET";
-  /** The `error` the site sends the browser back with when whoever signed in there has no membership, if it says so. */
-  noMembershipError: string | null;
-  /** The deployment's keys for the site, or null without them all. */
-  keysOf(env: Env): MemberfulKeys | null;
-  /** Where to sign in at the site, which sends the browser back to `redirectUri` with `state`. */
-  authorizationOf(keys: MemberfulKeys, state: string, redirectUri: string): string;
-  /** Who signed in at the site to be given `code`, sent back to `redirectUri`, or null (`memberWhoSignedIn`). */
-  memberWhoSignedIn(keys: MemberfulKeys, code: string, redirectUri: string): Promise<MemberfulMember | null>;
-  /** Whether each of the members `subjects` name has an active membership, or null (`membershipsOf`). */
-  membershipsOf(api: MemberfulApi, subjects: string[]): Promise<Map<string, boolean> | null>;
-  /** The member a webhook's payload is about, by their id, or null for none. */
-  subjectOf(payload: unknown): string | null;
-}
-
-/** The deployment's Memberful site, and the keys of its custom app. */
+/** Ember's Memberful site, and the keys of its custom app that members sign in with. */
 export interface MemberfulKeys {
   /** The site's origin, such as https://example.memberful.com, by which accounts on it are linked. */
   site: string;
   clientId: string;
   clientSecret: string;
-  /** How Ember talks to it. */
-  provider: ProviderApi;
 }
 
 /** What asking the Memberful site's admin API takes: the site, and its custom app's API key. */
 export interface MemberfulApi {
   site: string;
   apiKey: string;
-  provider: ProviderApi;
+}
+
+/**
+ * All Ember has of its Memberful site: the keys members sign in with, and the app's API key and the
+ * secret key the site signs its webhooks with, which the deployment's secrets may lack, and the keys an
+ * administrator gave always have.
+ */
+export interface MemberfulSetup extends MemberfulKeys {
+  apiKey: string | null;
+  webhookSecret: string | null;
+}
+
+/** The secrets of a Memberful site that an administrator gave Ember: its custom app's OAuth secret and API key, and its webhook's secret key. */
+export interface MemberfulSecrets {
+  clientSecret: string;
+  apiKey: string;
+  webhookSecret: string;
 }
 
 /** Someone who signed in to the Memberful site, as its member API describes them. */
@@ -73,50 +72,65 @@ export interface MemberfulMember {
 
 /** How long Memberful has to answer each request. */
 const MEMBERFUL_TIMEOUT_MS = 10_000;
+/** What Memberful is asked of a member who signs in. */
+const MEMBER_FIELDS = "{ id email fullName unrestrictedAccess subscriptions { active } }";
 /** What the member API is asked of who signed in. */
-const MEMBER_QUERY = "{ currentMember { id email fullName unrestrictedAccess subscriptions { active } } }";
+const MEMBER_QUERY = `{ currentMember ${MEMBER_FIELDS} }`;
 /** What the admin API is asked of each member whose membership is checked. */
 const MEMBERSHIP_FIELDS = "{ unrestrictedAccess subscriptions { active } }";
+/** What the admin API is asked to try an API key Set up Memberful was given: as little as it answers anything to. */
+const API_KEY_QUERY = "{ members(first: 1) { pageInfo { hasNextPage } } }";
+/**
+ * What the admin API is asked of the queries it answers, to find the one that finds a member by email
+ * address, which Memberful's documentation doesn't name: each one's name, what it answers, and what it
+ * takes, with each type as far as a required list of required members goes.
+ */
+const QUERIES_QUERY =
+  "{ __schema { queryType { fields { name type { ...TypeRef } args { name defaultValue type { ...TypeRef } } } } } } fragment TypeRef on __Type { kind name ofType { kind name ofType { kind name } } }";
+/** A name GraphQL can call a query by. */
+const GRAPHQL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** The longest member id kept: far longer than Memberful's, which are numbers. */
 const MAX_SUBJECT_LENGTH = 255;
 
-/** How Ember talks to Memberful. */
-export const MEMBERFUL: ProviderApi = {
-  kind: "memberful",
-  name: "Memberful",
-  callbackPath: MEMBERFUL_CALLBACK_PATH,
-  webhookPath: MEMBERFUL_WEBHOOK_PATH,
-  signatureHeader: "X-Memberful-Webhook-Signature",
-  apiKeyName: "MEMBERFUL_API_KEY",
-  webhookSecretName: "MEMBERFUL_WEBHOOK_SECRET",
-  noMembershipError: null,
-  keysOf: memberfulKeysOf,
-  // Memberful sends the browser back to its custom app's OAuth redirect URL, so it isn't sent one.
-  authorizationOf,
-  memberWhoSignedIn,
-  membershipsOf,
-  subjectOf,
-};
-
 /**
- * The deployment's Memberful keys, or null without all three, or with a site that isn't an https
- * address, or an http one on this computer, where the browser tests fake one. The site is the address's
- * origin, so a path or trailing slash after it changes nothing.
+ * The deployment's Memberful site and keys, which take the place of any an administrator gave, with its
+ * API key and webhook's secret if it has them: null without all of `MEMBERFUL_URL`, `MEMBERFUL_CLIENT_ID`
+ * and `MEMBERFUL_CLIENT_SECRET`, or with a site that isn't an https address, or an http one on this
+ * computer, where the browser tests fake one. The site is the address's origin, so a path or trailing
+ * slash after it changes nothing.
  */
-export function memberfulKeysOf(env: Env): MemberfulKeys | null {
+export function deployedMemberfulOf(env: Env): MemberfulSetup | null {
   const [url, clientId, clientSecret] = [env.MEMBERFUL_URL?.trim(), env.MEMBERFUL_CLIENT_ID?.trim(), env.MEMBERFUL_CLIENT_SECRET?.trim()];
   if (!url || !clientId || !clientSecret) return null;
   const site = URL.parse(url);
-  if (site?.protocol === "https:" || (site?.protocol === "http:" && isLoopback(site))) return { site: site.origin, clientId, clientSecret, provider: MEMBERFUL };
+  if (site?.protocol === "https:" || (site?.protocol === "http:" && isLoopback(site))) {
+    return { site: site.origin, clientId, clientSecret, apiKey: env.MEMBERFUL_API_KEY?.trim() || null, webhookSecret: env.MEMBERFUL_WEBHOOK_SECRET?.trim() || null };
+  }
   console.error("MEMBERFUL_URL must be a Memberful site's https address, such as https://example.memberful.com, so nobody signs in with Memberful");
   return null;
 }
 
-/** Where to sign in at the Memberful site, which sends the browser back to the callback with `state`. */
-function authorizationOf({ site, clientId }: MemberfulKeys, state: string): string {
-  const authorize = new URL("/oauth", site);
-  authorize.search = new URLSearchParams({ response_type: "code", client_id: clientId, state }).toString();
-  return authorize.href;
+/** What asking the Memberful site's admin API takes, or null without its keys, or without the API key among them. */
+export const memberfulApiOf = (setup: MemberfulSetup | null): MemberfulApi | null => (setup?.apiKey ? { site: setup.site, apiKey: setup.apiKey } : null);
+
+/**
+ * What hearing Memberful's webhooks takes, or null without it all: the Memberful site and its custom
+ * app's API key, to check what one says with, and the secret Memberful signs them with.
+ */
+export function memberfulWebhooksOf(setup: MemberfulSetup | null): { api: MemberfulApi; secret: string } | null {
+  const api = memberfulApiOf(setup);
+  return api && setup?.webhookSecret ? { api, secret: setup.webhookSecret } : null;
+}
+
+/** `secrets`, sealed together under `sessionSecret` (`seal`), as the account keeps them. */
+export const sealMemberfulSecrets = (sessionSecret: string, { clientSecret, apiKey, webhookSecret }: MemberfulSecrets) =>
+  seal(sessionSecret, "memberful-secrets", JSON.stringify({ client_secret: clientSecret, api_key: apiKey, webhook_secret: webhookSecret }));
+
+/** The secrets `sealed` holds, or null when it doesn't open under `sessionSecret`, as once that's changed. */
+export async function openMemberfulSecrets(sessionSecret: string, sealed: string): Promise<MemberfulSecrets | null> {
+  const opened = await unseal(sessionSecret, "memberful-secrets", sealed);
+  const { client_secret: clientSecret, api_key: apiKey, webhook_secret: webhookSecret } = (opened === null ? {} : JSON.parse(opened)) as Record<string, unknown>;
+  return typeof clientSecret === "string" && typeof apiKey === "string" && typeof webhookSecret === "string" ? { clientSecret, apiKey, webhookSecret } : null;
 }
 
 /** Whether a subject is one Memberful could have given: a member id, which accounts here are linked by. */
@@ -162,13 +176,7 @@ export async function membershipsOf({ site, apiKey }: MemberfulApi, subjects: st
   // Each member by an alias of its own, its id written as GraphQL writes a string, as JSON does.
   const query = `{ ${subjects.map((subject, i) => `m${i}: member(id: ${JSON.stringify(subject)}) ${MEMBERSHIP_FIELDS}`).join(" ")} }`;
   try {
-    const asked = await fetch(new URL("/api/graphql", site), {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ query }),
-      redirect: "manual",
-      signal: AbortSignal.timeout(MEMBERFUL_TIMEOUT_MS),
-    });
+    const asked = await askAdminApi({ site, apiKey }, { query });
     const data = asked.ok ? dataOf(await asked.json()) : null;
     if (!data) return refused("admin", asked);
     const memberships = new Map<string, boolean>();
@@ -185,10 +193,184 @@ export async function membershipsOf({ site, apiKey }: MemberfulApi, subjects: st
   }
 }
 
-/** Logs that `by`'s `endpoint`, Memberful's unless it says, didn't answer as it should, with its status only, and answers null. */
-export async function refused(endpoint: string, response: Response, by = "Memberful"): Promise<null> {
+/**
+ * The query that finds a member of the Memberful site by email address, as `schema`, its admin API's
+ * answer to `QUERIES_QUERY`, has it: the one query that answers a member, rather than a list of them,
+ * given an `email` that's a string, and needing nothing else, asking what signing in asks of a member,
+ * as `member`. Null when it has none, or more than one, which only a person could choose between.
+ */
+export function memberByEmailQueryOf(schema: unknown): string | null {
+  const fields = (schema as { __schema?: { queryType?: { fields?: unknown } | null } } | null)?.__schema?.queryType?.fields;
+  const found = Array.isArray(fields) ? fields.filter(findsMemberByEmail) : [];
+  if (found.length !== 1) return null;
+  const { name, args } = found[0]!;
+  const email = args.find((arg) => arg.name === "email")!;
+  return `query ($email: ${typeNameOf(email.type)}) { member: ${name}(email: $email) ${MEMBER_FIELDS} }`;
+}
+
+/** A query of the admin API's schema, or one of its arguments, as `QUERIES_QUERY` describes them. */
+interface SchemaField {
+  name: string;
+  type: TypeRef;
+  args: Array<{ name: string; defaultValue: unknown; type: TypeRef }>;
+}
+
+/** A type as GraphQL's introspection describes it: its kind, its name if it has one, and the type it wraps, as a list's or a required one's. */
+interface TypeRef {
+  kind?: unknown;
+  name?: unknown;
+  ofType?: TypeRef | null;
+}
+
+/** Whether `field` is a query that answers one member given an `email` that's a string, needing nothing else (`memberByEmailQueryOf`). */
+function findsMemberByEmail(field: unknown): field is SchemaField {
+  const { name, type, args } = (field ?? {}) as Partial<SchemaField>;
+  if (typeof name !== "string" || !GRAPHQL_NAME.test(name) || !Array.isArray(args) || namedType(type) !== "Member") return false;
+  const email = args.find((arg) => arg?.name === "email");
+  const needed = (arg: SchemaField["args"][number]) => arg?.type?.kind === "NON_NULL" && (arg.defaultValue === null || arg.defaultValue === undefined);
+  return email !== undefined && namedType(email.type) === "String" && args.every((arg) => arg === email || !needed(arg));
+}
+
+/** The name of the type `type` is, required or not, or null for a list, or any other type without a name. */
+function namedType(type: TypeRef | null | undefined): string | null {
+  const inner = type?.kind === "NON_NULL" ? type.ofType : type;
+  return typeof inner?.name === "string" && inner.kind !== "LIST" ? inner.name : null;
+}
+
+/** How a query's variable is typed to stand for an argument of `type`, a named type, required or not: `String!`, say. */
+const typeNameOf = (type: TypeRef) => (type.kind === "NON_NULL" ? `${namedType(type)}!` : namedType(type)!);
+
+/**
+ * The query that finds a member by email address at the Memberful site, as its admin API's schema has it
+ * now (`memberByEmailQueryOf`). Null when it has none, which is logged, or doesn't answer, or not as it
+ * should, which is logged without anything it sent.
+ */
+export async function memberByEmailQuery(api: MemberfulApi): Promise<string | null> {
+  try {
+    const asked = await askAdminApi(api, { query: QUERIES_QUERY });
+    const schema = asked.ok ? dataOf(await asked.json()) : null;
+    if (!schema) return refused("admin", asked);
+    const query = memberByEmailQueryOf(schema);
+    if (query === null) console.error("Memberful's admin API has no one query that finds a member by email address, so Ember emails no member a code to sign in with");
+    return query;
+  } catch (error) {
+    console.error("Reading Memberful's admin API failed:", error instanceof Error ? error.name : "unknown error");
+    return null;
+  }
+}
+
+/**
+ * The member of the Memberful site whose email address is `emailAddress`, whatever its case, as its admin
+ * API finds them with `query` (`memberByEmailQuery`), or "nobody" when nobody has it, as when Memberful
+ * finds a member whose address is another one. Null when Memberful doesn't answer, or not as it should,
+ * which is logged without anything it sent.
+ */
+export async function memberWithEmail(api: MemberfulApi, query: string, emailAddress: string): Promise<MemberfulMember | "nobody" | null> {
+  try {
+    const asked = await askAdminApi(api, { query, variables: { email: emailAddress } });
+    const data = asked.ok ? dataOf(await asked.json()) : null;
+    if (!data || !Object.hasOwn(data, "member")) return refused("admin", asked);
+    if (data.member === null) return "nobody";
+    const member = memberIn(data.member);
+    if (!member) return refused("admin", asked);
+    return member.emailAddress !== null && member.emailAddress.toLowerCase() === emailAddress.toLowerCase() ? member : "nobody";
+  } catch (error) {
+    console.error("Finding a member by email address with Memberful failed:", error instanceof Error ? error.name : "unknown error");
+    return null;
+  }
+}
+
+/** Asks the Memberful site's admin API `request`, a GraphQL query and its variables, with the custom app's API key. */
+const askAdminApi = ({ site, apiKey }: MemberfulApi, request: { query: string; variables?: Record<string, unknown> }) =>
+  fetch(new URL("/api/graphql", site), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(request),
+    redirect: "manual",
+    signal: AbortSignal.timeout(MEMBERFUL_TIMEOUT_MS),
+  });
+
+/** Why Memberful didn't take the keys Set up Memberful was given, on the field it's about, if it's about one, and the status that refuses them. */
+export interface MemberfulKeysRefusal {
+  error: string;
+  field?: MemberfulField;
+  status: 422 | 502;
+}
+
+/** Memberful couldn't be asked, or answered that it couldn't answer, which is about none of the keys. */
+const UNCHECKED: MemberfulKeysRefusal = { error: MEMBERFUL_KEYS_UNCHECKED, status: 502 };
+const SITE_UNREACHABLE: MemberfulKeysRefusal = { error: MEMBERFUL_SITE_UNREACHABLE, field: "site", status: 422 };
+const SITE_UNKNOWN: MemberfulKeysRefusal = { error: MEMBERFUL_SITE_UNKNOWN, field: "site", status: 422 };
+const API_KEY_UNKNOWN: MemberfulKeysRefusal = { error: MEMBERFUL_API_KEY_UNKNOWN, field: "apiKey", status: 422 };
+const CLIENT_UNKNOWN: MemberfulKeysRefusal = { error: MEMBERFUL_CLIENT_UNKNOWN, field: "clientSecret", status: 422 };
+
+/**
+ * Why Memberful doesn't take the keys Set up Memberful was given, or null when it does. The site's admin
+ * API is asked something with the API key, which only a Memberful site answers as one does, answering a
+ * key it doesn't take with errors, as Memberful documents. Then its token endpoint is sent a code nobody
+ * was given, with the OAuth identifier and secret, which it answers `invalid_client` to unless they're
+ * one app's (RFC 6749, section 5.2), and `invalid_grant` to if they are. A webhook's secret key can't be
+ * tried until a webhook comes.
+ */
+export async function refusalOfMemberfulKeys({ site, clientId, clientSecret, apiKey }: MemberfulKeysChange): Promise<MemberfulKeysRefusal | null> {
+  return (await refusalOfApiKey(site, apiKey)) ?? (await refusalOfClient(site, clientId, clientSecret));
+}
+
+/** Why the admin API of the site at `site` doesn't take `apiKey`, or the site isn't a Memberful site, or null when it does and is. */
+async function refusalOfApiKey(site: string, apiKey: string): Promise<MemberfulKeysRefusal | null> {
+  let asked: Response;
+  try {
+    asked = await askAdminApi({ site, apiKey }, { query: API_KEY_QUERY });
+  } catch (error) {
+    const name = (error as { name?: unknown } | null)?.name;
+    console.error("Trying an API key with Memberful failed:", typeof name === "string" ? name : "unknown error");
+    // Too slow to answer is no answer, where failing to connect is no site.
+    return name === "TimeoutError" ? UNCHECKED : SITE_UNREACHABLE;
+  }
+  // Cloudflare answers 530 for a host it can't find.
+  if (asked.status === 530) return refusing(asked, "admin", SITE_UNREACHABLE);
+  if (asked.status === 429 || asked.status >= 500) return refusing(asked, "admin", UNCHECKED);
+  if (asked.status === 401 || asked.status === 403) return refusing(asked, "admin", API_KEY_UNKNOWN);
+  const answer = (asked.ok ? await asked.json().catch(() => null) : null) as { data?: { members?: unknown } | null; errors?: unknown } | null;
+  if (Array.isArray(answer?.errors) && answer.errors.length > 0) return refusing(asked, "admin", API_KEY_UNKNOWN);
+  return typeof answer?.data?.members === "object" && answer.data.members !== null ? null : refusing(asked, "admin", SITE_UNKNOWN);
+}
+
+/** Why the token endpoint of the Memberful site at `site` doesn't take the app with `clientId` and `clientSecret`, or doesn't say whether it does, or null once it says it does. */
+async function refusalOfClient(site: string, clientId: string, clientSecret: string): Promise<MemberfulKeysRefusal | null> {
+  let exchanged: Response;
+  try {
+    exchanged = await fetch(new URL("/oauth/token", site), {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: new URLSearchParams({ grant_type: "authorization_code", code: crypto.randomUUID(), client_id: clientId, client_secret: clientSecret }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(MEMBERFUL_TIMEOUT_MS),
+    });
+  } catch (error) {
+    const name = (error as { name?: unknown } | null)?.name;
+    console.error("Trying an app's OAuth keys with Memberful failed:", typeof name === "string" ? name : "unknown error");
+    return UNCHECKED;
+  }
+  if (exchanged.status === 429 || exchanged.status >= 500) return refusing(exchanged, "token", UNCHECKED);
+  const answer = (await exchanged.json().catch(() => null)) as { error?: unknown } | null;
+  if (answer?.error === "invalid_client") return refusing(exchanged, "token", CLIENT_UNKNOWN);
+  // A code is checked only once the app's keys are, so only `invalid_grant` says Memberful took them:
+  // any other answer, as `invalid_request` is to a request it finds wanting, can come before that.
+  return answer?.error === "invalid_grant" ? null : refusing(exchanged, "token", UNCHECKED);
+}
+
+/** Logs what Memberful's `endpoint` answered keys Set up Memberful was given, by its status alone, and answers `refusal`. */
+async function refusing(response: Response, endpoint: "token" | "admin", refusal: MemberfulKeysRefusal): Promise<MemberfulKeysRefusal> {
   if (!response.bodyUsed) await response.body?.cancel();
-  console.error(`${by}'s ${endpoint} endpoint answered ${response.status}${response.ok ? " without what it should" : ""}`);
+  console.error(`Memberful's ${endpoint} endpoint answered ${response.status} to the keys Set up Memberful was given`);
+  return refusal;
+}
+
+/** Logs that Memberful's `endpoint` didn't answer as it should, with its status only, and answers null. */
+async function refused(endpoint: "token" | "member" | "admin", response: Response): Promise<null> {
+  if (!response.bodyUsed) await response.body?.cancel();
+  console.error(`Memberful's ${endpoint} endpoint answered ${response.status}${response.ok ? " without what it should" : ""}`);
   return null;
 }
 
@@ -210,8 +392,10 @@ function dataOf(answer: unknown): Record<string, unknown> | null {
 }
 
 /** The member the member API's answer describes, or null when it describes none. */
-function memberOf(answer: unknown): MemberfulMember | null {
-  const member = dataOf(answer)?.currentMember;
+const memberOf = (answer: unknown) => memberIn(dataOf(answer)?.currentMember);
+
+/** The member `member` is, as Memberful describes one with `MEMBER_FIELDS`, or null when it isn't one. */
+function memberIn(member: unknown): MemberfulMember | null {
   if (typeof member !== "object" || member === null) return null;
   const { id, email, fullName } = member as Record<string, unknown>;
   if (!isSubject(id)) return null;
@@ -249,34 +433,15 @@ export function namelessMember(free: (name: string) => boolean): string {
  * What someone new can be called here: `fullName`, then their email address's local part, cut to the
  * longest name, passing over either when it's blank or @ember's (`isReservedName`).
  */
-export function namesOf(fullName: unknown, emailAddress: string | null): string[] {
+function namesOf(fullName: unknown, emailAddress: string | null): string[] {
   const names = [typeof fullName === "string" ? fullName : "", emailAddress?.split("@")[0] ?? ""].map(cutName);
   return names.filter((name) => name && !isReservedName(name));
 }
 
 /** `name` without the spaces around it, cut to the longest name, without half of a character cut in two. */
-export const cutName = (name: string) =>
+const cutName = (name: string) =>
   name
     .trim()
     .slice(0, MAX_USER_NAME_LENGTH)
     .replace(/[\uD800-\uDBFF]$/, "")
     .trimEnd();
-
-/**
- * The member a webhook's payload is about, by their member id, where Memberful's WordPress plugin finds
- * it: `member.id` for a member's event, and the `member` of the subscription or order an event of theirs
- * is about. Null for anything else, such as a plan's event, which says nothing about anyone's membership.
- */
-function subjectOf(payload: unknown): string | null {
-  const { member, subscription, order } = (typeof payload === "object" && payload !== null ? payload : {}) as Record<string, unknown>;
-  const about = [member, (subscription as { member?: unknown } | null)?.member, (order as { member?: unknown } | null)?.member];
-  const id = about.map((someone) => (someone as { id?: unknown } | null)?.id).find((id) => id !== undefined && id !== null);
-  return subjectFrom(id);
-}
-
-/** A member id as a webhook's JSON gives it, a number or a string, as the string accounts are linked by, or null for neither. */
-export function subjectFrom(id: unknown): string | null {
-  // Memberful's ids are numbers in a webhook's JSON, and strings in its GraphQL API, as accounts are linked by them.
-  const subject = typeof id === "number" && Number.isSafeInteger(id) ? String(id) : id;
-  return isSubject(subject) ? subject : null;
-}

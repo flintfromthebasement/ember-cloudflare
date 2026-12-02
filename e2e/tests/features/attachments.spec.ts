@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { uploadPartPath, uploadsPath, type Message, type Upload } from "@ember/protocol";
-import type { APIRequestContext, Locator, Page } from "@playwright/test";
-import { cookieHeader, drawnPicture } from "../../fixtures";
+import type { APIRequestContext, FileChooser, Locator, Page } from "@playwright/test";
+import { allowClipboard, cookieHeader, downloadName, drawnPicture, shownPicture, variantType } from "../../fixtures";
 import { expect, test, type Member } from "./fixtures";
 
 /**
@@ -22,6 +22,12 @@ async function upload(request: APIRequestContext, member: Member, roomId: string
 
 /** A second of video, 320 by 180, as a WebM file that Chromium plays. */
 const clip = resolve(import.meta.dirname, "files/clip.webm");
+
+/** A second of upright video, 180 by 320, as a phone records one, as a WebM file that Chromium plays. */
+const upright = resolve(import.meta.dirname, "files/upright.webm");
+
+/** A GIF 40 by 20 that's red, then blue, a quarter of a second each, over and over. */
+const blink = resolve(import.meta.dirname, "files/blink.gif");
 
 /** The width and height of the box `locator` takes up. */
 async function sizeOf(locator: Locator): Promise<[number, number]> {
@@ -54,8 +60,13 @@ const shared = (member: Member) => member.page.evaluate(() => (window as unknown
 /** The link on a file message's card that downloads its file. */
 const downloadLink = (member: Member, name: string) => member.message(name).getByRole("link", { name: `Download ${name}` });
 
-/** Composer's Attach files, its file field. */
-const attachFiles = (member: Member) => member.page.getByLabel("Attach a file");
+/** Picks `files` with Upload from your computer, in the composer's + menu, as the browser's file picker does. */
+async function attachFiles(member: Member, files: Parameters<FileChooser["setFiles"]>[0]): Promise<void> {
+  const chooser = member.page.waitForEvent("filechooser");
+  await member.page.locator("form.composer").getByRole("button", { name: "Attach", exact: true }).click();
+  await member.page.getByRole("menuitem", { name: /^Upload from your computer/ }).click();
+  await (await chooser).setFiles(files);
+}
 
 /** The files waiting in `member`'s composer, by the chips that take them back out. */
 const chips = (member: Member) => member.page.getByRole("button", { name: /^Remove / });
@@ -73,6 +84,15 @@ const dropFile = (target: Locator, name: string, text: string) =>
     },
     [name, text] as const,
   );
+
+/**
+ * Waits for each of `member`'s text file messages, by the file's name, to show the file's text above its
+ * card, as it does once the text has loaded. Each moves the timeline as it comes, since the timeline keeps
+ * to its end, so a link clicked before then can move out from under the pointer.
+ */
+async function textsShown(member: Member, texts: Record<string, string>): Promise<void> {
+  for (const [name, text] of Object.entries(texts)) await expect(member.message(name)).toContainText(text);
+}
 
 /** Downloads the file of `member`'s file message `name`, answering what it says. */
 async function downloaded(member: Member, name: string): Promise<string> {
@@ -98,7 +118,7 @@ test.describe("Attach files", () => {
   test("sends the files picked with Attach files with the text written, each as a message of its own, in order of their names", async ({ members }) => {
     const ada = await members.signIn("Ada");
     const grace = await members.signIn("Grace");
-    await attachFiles(ada).setInputFiles([textFile("b.txt", "Bee"), textFile("a.txt", "Ay")]);
+    await attachFiles(ada, [textFile("b.txt", "Bee"), textFile("a.txt", "Ay")]);
     await expect(chips(ada)).toHaveCount(2);
     await expect(chips(ada).first()).toHaveAccessibleName("Remove a.txt");
     await expect(chips(ada).last()).toHaveAccessibleName("Remove b.txt");
@@ -112,6 +132,7 @@ test.describe("Attach files", () => {
       expect(at("Two files")).toBeGreaterThanOrEqual(0);
       expect(at("a.txt")).toBeLessThan(at("b.txt"));
     }
+    await textsShown(grace, { "a.txt": "Ay", "b.txt": "Bee" });
     expect(await downloaded(grace, "a.txt")).toBe("Ay");
   });
 
@@ -131,6 +152,7 @@ test.describe("Attach files", () => {
     await expect(ada.composer().locator("img, action-text-attachment, figure")).toHaveCount(0);
 
     await ada.page.getByRole("button", { name: "Send Message" }).click();
+    await textsShown(ada, { "pasted.txt": "Pasted", "on the composer.txt": "Dropped on the composer", "on the messages.txt": "Dropped on the messages" });
     expect(await downloaded(ada, "on the messages.txt")).toBe("Dropped on the messages");
     for (const name of ["pasted.txt", "on the composer.txt"]) await expect(downloadLink(ada, name)).toBeVisible();
   });
@@ -140,7 +162,7 @@ test.describe("Image, video and file previews", () => {
   test("shows a picture by the thumbnail its uploader's browser makes, to everyone, in a box half its size up to 480px wide", async ({ members }) => {
     const ada = await members.signIn("Ada");
     const grace = await members.signIn("Grace");
-    await attachFiles(ada).setInputFiles(await drawnPicture(ada.page, "mural.png", 2400, 1600));
+    await attachFiles(ada, await drawnPicture(ada.page, "mural.png", 2400, 1600));
     await ada.page.getByRole("button", { name: "Send Message" }).click();
 
     for (const member of [ada, grace]) {
@@ -154,27 +176,70 @@ test.describe("Image, video and file previews", () => {
       await expect(member.page.getByRole("link", { name: "Download mural.png" })).toHaveCount(0);
     }
     const preview = await ada.page.request.get((await ada.page.getByRole("img", { name: "mural.png" }).getAttribute("src"))!);
-    expect(preview.headers()["content-type"]).toBe("image/webp");
+    expect(preview.headers()["content-type"]).toBe(await variantType(ada.page));
   });
 
-  test("plays a video in place, in a box half its size, behind the poster its uploader's browser makes, loading nothing until it's played", async ({ members, request }) => {
+  test("plays a video in place, in a card of its own, behind the poster its uploader's browser makes, saying how long it is but loading nothing until it's played", async ({ members, request }) => {
     const ada = await members.signIn("Ada");
     const grace = await members.signIn("Grace");
-    await attachFiles(ada).setInputFiles(clip);
+    await attachFiles(ada, clip);
     await ada.page.getByRole("button", { name: "Send Message" }).click();
 
     for (const member of [ada, grace]) {
-      const video = member.page.getByRole("article").locator("video");
+      const player = member.page.getByRole("article").getByRole("group", { name: "clip.webm" });
+      // Its type, size and length, which Ada's browser read as she sent it.
+      await expect(player.getByText("WEBM · 8 KB · 0:01", { exact: true })).toBeVisible();
+      await expect(player.getByRole("slider", { name: "Position" })).toHaveAttribute("aria-valuetext", "0:00 of 0:01");
+      const video = player.locator("video");
       await expect(video).toHaveAccessibleName("clip.webm");
       await expect(video).toHaveAttribute("src", /^\/files\/[0-9a-z]+\/[\w-]+\/clip\.webm$/);
       await expect(video).toHaveAttribute("poster", /^\/previews\/[0-9a-z]+\/[\w-]+\/clip\.webm$/);
       await expect(video).toHaveAttribute("preload", "none");
-      expect(await sizeOf(video)).toEqual([160, 90]);
+      // Across its 440px card, inside its border, in the video's shape.
+      expect((await player.boundingBox())!.width).toBe(440);
+      const [width, height] = await sizeOf(video);
+      expect(width).toBe(438);
+      expect(height).toBeCloseTo((438 * 180) / 320, 0);
       // HAVE_NOTHING: none of it has loaded.
       expect(await video.evaluate((element: HTMLVideoElement) => element.readyState)).toBe(0);
     }
     const poster = await request.get((await ada.page.locator("video").getAttribute("poster"))!);
-    expect(poster.headers()["content-type"]).toBe("image/webp");
+    expect(poster.headers()["content-type"]).toBe(await variantType(ada.page, { seeThrough: false }));
+
+    // It plays where it is, loading it then.
+    const player = grace.page.getByRole("article").getByRole("group", { name: "clip.webm" });
+    await player.getByRole("button", { name: "Play", exact: true }).click();
+    await expect.poll(() => player.locator("video").evaluate((element: HTMLVideoElement) => element.played.length)).toBeGreaterThan(0);
+  });
+
+  test("shows an upright video across its card, 320px tall, filling the sides with its poster, blurred", async ({ members }) => {
+    const ada = await members.signIn("Ada");
+    await attachFiles(ada, upright);
+    await ada.page.getByRole("button", { name: "Send Message" }).click();
+
+    const player = ada.page.getByRole("article").getByRole("group", { name: "upright.webm" });
+    const video = player.locator("video");
+    await expect(video).toHaveAttribute("poster", /^\/previews\//);
+    // As wide as a wide video's, but stopped at 320px tall, which its picture takes 180px of in the middle.
+    expect(await sizeOf(video)).toEqual([438, 320]);
+    await expect(player.locator("img")).toHaveAttribute("src", (await video.getAttribute("poster"))!);
+  });
+
+  test("plays a GIF in place as itself, and shows the thumbnail its uploader's browser makes, its first frame, under reduced motion", async ({ members }) => {
+    const ada = await members.signIn("Ada");
+    const grace = await members.signIn("Grace");
+    await grace.page.emulateMedia({ reducedMotion: "reduce" });
+    await attachFiles(ada, blink);
+    await ada.page.getByRole("button", { name: "Send Message" }).click();
+
+    const gif = ada.page.getByRole("img", { name: "blink.gif" });
+    await expect(gif).toHaveAttribute("src", /^\/files\/[0-9a-z]+\/[\w-]+\/blink\.gif$/);
+    expect(await shownPicture(gif)).toEqual({ type: "image/gif", width: 40, height: 20 });
+    expect(await sizeOf(ada.page.getByRole("link", { name: "blink.gif" }))).toEqual([20, 10]);
+
+    const still = grace.page.getByRole("img", { name: "blink.gif" });
+    expect(await shownPicture(still)).toEqual({ type: await variantType(grace.page), width: 40, height: 20 });
+    expect(await still.evaluate((image: HTMLImageElement) => image.currentSrc)).toMatch(/\/previews\/[0-9a-z]+\/[\w-]+\/blink\.\w+$/);
   });
 
   test("shows a picture without a thumbnail, as a bot's, as itself, and a file the browser couldn't make one of as its card", async ({ members, request, rooms }) => {
@@ -187,7 +252,7 @@ test.describe("Image, video and file previews", () => {
 
     // Chromium can't decode HEIC, so this one goes without.
     const heic = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypheic"), Buffer.alloc(12)]);
-    await attachFiles(ada).setInputFiles({ name: "photo.heic", mimeType: "image/heic", buffer: heic });
+    await attachFiles(ada, { name: "photo.heic", mimeType: "image/heic", buffer: heic });
     await ada.page.getByRole("button", { name: "Send Message" }).click();
     await expect(downloadLink(ada, "photo.heic")).toBeVisible();
     await expect(ada.page.getByRole("img", { name: "photo.heic" })).toHaveCount(0);
@@ -207,7 +272,7 @@ test.describe("Safe SVG previews", () => {
       `<script>fetch("/svg/script")</script>`,
       `</svg>`,
     ].join("");
-    await attachFiles(ada).setInputFiles({ name: "badge.svg", mimeType: "image/svg+xml", buffer: Buffer.from(badge) });
+    await attachFiles(ada, { name: "badge.svg", mimeType: "image/svg+xml", buffer: Buffer.from(badge) });
     await ada.page.getByRole("button", { name: "Send Message" }).click();
 
     for (const member of [ada, grace]) {
@@ -225,6 +290,106 @@ test.describe("Safe SVG previews", () => {
   });
 });
 
+test.describe("Text files' text", () => {
+  test("shows a snippet's text above its card, to everyone, highlighted where its name says it's code, and copies it as written", async ({ members }) => {
+    const ada = await members.signIn("Ada");
+    const grace = await members.signIn("Grace");
+    await ada.page.locator("form.composer").getByRole("button", { name: "Attach", exact: true }).click();
+    await ada.page.getByRole("menuitem", { name: /^Text snippet/ }).click();
+    const dialog = ada.page.getByRole("dialog", { name: "Create a text snippet" });
+    await dialog.getByLabel("Title (optional)").fill("deploy.sh");
+    await dialog.getByLabel("Content").fill("#!/bin/sh\necho deployed");
+    await dialog.getByRole("button", { name: "Create snippet" }).click();
+    await ada.page.getByRole("button", { name: "Send Message" }).click();
+
+    for (const member of [ada, grace]) {
+      const text = member.message("deploy.sh").locator("pre");
+      await expect(text.locator(".hljs-built_in")).toHaveText("echo");
+      expect(await text.textContent()).toBe("#!/bin/sh\necho deployed");
+      const [shown, card] = [await text.boundingBox(), await downloadLink(member, "deploy.sh").boundingBox()];
+      expect(shown!.y + shown!.height).toBeLessThanOrEqual(card!.y);
+    }
+
+    await allowClipboard(grace.page.context());
+    const block = grace.message("deploy.sh").locator(".code-block");
+    await block.hover();
+    await block.getByRole("button", { name: "Copy code" }).click();
+    await expect.poll(() => grace.page.evaluate(() => navigator.clipboard.readText())).toBe("#!/bin/sh\necho deployed");
+  });
+
+  test("folds a text file's text past five lines behind Show more, and shows a bigger one's card alone", async ({ members, request, rooms }) => {
+    const ada = await members.signIn("Ada");
+    await upload(request, ada, rooms.general.id, "server.log", "x".repeat(64 * 1024 + 1));
+    await upload(request, ada, rooms.general.id, "notes.txt", Array.from({ length: 12 }, (_, line) => `Line ${line + 1}`).join("\n"));
+    const notes = ada.message("notes.txt");
+    const text = notes.locator("pre");
+    await expect(text).toContainText("Line 12");
+    // How many of its lines show, within its padding.
+    const linesShown = () =>
+      text.evaluate((pre) => {
+        const style = getComputedStyle(pre);
+        return Math.round((pre.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight));
+      });
+    expect(await linesShown()).toBe(5);
+    // Show more has a line of its own, under the text and over the card.
+    const showMore = notes.getByRole("button", { name: "Show more" });
+    const [shown, button, card] = [await text.boundingBox(), await showMore.boundingBox(), await downloadLink(ada, "notes.txt").boundingBox()];
+    expect(shown!.y + shown!.height).toBeLessThanOrEqual(button!.y);
+    expect(button!.y + button!.height).toBeLessThanOrEqual(card!.y);
+    await showMore.click();
+    expect(await linesShown()).toBe(12);
+    await notes.getByRole("button", { name: "Show less" }).click();
+    expect(await linesShown()).toBe(5);
+
+    // Scrolled to its end while open, a file too long to show whole folds back to its first lines.
+    await upload(request, ada, rooms.general.id, "long.txt", Array.from({ length: 100 }, (_, line) => `Row ${line + 1}`).join("\n"));
+    const long = ada.message("long.txt");
+    const longText = long.locator("pre");
+    await expect(longText).toContainText("Row 100");
+    await long.getByRole("button", { name: "Show more" }).click();
+    const scrolled = await longText.evaluate((pre) => {
+      pre.scrollTop = pre.scrollHeight;
+      return pre.scrollTop;
+    });
+    expect(scrolled).toBeGreaterThan(0);
+    await long.getByRole("button", { name: "Show less" }).click();
+    expect(await longText.evaluate((pre) => pre.scrollTop)).toBe(0);
+
+    await expect(downloadLink(ada, "server.log")).toBeVisible();
+    await expect(ada.message("server.log").locator("pre")).toHaveCount(0);
+  });
+
+  test("keeps the timeline at its end as a long snippet sent there shows its text", async ({ members, participant }) => {
+    // Enough before it that the timeline scrolls.
+    await (await participant("Grace")).sayAll(Array.from({ length: 20 }, (_, n) => `Earlier ${n + 1}`));
+    const ada = await members.signIn("Ada");
+    await expect(ada.message("Earlier 20")).toBeVisible();
+    await ada.page.locator("form.composer").getByRole("button", { name: "Attach", exact: true }).click();
+    await ada.page.getByRole("menuitem", { name: /^Text snippet/ }).click();
+    const dialog = ada.page.getByRole("dialog", { name: "Create a text snippet" });
+    await dialog.getByLabel("Title (optional)").fill("steps.sh");
+    await dialog.getByLabel("Content").fill(Array.from({ length: 12 }, (_, line) => `echo "step ${line + 1}"`).join("\n"));
+    await dialog.getByRole("button", { name: "Create snippet" }).click();
+    await ada.page.getByRole("button", { name: "Send Message" }).click();
+
+    await expect(ada.message("steps.sh").getByRole("button", { name: "Show more" })).toBeVisible();
+    await expect.poll(() => ada.outOfView(downloadLink(ada, "steps.sh"))).toBe(0);
+  });
+
+  test("shows an HTML file's markup as its text, where nothing in it runs or loads", async ({ members, request, rooms }) => {
+    const ada = await members.signIn("Ada");
+    const requested: string[] = [];
+    ada.page.on("request", (sent) => requested.push(new URL(sent.url()).pathname));
+    const markup = `<img src="/text/image.png" onerror="fetch('/text/onerror')"><script>fetch("/text/script")</script>`;
+    await upload(request, ada, rooms.general.id, "page.html", markup, "text/html");
+    const text = ada.message("page.html").locator("pre");
+    await expect(text.locator(".hljs-tag").first()).toBeVisible();
+    expect(await text.textContent()).toBe(markup);
+    await expect(text.locator("img, script")).toHaveCount(0);
+    expect(requested.filter((path) => path.startsWith("/text/"))).toEqual([]);
+  });
+});
+
 test.describe("Upload progress", () => {
   test("shows each upload's card until the room posts its file, and why one failed", async ({ members }) => {
     const ada = await members.signIn("Ada");
@@ -236,7 +401,7 @@ test.describe("Upload progress", () => {
       await held;
       await route.continue();
     });
-    await attachFiles(ada).setInputFiles(textFile("slow.txt", "Slow"));
+    await attachFiles(ada, textFile("slow.txt", "Slow"));
     await ada.page.getByRole("button", { name: "Send Message" }).click();
     const card = ada.page.getByRole("group", { name: "Upload slow.txt" });
     await expect(card).toContainText("slow.txt1 KB");
@@ -250,7 +415,7 @@ test.describe("Upload progress", () => {
     // A part the Worker won't take fails its upload, whose card stays saying why.
     await ada.page.unroute(parts);
     await ada.page.route(parts, (route) => route.fulfill({ status: 500 }));
-    await attachFiles(ada).setInputFiles(textFile("broken.txt", "Broken"));
+    await attachFiles(ada, textFile("broken.txt", "Broken"));
     await ada.page.getByRole("button", { name: "Send Message" }).click();
     const failed = ada.page.getByRole("group", { name: "Upload broken.txt" });
     await expect(failed.getByRole("alert")).toHaveText("Upload failed. Please attach the file and try again.");
@@ -266,7 +431,7 @@ test.describe("Download and share files", () => {
     const { attachment } = await upload(request, ada, rooms.general.id, "Q3 report.txt", "Up and to the right");
 
     const [download] = await Promise.all([grace.page.waitForEvent("download"), downloadLink(grace, "Q3 report.txt").click()]);
-    expect(download.suggestedFilename()).toBe("Q3 report.txt");
+    expect(downloadName(download)).toBe("Q3 report.txt");
     expect(await readFile(await download.path(), "utf8")).toBe("Up and to the right");
 
     const bar = await grace.actions("Q3 report.txt");
@@ -274,10 +439,11 @@ test.describe("Download and share files", () => {
     await expect(bar.getByRole("button", { name: "Quote" })).toHaveCount(0);
     // Quoting a file would quote nothing, so More actions has no Quote either.
     await grace.message("Q3 report.txt").getByRole("button", { name: "Message options" }).click();
-    await expect(grace.message("Q3 report.txt").getByRole("group", { name: "More actions" }).getByRole("button")).toHaveText(["Copy link"]);
-    // Chromium on Linux can't share.
-    await expect(bar.getByRole("button", { name: "Share" })).toHaveCount(0);
-    await expect(grace.message("Q3 report.txt").getByRole("button", { name: "Share Q3 report.txt" })).toHaveCount(0);
+    await expect(grace.message("Q3 report.txt").getByRole("group", { name: "More actions" }).getByRole("button")).toHaveText(["Copy link", `Block ${ada.name}`, "Report message"]);
+    // Share shows only where the browser can share, which Chromium on Linux can't, and WebKit on a Mac can.
+    const shares = (await grace.page.evaluate(() => "canShare" in navigator)) ? 1 : 0;
+    await expect(bar.getByRole("button", { name: "Share" })).toHaveCount(shares);
+    await expect(grace.message("Q3 report.txt").getByRole("button", { name: "Share Q3 report.txt" })).toHaveCount(shares);
   });
 
   test("shares a file from its card and its image viewer untitled, and from its message's actions titled with its name", async ({ members, request, rooms }) => {
@@ -307,7 +473,7 @@ test.describe("Image viewer", () => {
   test("opens a picture's original in the image viewer, which downloads it, and closes it with Escape", async ({ members }) => {
     const ada = await members.signIn("Ada");
     const grace = await members.signIn("Grace");
-    await attachFiles(ada).setInputFiles(await drawnPicture(ada.page, "mural.png", 2400, 1600));
+    await attachFiles(ada, await drawnPicture(ada.page, "mural.png", 2400, 1600));
     await ada.page.getByRole("button", { name: "Send Message" }).click();
 
     const link = grace.page.getByRole("link", { name: "mural.png" });
@@ -319,7 +485,7 @@ test.describe("Image viewer", () => {
     await expect(viewer.getByRole("button", { name: "Close image viewer" })).toBeFocused();
 
     const [download] = await Promise.all([grace.page.waitForEvent("download"), viewer.getByRole("link", { name: "Download file" }).click()]);
-    expect(download.suggestedFilename()).toBe("mural.png");
+    expect(downloadName(download)).toBe("mural.png");
     expect((await readFile(await download.path())).length).toBe((await drawnPicture(ada.page, "mural.png", 2400, 1600)).buffer.length);
     await expect(viewer).toBeVisible();
 

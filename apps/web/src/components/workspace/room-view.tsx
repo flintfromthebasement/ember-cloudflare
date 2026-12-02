@@ -1,19 +1,24 @@
-import { useEffect, useEffectEvent, useImperativeHandle, useRef, type Ref } from "react";
-import type { Favorites, Invitation, Involvement, Me, RoomId } from "@ember/protocol";
+import { useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, type Ref } from "react";
+import type { Favorites, Invitation, Involvement, Me, RoomId, SidebarRoom, User } from "@ember/protocol";
+import { useFlash } from "@/components/flash";
 import { MainContent } from "@/components/main-content";
 import { useNameOf } from "@/hooks/use-directory";
+import { useGivingBack } from "@/hooks/use-giving-back";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useMessageEditors } from "@/hooks/use-message-editors";
 import { useRoom } from "@/hooks/use-room";
 import { useVisit } from "@/hooks/use-route";
+import { useSlashCommands } from "@/hooks/use-slash-commands";
 import { arrivals } from "@/hooks/use-tab-badge";
 import { useTitle } from "@/hooks/use-title";
 import type { Room } from "@/lib/api";
 import { roomName } from "@/lib/directs";
 import { rememberLastRoom } from "@/lib/last-room";
+import { newestWrittenBy } from "@/lib/messages";
 import type { RoomAnswer } from "@/lib/room-list";
 import { isPending } from "@/lib/room-state";
-import { Composer, RoomDeleted, type ComposerHandle } from "./composer";
+import { sendAtLabel } from "@/lib/schedule-times";
+import { Composer, RoomDeleted, type ComposerHandle, type ComposerScheduling } from "./composer";
 import { MessageList } from "./message-list";
 import { PostFeed } from "./post-feed";
 import { RoomHeader } from "./room-header";
@@ -22,6 +27,14 @@ import { ThreadPanel } from "./thread-panel";
 
 /** Where a thread covers its room, rather than showing beside it: below 1180px wide. */
 const THREAD_COVERS_ROOM = "(width < 73.75rem)";
+
+/** Who joined the workspace, and when, in a DM started as they did, which its timeline opens with, or null. */
+function joinedIn(room: Room): { user: User; at: string } | null {
+  if (room.kind !== "direct" || !room.joined) return null;
+  const { userId, at } = room.joined;
+  const user = room.members.find((member) => member.id === userId);
+  return user ? { user, at } : null;
+}
 
 interface Props {
   room: Room;
@@ -44,8 +57,16 @@ interface Props {
   onStarred: (favorites: Favorites) => void;
   /** This person's notification level in the room. */
   involvement: Involvement;
-  /** Called as its bell saves this person's level in the room, with what gives the room the level the server answers. */
+  /** When the room was marked unread as of when it was opened, which the timeline draws a New line at, or null. */
+  newSince?: string | null;
+  /** Called as its bell saves this person's level in the room, or a command changes a room, with what gives the room what the server answers. */
   askForRoom: () => (answer: RoomAnswer) => void;
+  /** This person's rooms, as their sidebar has them, which commands can name. */
+  rooms: SidebarRoom[];
+  /** Opens New direct message, for /dm, giving focus back to `opener` as it closes. */
+  onOpenDirects: (opener: HTMLElement | null) => void;
+  /** Opens the keyboard shortcuts, for /shortcuts. */
+  onOpenShortcuts: () => void;
   onSessionChanged: (me: Me | null) => void;
   /** Says why the room's bell couldn't save a level, as the workspace's alerts do. */
   onFailed: (error: unknown) => void;
@@ -61,8 +82,39 @@ export interface RoomViewHandle {
   focusComposer(): void;
 }
 
-export function RoomView({ room, messageId, threadId, replyId, invitation, onDismissInvitation, me, favorite, gone, onStarred, involvement, askForRoom, onSessionChanged, onFailed, onGone, onArrival, ref }: Props) {
-  const { state, frames, postMessage, postFiles, typing, loadOlder, loadNewer, jump, messageActions, dismissNotice } = useRoom(room.id, me, onSessionChanged, messageId);
+export function RoomView({
+  room,
+  messageId,
+  threadId,
+  replyId,
+  invitation,
+  onDismissInvitation,
+  me,
+  favorite,
+  gone,
+  onStarred,
+  involvement,
+  newSince = null,
+  askForRoom,
+  rooms,
+  onOpenDirects,
+  onOpenShortcuts,
+  onSessionChanged,
+  onFailed,
+  onGone,
+  onArrival,
+  ref,
+}: Props) {
+  const { state, frames, postMessage, postFiles, typing, loadOlder, loadNewer, jump, messageActions, scheduling, dismissNotice, givenBack } = useRoom(room.id, me, onSessionChanged, messageId);
+  // Schedule for later, in the room's composer and its thread's, each saying when a message it schedules will be sent.
+  const flash = useFlash();
+  const { scheduled } = state;
+  const composerScheduling = useMemo<ComposerScheduling>(
+    () => ({ ...scheduling, scheduled, onScheduled: (at) => flash("notice", `Your message will be sent ${sendAtLabel(at)}.`) }),
+    [scheduling, scheduled, flash],
+  );
+  // Slack's / commands, in the room's composer and its thread's.
+  const slash = useSlashCommands({ room, me, involvement, rooms, askForRoom, onFailed, onOpenDirects, onOpenShortcuts, onSend: (body) => postMessage(body) !== null });
   // The newest message the timeline holds as the room's frames start being heard, which a reconnect's catch-up is newer than.
   const counter = useEffectEvent(() => arrivals(me.id, state.messages.findLast((m) => !isPending(m))?.createdAt ?? null));
   const arrived = useEffectEvent(() => onArrival?.(room.id));
@@ -99,20 +151,19 @@ export function RoomView({ room, messageId, threadId, replyId, invitation, onDis
     const inThread = threadId !== undefined || (last.threadId !== undefined && last.messageId === messageId);
     if (inThread || goTo(messageId ?? null)) visited.current = { messageId, visit, threadId };
   }, [messageId, visit, threadId, state.connections]);
-  const typingUsers = Object.values(state.typing)
-    .map((t) => t.user)
-    .filter((u) => u.id !== me.id);
+  const typists = Object.values(state.typing).filter(({ user }) => user.id !== me.id);
   const composer = useRef<ComposerHandle>(null);
   const { editing, editors } = useMessageEditors(composer);
   useImperativeHandle(ref, () => ({ focusComposer: editors.returnFocus }), [editors]);
+  useGivingBack(state.messages, composer, givenBack);
   // A thread that covers the room leaves nothing of it to reach until it's closed.
   const covered = useMediaQuery(THREAD_COVERS_ROOM) && threadId !== undefined && !(room.kind !== "direct" && room.posts === true);
 
-  // Up Arrow edits your newest message, unless it's still on its way, or the timeline is reading older
-  // history and may not hold it.
+  // Up Arrow edits the newest message you wrote, unless it's still on its way, or the timeline is reading
+  // older history and may not hold it.
   const editLastMessage = () => {
     if (state.hasNewer) return;
-    const newest = state.messages.findLast((message) => message.creator.id === me.id);
+    const newest = newestWrittenBy(state.messages, me.id);
     if (newest && !isPending(newest)) editors.open(newest.id);
   };
 
@@ -127,7 +178,7 @@ export function RoomView({ room, messageId, threadId, replyId, invitation, onDis
       direct={direct}
       posts={posts}
       userId={me.id}
-      typing={typingUsers}
+      typing={typists}
       disabled={state.offline}
       // Only while the room's first messages are on their way, not once it's been out of reach a while.
       deferEditor={state.status === "connecting" && !state.offline}
@@ -137,6 +188,9 @@ export function RoomView({ room, messageId, threadId, replyId, invitation, onDis
       onSendFiles={postFiles}
       onTyping={typing}
       onEditLastMessage={editLastMessage}
+      commands={slash.commands}
+      onCommand={slash.run}
+      scheduling={composerScheduling}
     />
   );
 
@@ -147,6 +201,7 @@ export function RoomView({ room, messageId, threadId, replyId, invitation, onDis
         <RoomHeader
           room={room}
           name={name}
+          meId={me.id}
           present={state.present}
           status={state.status}
           offline={state.offline}
@@ -205,6 +260,8 @@ export function RoomView({ room, messageId, threadId, replyId, invitation, onDis
                 onJumpToNewest={() => jump(null)}
                 onDropFiles={(files) => composer.current?.addFiles(files)}
                 openThread={threadId}
+                newSince={newSince}
+                joined={joinedIn(room)}
               />
               {composerShown}
             </>
@@ -226,6 +283,9 @@ export function RoomView({ room, messageId, threadId, replyId, invitation, onDis
           deleted={deleted}
           roomNotice={covered ? state.notice : null}
           onDismissRoomNotice={dismissNotice}
+          commands={slash.commands}
+          onCommand={slash.run}
+          scheduling={composerScheduling}
         />
       )}
     </>

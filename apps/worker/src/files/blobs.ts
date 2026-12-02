@@ -48,6 +48,10 @@ export interface RoomBlob {
   parentId: string | null;
   /** Whether a reply in a thread is also sent to the room. */
   alsoSent: boolean;
+  /** A sound's waveform, as its uploader's browser sent it as the upload started, or null (migrations/0088_file_waveforms.sql). */
+  waveform: number[] | null;
+  /** How long a video plays, in seconds, as its uploader's browser sent it as the upload started, or null (migrations/0089_file_durations.sql). */
+  duration: number | null;
 }
 
 interface BlobRow {
@@ -65,6 +69,8 @@ interface BlobRow {
   preview: string | null;
   parent_id: string | null;
   also_sent: number;
+  waveform: string | null;
+  duration: number | null;
 }
 
 const toBlob = (row: BlobRow): RoomBlob => ({
@@ -82,6 +88,8 @@ const toBlob = (row: BlobRow): RoomBlob => ({
   preview: row.preview === null ? null : (JSON.parse(row.preview) as ImageSize),
   parentId: row.parent_id,
   alsoSent: row.also_sent === 1,
+  waveform: row.waveform === null ? null : (JSON.parse(row.waveform) as number[]),
+  duration: row.duration,
 });
 
 /** A file the room has marked deleted, which R2 is to forget: its key, and whether its upload in parts is unfinished. */
@@ -138,7 +146,8 @@ export type AttachedFile = Omit<StoredFile, "url" | "downloadUrl" | "previewUrl"
  * `identified` says if it isn't recorded yet: with its preview, if it's a file shown by one, and that
  * preview's size where its own can't be read, as a video's can't. A picture keeps its preview only where
  * its own size is known and within 250 megapixels: the uploader's browser makes it, so it's checked
- * here.
+ * here. A sound keeps the waveform its uploader's browser sent, and a video the length it sent, which a
+ * file its bytes say is anything else doesn't.
  */
 export function attachedFile(blob: RoomBlob, identified?: Identified): AttachedFile {
   const { contentType, metadata } = identified ?? { contentType: blob.contentType, metadata: blob.metadata! };
@@ -153,6 +162,8 @@ export function attachedFile(blob: RoomBlob, identified?: Identified): AttachedF
     byteSize: blob.byteSize,
     ...(size && { width: size.width, height: size.height }),
     ...(preview && { preview: true as const }),
+    ...(blob.waveform && contentType.startsWith("audio/") && { waveform: blob.waveform }),
+    ...(blob.duration && contentType.startsWith("video/") && { duration: blob.duration }),
   };
 }
 
@@ -163,9 +174,13 @@ export class Blobs {
   ) {}
 
   /** Records that `blob`'s upload has started, at `createdAt`. */
-  async create(blob: Pick<RoomBlob, "id" | "uploaderId" | "filename" | "contentType" | "byteSize" | "clientMessageId" | "parentId" | "alsoSent">, createdAt: string): Promise<void> {
+  async create(
+    blob: Pick<RoomBlob, "id" | "uploaderId" | "filename" | "contentType" | "byteSize" | "clientMessageId" | "parentId" | "alsoSent" | "waveform" | "duration">,
+    createdAt: string,
+  ): Promise<void> {
     await this.db.run(
-      `INSERT INTO blobs (id, room_id, uploader_id, filename, content_type, byte_size, client_message_id, created_at, parent_id, also_sent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO blobs (id, room_id, uploader_id, filename, content_type, byte_size, client_message_id, created_at, parent_id, also_sent, waveform, duration)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       blob.id,
       this.roomId,
       blob.uploaderId,
@@ -176,6 +191,8 @@ export class Blobs {
       createdAt,
       blob.parentId,
       blob.alsoSent ? 1 : 0,
+      blob.waveform && JSON.stringify(blob.waveform),
+      blob.duration,
     );
   }
 
@@ -249,14 +266,16 @@ export class Blobs {
 
   /**
    * What records that R2 has all of file `id`, which it was sent as it arrived, `byteSize` bytes that
-   * their first part identified as `identified` says, as `finished` records a file the uploader sized first.
+   * their first part identified as `identified` says, with the size of its preview, if it has one, as
+   * `finished` records a file the uploader sized first.
    */
-  streamed(id: string, messageId: string, completedAt: string, { byteSize, identified }: StreamedFile): Statement {
+  streamed(id: string, messageId: string, completedAt: string, { byteSize, identified, preview }: StreamedFile): Statement {
     return statement(
-      `UPDATE blobs SET byte_size = ?, content_type = ?, metadata = ?, completed_at = ?, message_id = ? WHERE room_id = ? AND id = ?`,
+      `UPDATE blobs SET byte_size = ?, content_type = ?, metadata = ?, preview = ?, completed_at = ?, message_id = ? WHERE room_id = ? AND id = ?`,
       byteSize,
       identified.contentType,
       identified.metadata,
+      preview ? JSON.stringify({ width: preview.width, height: preview.height }) : null,
       completedAt,
       messageId,
       this.roomId,

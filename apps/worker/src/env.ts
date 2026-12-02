@@ -1,4 +1,6 @@
+import type { AppConnector } from "./apps/connector";
 import type { ChatRoom } from "./chat-room";
+import type { OutsideAi } from "./outside/endpoint";
 import type { PasswordHasher } from "./passwords";
 import type { SearchIndex } from "./search-index";
 import type { Unfurler } from "./unfurl";
@@ -13,6 +15,8 @@ export interface Env {
   PASSWORD_HASHER: DurableObjectNamespace<PasswordHasher>;
   UNFURLER: DurableObjectNamespace<Unfurler>;
   SEARCH_INDEX: DurableObjectNamespace<SearchIndex>;
+  APP_CONNECTOR: DurableObjectNamespace<AppConnector>;
+  OUTSIDE_AI: DurableObjectNamespace<OutsideAi>;
   /** Only bound when D1 is configured in wrangler.jsonc. */
   DB?: D1Database;
   /**
@@ -20,6 +24,13 @@ export interface Env {
    * answers 503 and a file's address 404.
    */
   FILES?: R2Bucket;
+  /**
+   * Cloudflare Images, which makes the preview of a picture that came without one, as from a bot or a
+   * browser that couldn't read it, where its message would otherwise show it as a file: one over 5 MiB,
+   * or that not every browser shows (files/previews.ts). It makes 5,000 a month free. Unbound, or past
+   * what the account's plan makes, such a picture shows as a file.
+   */
+  IMAGES?: ImagesBinding;
   STORAGE_BACKEND: StorageBackend;
   /**
    * Comma-separated addresses of rooms from before the Workspace kept a list, which it registers as
@@ -55,9 +66,10 @@ export interface Env {
   EMBER_RECOVERY_TOKEN?: string;
   /**
    * The address of the Memberful site whose members may join and sign in, such as
-   * https://example.memberful.com, once an administrator turns Memberful on (memberful.ts). Without it,
-   * or either of the two keys of the site's custom app below, Memberful can't be turned on, and nobody
-   * signs in with it.
+   * https://example.memberful.com, once an administrator turns Memberful on (memberful.ts). With the two
+   * keys of the site's custom app below, it takes the place of the site and every key an administrator
+   * gives in Set up Memberful, and the API key and webhook's secret below with it. Unless all three are
+   * set, Ember has only those.
    */
   MEMBERFUL_URL?: string;
   /** The OAuth identifier of the Memberful site's custom app, a server-side one. */
@@ -74,36 +86,20 @@ export interface Env {
   /** The secret Memberful signs its webhooks to `/webhooks/memberful` with, which its Webhooks settings show. */
   MEMBERFUL_WEBHOOK_SECRET?: string;
   /**
-   * The address of a WordPress site whose members may join and sign in instead of a Memberful site's,
-   * such as https://example.com, through a plugin that speaks Ember's sign-in (wordpress-api.ts,
-   * docs/self-hosting.md). Set, it's the deployment's membership site, and the Memberful keys above go
-   * unused. Without either of the plugin's two keys below, nobody signs in with it.
+   * The issuer of an OpenID Connect provider whose people may join and sign in once an administrator
+   * turns single sign-on on (sso.ts), such as https://example.zitadel.cloud, and the client ID and secret
+   * of the app registered there for Ember. All three together take the place of any an administrator
+   * gives on the Single sign-on card, which still sets what the sign-in page calls the provider, and
+   * whom it lets in.
    */
-  WORDPRESS_URL?: string;
-  /**
-   * PMPro: the WordPress sites, by origin and comma separated, that `WORDPRESS_URL` replaced. An account
-   * linked at one of them moves to it the first time its owner signs in with the same id and the email
-   * address that site gave.
-   */
-  WORDPRESS_MOVED_FROM?: string;
-  /** The client id the plugin gives Ember. */
-  WORDPRESS_CLIENT_ID?: string;
-  /** The plugin's client secret, which never leaves the Worker. */
-  WORDPRESS_CLIENT_SECRET?: string;
-  /**
-   * The plugin's API key, with which the Workspace asks the site whose memberships are active, when a
-   * webhook says one changed, and once a day. Without it, only signing in checks a membership, and the
-   * site's webhooks are refused, as they are without the secret below.
-   */
-  WORDPRESS_API_KEY?: string;
-  /** The secret the plugin signs its webhooks to `/webhooks/wordpress` with. */
-  WORDPRESS_WEBHOOK_SECRET?: string;
-  /** What Ember's pages call the WordPress site where they'd say Memberful, such as the site's name. "WordPress" without it. */
-  WORDPRESS_SITE_NAME?: string;
+  SSO_ISSUER?: string;
+  SSO_CLIENT_ID?: string;
+  /** That app's client secret, which never leaves the Worker and the Workspace. */
+  SSO_CLIENT_SECRET?: string;
   /**
    * The site key of a Cloudflare Turnstile widget, whose check the open sign-up form shows, and the forms
-   * that ask Ember to email a link to join or a code to reset a password, to check that whoever fills
-   * them in is a person (turnstile.ts). With the secret key below, it takes the place of the keys an
+   * that ask Ember to email a link to join or a code to reset a password or sign in, to check that
+   * whoever fills them in is a person (turnstile.ts). With the secret key below, it takes the place of the keys an
    * administrator gives in Set up Turnstile. Without either, the forms have no check, and only their
    * limits hold bots back.
    */
@@ -138,6 +134,13 @@ export interface Env {
    */
   AI_GATEWAY_URL?: string;
   /**
+   * Where Ember reads the models file, which lists the models it offers besides Workers AI's
+   * (docs/models.md): unset, the one on Ember's main branch, or else an https address, or the browser
+   * tests' stand-in's at a loopback one, or nowhere, when it's blank, so that Ember offers only the file
+   * its release shipped with.
+   */
+  EMBER_MODELS_URL?: string;
+  /**
    * Where the Realtime SFU's API is, which huddles run through, for the browser tests' stand-in, which only
    * a loopback address can be: `http://127.0.0.1:8794` has Ember ask
    * `http://127.0.0.1:8794/v1/apps/<id>/...` (huddles/sfu.ts).
@@ -163,13 +166,14 @@ export interface Env {
   GIT_REVISION?: string;
   /**
    * The GitHub repository of the copy of Ember deployed, as `owner/name`, which `pnpm run deploy` gives
-   * where git's origin is a copy on GitHub, with GIT_BRANCH, the branch that deploys, and UPDATE_WORKFLOW,
-   * "true" where the copy has the Update Ember workflow: General's release card links to running it, or
-   * to adding it.
+   * where git's origin is a copy on GitHub, with GIT_BRANCH, the branch that deploys, UPDATE_WORKFLOW,
+   * "true" where the copy has the Update Ember workflow, and BETA_WORKFLOW, "true" where it has the beta
+   * workflow: General's release card links to running each, or to adding it.
    */
   GITHUB_REPOSITORY?: string;
   GIT_BRANCH?: string;
   UPDATE_WORKFLOW?: string;
+  BETA_WORKFLOW?: string;
   /**
    * Any value but a blank one lets plain HTTP through rather than redirecting it to HTTPS, and leaves
    * out HSTS. Loopback addresses, where `wrangler dev` serves, never need it.

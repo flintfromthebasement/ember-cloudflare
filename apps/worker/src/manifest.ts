@@ -13,9 +13,10 @@ const DESCRIPTION = "A real-time chat app that runs entirely on Cloudflare.";
 /**
  * The manifest for a workspace named `name` whose logo is at `logo`, with `shortName` as the home screen
  * label when there is one. Its icons are the logo's variants, or Ember's stock icons while there's no
- * logo. Only the stock icon is offered as maskable: an uploaded logo can reach its edges, which Android
- * would crop, so Android sets it on a plain circle instead. Its screenshots have Campfire's sizes and
- * labels, but they're Ember's own, which `pnpm screenshots` makes.
+ * logo, whose maskable one fills its square, for the system to cut to its own shape. Only the stock
+ * icon is offered as maskable: an uploaded logo can reach its edges, which Android would crop, so
+ * Android sets it on a plain circle instead. Its screenshots have Campfire's sizes and labels, but
+ * they're Ember's own, which `pnpm screenshots` makes.
  */
 export function webManifest(name: string, logo: string | null, shortName?: string) {
   const [small, large] = logo ? [`${logo}&size=small`, logo] : ["/logos/app-icon-192.png", "/logos/app-icon.png"];
@@ -23,7 +24,7 @@ export function webManifest(name: string, logo: string | null, shortName?: strin
     { src: small, type: "image/png", sizes: "192x192" },
     { src: large, type: "image/png", sizes: "512x512" },
   ];
-  if (!logo) icons.push({ src: large, type: "image/png", sizes: "512x512", purpose: "maskable" });
+  if (!logo) icons.push({ src: "/logos/app-icon-maskable.png", type: "image/png", sizes: "512x512", purpose: "maskable" });
   return {
     name,
     ...(shortName ? { short_name: shortName } : {}),

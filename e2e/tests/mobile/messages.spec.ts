@@ -37,9 +37,9 @@ test("message actions open with a tap and fit the phone", async ({ page, room, p
   await screenIsFine({ denseTargets: [REACTION_PILLS] });
 });
 
-test("Add a boost, New boost's form and Delete this boost fit the phone", async ({ page, room, participant, screenIsFine }) => {
+test("Add a boost and New boost's form fit the phone, and a tap joins or takes back a reaction", async ({ page, room, participant, screenIsFine }) => {
   const ada = await participant("Ada");
-  await ada.say("React to this in your own words");
+  const said = await ada.say("React to this in your own words");
   await openRoom(page, room);
 
   const message = page.getByRole("article").filter({ hasText: "React to this" });
@@ -61,13 +61,26 @@ test("Add a boost, New boost's form and Delete this boost fit the phone", async 
   await message.getByRole("button", { name: "Add reaction" }).tap();
   const mine = reactions.getByRole("button", { name: "Lovely!" });
   await expect(mine).toBeVisible();
-
   await mine.tap();
-  const remove = reactions.getByRole("button", { name: "Delete this boost" });
-  await expect(remove).toBeFocused();
-  await screenIsFine({ denseTargets: [REACTION_PILLS] });
-  await remove.tap();
   await expect(mine).toHaveCount(0);
+
+  // Holding someone else's reaction names who added it, as Slack's apps do, and adds nothing. The name stays
+  // as the finger lifts, which a phone takes for the finger leaving the reaction.
+  await ada.boost(said.id, "🔥");
+  const theirs = reactions.getByRole("button", { name: /^🔥, 1 reaction: Ada/ });
+  const finger = { pointerType: "touch", pointerId: 7, isPrimary: true };
+  await theirs.dispatchEvent("pointerdown", finger);
+  const who = page.getByRole("tooltip").filter({ hasText: "reacted with" });
+  await expect(who).toContainText("Ada reacted with 🔥");
+  for (const lift of ["pointerup", "pointerout", "pointerleave"]) await theirs.dispatchEvent(lift, finger);
+  await expect(theirs).toHaveAttribute("data-state", /open/);
+  await expect(theirs).toHaveAttribute("aria-pressed", "false");
+
+  // And a tap adds it for you.
+  await theirs.tap();
+  await expect(reactions.getByRole("button", { name: "🔥, 2 reactions", pressed: true })).toBeVisible();
+  await expect(who).toHaveCount(0);
+  await screenIsFine({ denseTargets: [REACTION_PILLS] });
 });
 
 test("tapping Message options again closes the actions", async ({ page, room, participant }) => {
@@ -137,6 +150,26 @@ test("your own messages can be edited on a phone", async ({ page, room, screenIs
   await edit.tap();
   await message.getByRole("button", { name: "Close editor and discard changes" }).tap();
   await expect(field).toBeHidden();
+});
+
+test("a snippet written on a phone shows its text in its message, folded behind Show more, and fits the phone", async ({ page, room, screenIsFine }) => {
+  await openRoom(page, room);
+  await page.locator("form.composer").getByRole("button", { name: "Attach", exact: true }).tap();
+  await page.getByRole("menuitem", { name: /^Text snippet/ }).tap();
+  const dialog = page.getByRole("dialog", { name: "Create a text snippet" });
+  await dialog.getByLabel("Title (optional)").fill("deploy.sh");
+  await dialog.getByLabel("Content").fill(Array.from({ length: 12 }, (_, step) => `echo "step ${step + 1}"`).join("\n"));
+  await screenIsFine();
+  await dialog.getByRole("button", { name: "Create snippet" }).tap();
+  await page.getByRole("button", { name: "Send Message" }).tap();
+
+  const message = page.getByRole("article").filter({ hasText: "deploy.sh" });
+  await expect(message.locator("pre")).toContainText('echo "step 12"');
+  await expect(message.getByRole("button", { name: "Show more" })).toBeVisible();
+  await screenIsFine();
+  await message.getByRole("button", { name: "Show more" }).tap();
+  await expect(message.getByRole("button", { name: "Show less" })).toBeVisible();
+  await screenIsFine();
 });
 
 test("Jump to newest message appears as one comes while you're scrolled back, and fits", async ({ page, room, participant, screenIsFine }) => {
