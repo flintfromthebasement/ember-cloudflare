@@ -88,16 +88,27 @@ reads for other accounts. On 2026-11-10 a deploy from the normal shell uploaded 
 `RESEND_API_KEY` to `pmpro-chat`; it was deleted two minutes later.
 
 ```sh
-T=$(grep '^CF_API_TOKEN_PMPRO_EMBER=' ~/.env | cut -d= -f2- | tr -d '"')
-A=$(curl -s -H "Authorization: Bearer $T" https://api.cloudflare.com/client/v4/accounts \
-  | python3 -c "import sys,json;print(json.load(sys.stdin)['result'][0]['id'])")
-env -i PATH="$PATH" HOME="$HOME" CLOUDFLARE_API_TOKEN="$T" CLOUDFLARE_ACCOUNT_ID="$A" pnpm run deploy
+env -i PATH="$PATH" HOME="$HOME" bash -c '
+  export CLOUDFLARE_API_TOKEN=$(grep "^CF_API_TOKEN_PMPRO_EMBER=" ~/.env | cut -d= -f2- | tr -d "\"")
+  export CLOUDFLARE_ACCOUNT_ID=$(printf "Authorization: Bearer %s\n" "$CLOUDFLARE_API_TOKEN" \
+    | curl -s -H @- https://api.cloudflare.com/client/v4/accounts | jq -r ".result[0].id")
+  exec pnpm run deploy'
 ```
 
 The deploy's first line says which keys it is uploading: only `CLOUDFLARE_ACCOUNT_ID` is expected. The
 single sign-on keys (`SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET`) are already secrets on the Worker
-and stay without being passed; set or change one with
-`env -i … pnpm exec wrangler secret put SSO_CLIENT_SECRET`, piping the value in, never on a command line.
+and stay without being passed; set or change one the same way, ending with
+`jq -j .client_secret <client file> | pnpm exec wrangler secret put SSO_CLIENT_SECRET`: the value goes
+from the file through a pipe, never on a command line.
+
+**Keep tokens and secrets off command lines and out of process listings.** Never write a token's value
+on a command line, `env -i NAME=value …` included: every process's arguments are readable by anyone on
+the box, and a listing prints them. Read it from its file inside the empty environment, as above, and
+hand it to `curl` as a header on standard input (`-H @-`). Never run `pgrep -a`/`-f`, `ps` with command
+lines or environments (`ps -ef`, `ps aux`, `ps e`), `/proc/<pid>/cmdline` or `environ`, or anything else
+that prints a wrangler process's command line or environment; to stop one, keep its PID (`$!`) when you
+start it. At the 2026-12-02 cutover, a `pgrep -af` of a `wrangler tail` started as
+`env -i … CLOUDFLARE_API_TOKEN="$T" …` printed the token.
 
 After a deploy the Workspace and busy rooms can run the previous code for a minute or more: new methods
 answer "The RPC receiver does not implement the method" and sign-in callbacks can fail until they've
@@ -139,6 +150,13 @@ migration tags (Cloudflare refuses the plain earlier build, code 10074), plus `p
 rollback without a restore works too, once single sign-on's accounts are moved back (below). Afterwards,
 check `https://chat.paidmembershipspro.com/api/health` and that a string new in the web app is in the
 live `assets/index-*.js`.
+
+After a sign-in change, watch it for 20 minutes: `wrangler tail pmpro-chat --format json` (in the empty
+environment, into a file) for exceptions and 5xx, and www's sign-on addresses (`/wp-json/pmpro-ember/oidc/`
+`token`, `userinfo`, `jwks`, discovery) in www's Apache log, `/var/log/apache2/access.log` on pmpro-web1
+(root:adm, through `pmpro-ssh paidmembershipspro.com`). The vhost's own `logs/access.log` has been empty
+since 2024. In the tail, sockets closing (`canceled`, `responseStreamDisconnected`) are normal, as is an
+empty 404 to a bot polling a room it isn't in.
 
 `scripts/deploy.test.ts` fails on `pmpro` by design: it expects the stock `ember` names that
 `wrangler.jsonc` renames. Every other test passes.
@@ -190,11 +208,29 @@ and JWKS addresses (find them under `wp-content/cache/surge/` by the `path` in t
 `wp surge flush --delete`, which wipes all of www's page cache). JWKS is cached the same way, so a key
 change needs its file removed too.
 
+### After the cutover: what to clean up, and when
+
+The cutover went live on 2026-12-02 at 00:28 UTC (`6181d33d`). Nothing below was done that night; each
+step waits for Jason's word.
+
+- By about 2026-12-31: the restore point noted before the deploy (2026-12-02T00:27:12Z) passes Durable
+  Objects' 30 days of point-in-time recovery, so a restore to before the cutover is no longer possible.
+- After one to two weeks of steady sign-ins, together, since each is what a rollback needs:
+  - on www, turn off "Earlier sign-in" (pmpro-ember's 0.2 `ember/v1` endpoints) and remove the 0.2
+    secrets from its settings;
+  - delete the `WORDPRESS_*` secrets on `pmpro-chat`, which only the rollback build reads, and with them
+    retire `rollback-sso-sync`;
+  - remove the Surge file moved aside that night and the backups in
+    `/root/backups/ember-oidc-cutover-20261202/` on pmpro-web1.
+- When Jason says so, for each one: the test Workers `pmpro-chat-staging` and `pmpro-chat-rehearsal`
+  and their buckets, and staging WordPress's test setup (pmpro-ember 0.3.0 pointed at the rehearsal
+  Worker, its key file and `wp-config.php` define, the `.htaccess` line, the test users).
+
 ## Related code outside this repo
 
 - `pmpro-ember` WordPress plugin (`/home/flint/projects/pmpro-ember/`, strangerstudios/pmpro-ember):
   the OpenID Connect provider (0.3.0). Its 0.2 `ember/v1` endpoints stay on behind "Earlier sign-in"
-  until the cutover is settled, for a rollback.
+  until the cutover is settled, for a rollback (see "After the cutover" above).
 - Flint's and Nugget's Ember bots live in the Stranger Agents gateway (`strangerstudios/agents`),
   not here. See `docs/ops/nugget.md` in Flint's home repo.
 
@@ -209,6 +245,6 @@ change needs its file removed too.
 | — A hand cursor over everything that can be pressed | `pointer-cursors` | Upstream candidate, not proposed yet; merged into `pmpro` |
 | — Preview a message's link after it's sent, when the composer didn't | `server-link-previews` | Upstream candidate, not proposed yet; merged into `pmpro` and live since 2026-11-10. Since 0.7.0 it uses upstream's `store.addPreview`, beside upstream's own late preview of pasted links |
 | [fork #2](https://github.com/flintfromthebasement/ember-cloudflare/pull/2) Count unread conversations in the tab's title and dot its icon | `tab-badge` | Ours for now (upstream candidate); merged into `pmpro` and live since 2026-12-01 (`b0142704`) |
-| Fork PR: catch up with upstream 0.7.0, signing in with single sign-on | `sso-sync` | Tested on the test site; not merged. Its rollback build is `rollback-sso-sync` |
+| [fork #3](https://github.com/flintfromthebasement/ember-cloudflare/pull/3) Catch up with upstream 0.7.0, signing in with single sign-on | `sso-sync` | Ours; merged into `pmpro` as `6181d33d` and live since 2026-12-02. Its rollback build is `rollback-sso-sync` |
 
 Update this table whenever a PR opens, merges or closes.
