@@ -182,6 +182,14 @@ Ours-only on top of upstream:
   with `{ from: <issuer>, to: "https://www.paidmembershipspro.com", via: "memberful" }`. Moving to single
   sign-on tags members' sessions from before, so a back-channel logout naming them ends those too.
 
+**www's page cache (Surge) and the provider.** Surge stores `/wp-json/` answers, 404s included, for 12
+hours, and `wp surge flush` without `--delete` only expires entries that have flags, which these don't. At
+the 2026-12-02 cutover it replayed a 404 for the discovery address stored before the client existed. After
+making the client, and after any provider reset or key change, remove the Surge files for the discovery
+and JWKS addresses (find them under `wp-content/cache/surge/` by the `path` in their meta; never run
+`wp surge flush --delete`, which wipes all of www's page cache). JWKS is cached the same way, so a key
+change needs its file removed too.
+
 ## Related code outside this repo
 
 - `pmpro-ember` WordPress plugin (`/home/flint/projects/pmpro-ember/`, strangerstudios/pmpro-ember):
