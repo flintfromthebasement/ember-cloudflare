@@ -437,7 +437,7 @@ describe("Who gets a push", () => {
       await post(ada, `<p>Hi ${mention(lin)}</p>`);
       await vi.waitFor(() => expect(pushed).toHaveLength(2), { timeout: 5_000 });
       const opened = async (label: string, browser: PushBrowser) => JSON.parse(await browser.open(pushed.find(({ endpoint }) => endpoint.endsWith(`/${label}`))!.body));
-      const shownAs = { title: "Designers", options: { body: "Ada: Hi @Lin", icon: "/account/logo", data: { path: `/rooms/${room}`, badge: 1 } } };
+      const shownAs = { title: "Designers", options: { body: "Ada: Hi @Lin", icon: "/app-icon", data: { path: `/rooms/${room}`, badge: 1 } } };
       expect(await opened("grace", gracesBrowser)).toEqual(shownAs);
       expect(await opened("lin", linsBrowser)).toEqual(shownAs);
     });

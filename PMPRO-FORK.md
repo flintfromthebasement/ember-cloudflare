@@ -161,6 +161,22 @@ empty 404 to a bot polling a room it isn't in.
 `scripts/deploy.test.ts` fails on `pmpro` by design: it expects the stock `ember` names that
 `wrangler.jsonc` renames. Every other test passes.
 
+## App icon and workspace logo
+
+The installed app, the favicon (with its unread dot), the Apple touch icon, `/favicon.ico`,
+`/apple-touch-icon*.png`, the error pages, the unsupported-browser page and pushes all show the **app
+icon**, from `/app-icon` (`apps/worker/src/app-icon.ts`). On `pmpro` that is PMPro's tile, the files in
+`apps/web/public/logos/pmpro-1/` that `EMBER_APP_ICONS` in `wrangler.jsonc` names. Changing it takes a
+deploy: put the new files in a new folder (`pmpro-2`), point the variable at it, and deploy.
+
+The **workspace logo** (Workspace settings, or `PUT /api/account/logo` with all three parts `logo`,
+`large` and `small`) only shows inside the app: the rail, the sign-in and join pages, invitation cards
+and the settings preview. It is PMPro's plain logo, `/home/flint/data/pmpro-avatar-512.png` (logo and
+large) and `pmpro-logo-192.png` (small). A missing part answers 200 but serves Ember's stock flame.
+
+`/app-icon` answers `no-cache` with an ETag, so a browser never shows an app icon a deploy has replaced.
+Safari keeps its own copies of a site's icons, which an "Add to Dock" app can go on using.
+
 ## Admin changes on the live chat
 
 Flint has an administrator account on chat.paidmembershipspro.com, "PMPro Admin", whose email and

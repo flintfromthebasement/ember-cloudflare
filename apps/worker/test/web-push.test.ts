@@ -68,7 +68,8 @@ afterEach(() => vi.restoreAllMocks());
 describe("What a push says", () => {
   it("writes a push's JSON as Rails does, which the service worker shows as it is", () => {
     const payload = { title: 'Designers <&> "quotes" é 😀', body: "Kevin: line\nbreak\ttab \u2028 \u001f / \\ ", path: "/rooms/1" };
-    expect(encodedPush(payload, 3)).toBe(recorded.message);
+    // The gem recorded the push when its icon was the logo's address; it's the app icon's now.
+    expect(encodedPush(payload, 3)).toBe(recorded.message.replace('"icon":"/account/logo"', '"icon":"/app-icon"'));
   });
 
   it("reads the gem's own push as the browser it's for does, a record of its ciphertext's length padded with a delimiter and a zero", async () => {
@@ -203,7 +204,7 @@ describe("Who gets a push", () => {
     const { Authorization: authorization, ...headers } = init.headers as Record<string, string>;
     expect(headers).toEqual({ "Content-Type": "application/octet-stream", TTL: "2419200", Urgency: "high", "Content-Encoding": "aes128gcm" });
     const { plaintext } = await receiver.read(init.body as Uint8Array);
-    expect(JSON.parse(gemMessage(plaintext))).toEqual({ title: "Designers", options: { body: "David: Hi", icon: "/account/logo", data: { path: "/rooms/designers", badge: 4 } } });
+    expect(JSON.parse(gemMessage(plaintext))).toEqual({ title: "Designers", options: { body: "David: Hi", icon: "/app-icon", data: { path: "/rooms/designers", badge: 4 } } });
 
     const { signed, k, claims } = await claimsOf(authorization!);
     expect(signed).toBe(true);
@@ -225,7 +226,7 @@ describe("Who gets a push", () => {
     expect(headersTo("message")).toEqual({ "Content-Type": "application/octet-stream", TTL: "2419200", Urgency: "high", "Content-Encoding": "aes128gcm" });
     expect(headersTo("invitation")).toEqual({ "Content-Type": "application/octet-stream", TTL: "60", Urgency: "high", "Content-Encoding": "aes128gcm" });
     const { plaintext } = await receiver.read(sent.find(([endpoint]) => endpoint.endsWith("/invitation"))![1].body as Uint8Array);
-    expect(JSON.parse(gemMessage(plaintext))).toEqual({ title: "David", options: { body: "Invites you to a huddle", icon: "/account/logo", data: { path: "/rooms/dm", badge: 2 } } });
+    expect(JSON.parse(gemMessage(plaintext))).toEqual({ title: "David", options: { body: "Invites you to a huddle", icon: "/app-icon", data: { path: "/rooms/dm", badge: 2 } } });
   });
 
   it("names VAPID_SUBJECT as whom the push service may contact, when it's set", async () => {
