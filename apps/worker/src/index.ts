@@ -131,6 +131,7 @@ import {
 } from "@ember/protocol/sso";
 import { mentionPromptItem, specialMentionPromptItem, type SpecialMention } from "@ember/richtext";
 import { isAccountLogoPath, showAccountLogo, storeLogo } from "./account-logo";
+import { isAppIconPath, showAppIcon } from "./app-icon";
 import {
   clientOf,
   credentialsFor,
@@ -260,7 +261,7 @@ const MAX_NAME_LENGTH = 48;
 
 /** PMPro: the icons the unsupported-browser page and every other page point at, which it must still answer as images. */
 const isIconPath = (pathname: string) =>
-  isAccountLogoPath(pathname) || pathname === "/favicon.ico" || pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png";
+  isAccountLogoPath(pathname) || isAppIconPath(pathname) || pathname === "/favicon.ico" || pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png";
 
 /** PMPro: the address the site's "Chat" links start signing in at. */
 const PMPRO_SIGN_IN_PATH = "/auth/login";
@@ -1917,9 +1918,10 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   const avatarToken = avatarTokenOf(pathname);
   if (avatarToken !== null) return showAvatar(request, env, avatarToken);
   if (isAccountLogoPath(pathname)) return showAccountLogo(request, env);
-  // PMPro: the icons browsers ask for by their well-known addresses, before or without a page: the workspace's logo.
-  if (pathname === "/favicon.ico") return showAccountLogo(request, env, true);
-  if (pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png") return showAccountLogo(request, env, false);
+  if (isAppIconPath(pathname)) return showAppIcon(request, env);
+  // PMPro: the icons browsers ask for by their well-known addresses, before or without a page: the app's icon.
+  if (pathname === "/favicon.ico") return showAppIcon(request, env, "small");
+  if (pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png") return showAppIcon(request, env, "touch");
   const page = write ? null : workspacePageOf(pathname);
   if (page?.page === "person") return personPage(request, env, pathname, page.userId);
   if (page?.page === "bot-settings") return botPage(request, env, pathname, page.userId);

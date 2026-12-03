@@ -136,9 +136,10 @@ export default defineConfig({
       "/account/turnstile_check": "http://localhost:8787",
       // Only avatars, so people's pages under /users, once they're built, stay the app's.
       "^/users/[^/]+/avatar": "http://localhost:8787",
-      // Rooms' files and their previews, and the workspace's logo.
+      // Rooms' files and their previews, the workspace's logo, and the app's icon.
       "^/(files|previews)/": "http://localhost:8787",
       "^/account/logo(\\.[^/.?]+)?(\\?|$)": "http://localhost:8787",
+      "^/app-icon(\\?|$)": "http://localhost:8787",
       // Bots' webhooks, at the addresses the Chat bots page shows here.
       "^/rooms/[^/]+/[^/]+/(messages|slack)(\\?|$)": "http://localhost:8787",
     },

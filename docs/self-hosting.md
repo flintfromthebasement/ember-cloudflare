@@ -111,6 +111,12 @@ in `vars` in `wrangler.jsonc` for instance.
 An installed Ember is named after the workspace. Phones cut a long name short under the home screen
 icon, so to give it a shorter label there, set the Worker's `EMBER_APP_SHORT_NAME` variable the same way.
 
+The installed app's icon, the pages' favicon and Apple touch icon, and pushes' icon are the workspace's
+logo, unless the deployment has its own: put `app-icon.png` (512×512), `app-icon-192.png` and
+`apple-touch-icon.png` (180×180) in a folder under `apps/web/public/logos/`, and set the Worker's
+`EMBER_APP_ICONS` variable to it, `/logos/acme` for instance. The pages inside the app keep showing the
+logo. Name a new folder whenever the icons change, so installed apps see new addresses in the manifest.
+
 The administrator then signs in at `/session/new` with the email address and password they set up
 with, and invites people with the join link on general's welcome card.
 

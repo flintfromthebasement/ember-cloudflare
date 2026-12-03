@@ -48,6 +48,12 @@ export interface Env {
   /** The installed app's home screen label (the manifest's `short_name`), for a workspace name too long to fit. */
   EMBER_APP_SHORT_NAME?: string;
   /**
+   * A folder of the built app's files, such as /logos/acme, holding the deployment's own app icon as
+   * app-icon.png (512), app-icon-192.png and apple-touch-icon.png (180), for the installed app, the
+   * favicon and pushes, apart from the workspace's logo that the pages show. Unset, the logo is the icon.
+   */
+  EMBER_APP_ICONS?: string;
+  /**
    * The setup password, which the Set up Ember page asks for, so that only whoever deployed Ember sets
    * it up (setup.ts). Deploy to Cloudflare's form asks the deployer to make one up. With neither it nor
    * EMBER_SETUP_TOKEN, setup is closed, except over loopback, where `wrangler dev` serves.

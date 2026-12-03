@@ -447,7 +447,7 @@ describe("Who hears of a report", () => {
     for (const { label, push } of await reportsPushed()) {
       expect(push).toEqual({
         title: "New report",
-        options: { body: "Linus reported Grace's message in general for harassment", icon: "/account/logo", data: { path: REPORTS_PATH, badge: label === "ada" ? badge : 1 } },
+        options: { body: "Linus reported Grace's message in general for harassment", icon: "/app-icon", data: { path: REPORTS_PATH, badge: label === "ada" ? badge : 1 } },
       });
     }
 

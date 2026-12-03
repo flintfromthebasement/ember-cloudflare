@@ -1,3 +1,4 @@
+import { APP_ICON_FILES, appIconsOf } from "./app-icon";
 import type { Env } from "./env";
 import { ACCOUNT_NAME, workspace } from "./workspace";
 
@@ -15,16 +16,21 @@ const DESCRIPTION = "A real-time chat app that runs entirely on Cloudflare.";
  * label when there is one. Its icons are the logo's variants, or Ember's stock icons while there's no
  * logo, whose maskable one fills its square, for the system to cut to its own shape. Only the stock
  * icon is offered as maskable: an uploaded logo can reach its edges, which Android would crop, so
- * Android sets it on a plain circle instead. Its screenshots have Campfire's sizes and labels, but
- * they're Ember's own, which `pnpm screenshots` makes.
+ * Android sets it on a plain circle instead. A deployment's own icons in the folder `appIcons`
+ * (EMBER_APP_ICONS) take the logo's place, offered the same way, none maskable. Its screenshots have
+ * Campfire's sizes and labels, but they're Ember's own, which `pnpm screenshots` makes.
  */
-export function webManifest(name: string, logo: string | null, shortName?: string) {
-  const [small, large] = logo ? [`${logo}&size=small`, logo] : ["/logos/app-icon-192.png", "/logos/app-icon.png"];
+export function webManifest(name: string, logo: string | null, shortName?: string, appIcons?: string | null) {
+  const [small, large] = appIcons
+    ? [`${appIcons}/${APP_ICON_FILES.small}`, `${appIcons}/${APP_ICON_FILES.large}`]
+    : logo
+      ? [`${logo}&size=small`, logo]
+      : ["/logos/app-icon-192.png", "/logos/app-icon.png"];
   const icons: Array<{ src: string; type: string; sizes: string; purpose?: string }> = [
     { src: small, type: "image/png", sizes: "192x192" },
     { src: large, type: "image/png", sizes: "512x512" },
   ];
-  if (!logo) icons.push({ src: "/logos/app-icon-maskable.png", type: "image/png", sizes: "512x512", purpose: "maskable" });
+  if (!logo && !appIcons) icons.push({ src: "/logos/app-icon-maskable.png", type: "image/png", sizes: "512x512", purpose: "maskable" });
   return {
     name,
     ...(shortName ? { short_name: shortName } : {}),
@@ -60,7 +66,7 @@ export async function manifest(env: Env, format: string): Promise<Response> {
   // It's answered only as JSON.
   if (format !== "" && format !== "json") return new Response(null, { status: 406 });
   const account = await workspace(env).account();
-  return new Response(JSON.stringify(webManifest(account?.name ?? ACCOUNT_NAME, account?.logo ?? null, env.EMBER_APP_SHORT_NAME?.trim() || undefined)), {
+  return new Response(JSON.stringify(webManifest(account?.name ?? ACCOUNT_NAME, account?.logo ?? null, env.EMBER_APP_SHORT_NAME?.trim() || undefined, appIconsOf(env))), {
     // Revalidated every time, so an installed app finds a renamed workspace or a new logo.
     headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-cache" },
   });
