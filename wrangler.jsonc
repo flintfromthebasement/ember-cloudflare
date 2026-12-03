@@ -84,7 +84,10 @@
     // "d1" writes them to the shared D1 database below instead.
     "STORAGE_BACKEND": "do-sqlite",
     // The installed app's home screen label, since "PMPro Community" doesn't fit under the icon.
-    "EMBER_APP_SHORT_NAME": "PMPro Chat"
+    "EMBER_APP_SHORT_NAME": "PMPro Chat",
+    // The app's own icon (PMPro's logo in a bubble on a blue tile), apart from the workspace logo the
+    // pages show. A new folder for new icons, so installed apps see new addresses.
+    "EMBER_APP_ICONS": "/logos/pmpro-1"
   },
 
   // The D1 database messages go to when STORAGE_BACKEND is "d1" (docs/self-hosting.md#storage-durable-object-sqlite-or-d1).
