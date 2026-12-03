@@ -316,6 +316,9 @@ const PUSH_CALLS_AT_ONCE = 2;
 const NO_WEBHOOK = "the bot has been deleted, has left the room or has no webhook";
 /** Why the room posts nothing of what a bot says back: it was deleted or left the room, or its webhook changed, while the delivery ran. */
 const WEBHOOK_CHANGED = "the bot has been deleted, has left the room or its webhook has changed";
+/** The most links of one message the room unfurls looking for one whose preview wasn't taken out. */
+const MAX_SERVER_PREVIEW_TRIES = 3;
+
 /** Whether a message has a link's preview, which the composer writes as an Open Graph embed. */
 
 /** Why the room posts nothing of what a bot says back to a reply in a thread: the thread's message was deleted while the delivery ran. */
@@ -1341,6 +1344,7 @@ export class ChatRoom extends DurableObject<Env> {
         if (typeof body === "string") return this.send(ws, { type: "error", message: body, failed: frame.type });
         const { message: unpreviewed, seq } = await store.removePreview(message, { ...body, notifies: message.notifies }, frame.url, now);
         this.broadcast({ type: "message.updated", message: unpreviewed, seq });
+        this.couriersFor(store.roomId).index.deliver();
         return;
       }
       case "message.delete": {
@@ -2852,25 +2856,34 @@ export class ChatRoom extends DurableObject<Env> {
   /**
    * Adds the preview of the first of `links` not at one of Ember's own addresses, nor one its writer took a
    * preview of out, below message `messageId`, unless it's gone, has one by then, or no longer links there.
+   * A link whose page is one whose preview was taken out under another address, as a redirect or a page's
+   * own address names it, is kept out from then on too, and the next link is tried.
    */
   private async previewOnServer(roomId: RoomId, messageId: string, links: string[]): Promise<void> {
     const own = await workspace(this.env).ownAddresses();
     const off = new Set(await this.storeFor(roomId).unpreviewedLinks(messageId));
-    const url = links.find((link) => !isOnHost(link, own) && !off.has(sameLink(link)));
-    if (url === undefined) return;
-    const preview = await this.previewOf(url);
-    if (!preview) return;
-    await this.serially(async () => {
-      const store = this.storeFor(roomId);
-      const message = await this.findUndeleted(store, messageId);
-      if (!message || message.cards || hasPreview(message.body) || !linkedUrls(message.plainText).includes(url)) return;
-      // Its writer may have taken the preview out meanwhile, or it's of a page they took one of out under another address.
-      const unpreviewed = await store.unpreviewedLinks(messageId);
-      if (unpreviewed.includes(sameLink(url)) || unpreviewed.includes(sameLink(preview.url))) return;
-      const body = await this.prepare(`${message.body}${previewAttachment(preview)}`);
-      if (typeof body === "string") return;
-      await this.addPreview(store, message, body, new Date().toISOString());
-    });
+    const candidates = links.filter((link) => !isOnHost(link, own) && !off.has(sameLink(link))).slice(0, MAX_SERVER_PREVIEW_TRIES);
+    for (const url of candidates) {
+      const preview = await this.previewOf(url);
+      if (!preview) return;
+      const added = await this.serially(async (): Promise<"done" | "next"> => {
+        const store = this.storeFor(roomId);
+        const message = await this.findUndeleted(store, messageId);
+        if (!message || message.cards || hasPreview(message.body) || !linkedUrls(message.plainText).includes(url)) return "done";
+        // Its writer may have taken the preview out meanwhile, or it's of a page they took one of out under another address.
+        const unpreviewed = await store.unpreviewedLinks(messageId);
+        if (unpreviewed.includes(sameLink(url))) return "done";
+        if (unpreviewed.includes(sameLink(preview.url))) {
+          await store.unpreviewLinks(messageId, [url]);
+          return "next";
+        }
+        const body = await this.prepare(`${message.body}${previewAttachment(preview)}`);
+        if (typeof body === "string") return "done";
+        await this.addPreview(store, message, body, new Date().toISOString());
+        return "done";
+      });
+      if (added === "done") return;
+    }
   }
 
   /**

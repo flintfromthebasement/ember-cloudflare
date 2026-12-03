@@ -209,7 +209,7 @@ describe("Previews taken out", () => {
   });
 
   it("refuses links that aren't a list of addresses, or too many", () => {
-    for (const bad of ["http://example.com/", [7], [""], ["x".repeat(2049)], Array.from({ length: MAX_UNPREVIEWED_LINKS + 1 }, (_, i) => `https://example.com/${i}`)]) {
+    for (const bad of ["http://example.com/", [7], [""], ["javascript:alert(1)"], ["not a link"], ["ftp://example.com/"], [`https://example.com/${"x".repeat(2049)}`], ["x".repeat(2049)], Array.from({ length: MAX_UNPREVIEWED_LINKS + 1 }, (_, i) => `https://example.com/${i}`)]) {
       expect(parse({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>", unpreviewed: bad }), JSON.stringify(bad).slice(0, 40)).toBeNull();
     }
   });
@@ -217,6 +217,9 @@ describe("Previews taken out", () => {
   it("takes a preview out of a message by the address of its page", () => {
     expect(parse({ type: "message.unpreview", messageId: "m1", url: "https://example.com/" })).toEqual({ type: "message.unpreview", messageId: "m1", url: "https://example.com/" });
     expect(parse({ type: "message.unpreview", messageId: "m1", url: "" })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: "javascript:alert(1)" })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: "example.com" })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: `https://example.com/${"x".repeat(2049)}` })).toBeNull();
     expect(parse({ type: "message.unpreview", messageId: "m1" })).toBeNull();
     expect(parse({ type: "message.unpreview", messageId: "", url: "https://example.com/" })).toBeNull();
   });

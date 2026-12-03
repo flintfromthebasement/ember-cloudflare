@@ -310,10 +310,13 @@ const SET_UNPREVIEWED = `UPDATE messages SET unpreviewed = ? WHERE room_id = ? A
 /** The most links one message keeps from being previewed, the oldest going first past it. */
 const MAX_KEPT_UNPREVIEWED = 50;
 
-/** `kept` and `links`, as `sameLink` writes them, once each, the newest `MAX_KEPT_UNPREVIEWED`. */
+/** `kept` and `links`, as `sameLink` writes them, once each, the newest `MAX_KEPT_UNPREVIEWED`: one given again counts as new. */
 function withLinks(kept: string[], links: string[]): string[] {
-  return [...new Set([...kept, ...links.map(sameLink)])].slice(-MAX_KEPT_UNPREVIEWED);
+  const given = links.map(sameLink);
+  return [...new Set([...kept.filter((link) => !given.includes(link)), ...given])].slice(-MAX_KEPT_UNPREVIEWED);
 }
+
+export { MAX_KEPT_UNPREVIEWED };
 
 const SELECT_MESSAGES = `SELECT messages.*, (
     SELECT json_group_array(json_object('id', boosts.id, 'message_id', boosts.message_id, 'booster_id', boosts.booster_id,
@@ -879,7 +882,7 @@ export class MessageStore {
     if (links.length === 0) return;
     const kept = await this.unpreviewedLinks(messageId);
     const all = withLinks(kept, links);
-    if (all.length !== kept.length) await this.db.run(SET_UNPREVIEWED, JSON.stringify(all), this.roomId, messageId);
+    if (all.length !== kept.length || all.some((link, i) => link !== kept[i])) await this.db.run(SET_UNPREVIEWED, JSON.stringify(all), this.roomId, messageId);
   }
 
   private async replaceBody(message: Message, body: StoredBody, now: string, editedAt: string | null, also: Statement[] = []): Promise<{ message: Message; seq: number }> {

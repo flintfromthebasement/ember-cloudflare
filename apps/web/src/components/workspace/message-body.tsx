@@ -153,7 +153,7 @@ function LinkPreview({ preview, mentions, inLink }: { preview: DisplayPreview; m
       className={cn(
         "group/preview relative mt-4 mb-2 flex gap-x-[1ch] gap-y-4 overflow-clip rounded-[0.5em] border bg-background px-[1.5ch] py-4 min-[100ch]:items-start",
         preview.avatar ? "flex-row" : "flex-col min-[100ch]:flex-row",
-        removable && "pe-10",
+        removable && "pe-10 touch:pe-12",
       )}
     >
       {/* Shown on hover with a mouse, and always on touch screens, which have none. */}
@@ -163,7 +163,7 @@ function LinkPreview({ preview, mentions, inLink }: { preview: DisplayPreview; m
           aria-label="Remove preview"
           title="Remove preview"
           onClick={() => remove(preview.href!)}
-          className="absolute end-1 top-1 grid size-8 cursor-pointer place-items-center rounded-[9px] bg-background/80 text-muted-foreground opacity-0 group-hover/preview:opacity-100 hover:bg-hover hover:text-foreground focus-visible:opacity-100 touch:size-10 touch:opacity-100"
+          className="absolute end-1 top-1 grid size-8 cursor-pointer place-items-center rounded-[9px] bg-background/80 text-muted-foreground opacity-0 group-hover/preview:opacity-100 hover:bg-hover hover:text-foreground focus-visible:opacity-100 touch:size-11 touch:opacity-100"
         >
           <Xmark className="size-4" />
         </button>

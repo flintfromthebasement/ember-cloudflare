@@ -2,7 +2,8 @@ import type { Message, NewWorkspace, ServerFrame } from "@ember/protocol";
 import { OPENGRAPH_EMBED_CONTENT_TYPE } from "@ember/richtext";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { previewAttachment } from "../src/assistant/answers";
-import { api, connect, cookieOf, freshDeploy, freshRoom, origin, post, settle, shown, type Session, type Socket } from "./support";
+import { MAX_KEPT_UNPREVIEWED } from "../src/store";
+import { api, connect, cookieOf, freshDeploy, freshRoom, origin, post, roomSql, searchSql, settle, shown, type Session, type Socket } from "./support";
 
 // The room previews a message's first link when the composer didn't, as Slack does after a message is sent:
 // for a link typed rather than pasted, or sent before its preview came.
@@ -213,6 +214,53 @@ describe("Previews taken out", () => {
     const { message: unpreviewed } = await updated(grace, message.id);
     expect(previewOf(unpreviewed)).toBe(false);
     expect(unpreviewed.creator).toEqual(grace.me);
+  });
+
+  it("previews a link added by an edit after a preview taken out under the page's own address, rather than giving up", async () => {
+    internet();
+    const room = await freshRoom("x-canonical");
+    const ada = await connect(room, "Ada");
+    // http://www.example.com/ says its own address is https://example.com/, which the preview keeps.
+    const message = await post(ada, PREVIEWED);
+    ada.send({ type: "message.unpreview", messageId: message.id, url: "https://example.com/" });
+    expect(previewOf((await updated(ada, message.id)).message)).toBe(false);
+
+    ada.send({ type: "message.update", messageId: message.id, body: "<p>Read http://www.example.com/ and http://www.example.org/</p>" });
+    await updated(ada, message.id);
+    const { message: previewed } = await updated(ada, message.id);
+    expect(previewed.body).toContain("Another example");
+    expect(previewed.body).not.toContain("An example page.");
+    // The link as written is kept out from then on, so it isn't unfurled again.
+    const [row] = (await roomSql(room, "SELECT unpreviewed FROM messages WHERE id = ?", message.id)) as Array<{ unpreviewed: string }>;
+    expect(JSON.parse(row!.unpreviewed)).toEqual(["https://example.com/", "http://www.example.com/"]);
+  });
+
+  it("forgets the oldest link kept out once a message has the most, rather than the newest", async () => {
+    internet();
+    const room = await freshRoom("x-cap");
+    const ada = await connect(room, "Ada");
+    const message = await post(ada, PREVIEWED);
+    const full = Array.from({ length: MAX_KEPT_UNPREVIEWED }, (_, i) => `https://example.net/${i}`);
+    await roomSql(room, "UPDATE messages SET unpreviewed = ? WHERE id = ?", JSON.stringify(full), message.id);
+
+    // An edit that takes the preview out.
+    ada.send({ type: "message.update", messageId: message.id, body: "<p>Read it</p>" });
+    expect(previewOf((await updated(ada, message.id)).message)).toBe(false);
+    const [row] = (await roomSql(room, "SELECT unpreviewed FROM messages WHERE id = ?", message.id)) as Array<{ unpreviewed: string }>;
+    expect(JSON.parse(row!.unpreviewed)).toEqual([...full.slice(1), "https://example.com/"]);
+  });
+
+  it("has search show the message without a preview taken out", async () => {
+    internet();
+    const room = await freshRoom("x-search");
+    const ada = await connect(room, "Ada");
+    const message = await post(ada, PREVIEWED);
+    const kept = async () => ((await searchSql("SELECT message FROM search_messages WHERE message_id = ?", message.id)) as Array<{ message: string | null }>)[0]?.message ?? "";
+    await vi.waitFor(async () => expect(await kept()).toContain(OPENGRAPH_EMBED_CONTENT_TYPE), { timeout: 5_000 });
+
+    ada.send({ type: "message.unpreview", messageId: message.id, url: "https://example.com/" });
+    await updated(ada, message.id);
+    await vi.waitFor(async () => expect(await kept()).not.toContain(OPENGRAPH_EMBED_CONTENT_TYPE), { timeout: 5_000 });
   });
 
   it("keeps a preview still on its way out of a message whose preview is taken out first", async () => {

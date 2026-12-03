@@ -2645,10 +2645,20 @@ function linkPreview(v: unknown): LinkPreview | null {
 export const MAX_UNPREVIEWED_LINKS = 20;
 const MAX_LINK_LENGTH = 2048;
 
-/** Up to `MAX_UNPREVIEWED_LINKS` non-empty links, each no longer than a browser's address bar takes, or null. */
+/** Whether `link` is a web page's address: http or https, as previews are of. */
+const isWebLink = (link: string): boolean => {
+  try {
+    const { protocol } = new URL(link);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
+/** Up to `MAX_UNPREVIEWED_LINKS` web page addresses, each no longer than a browser's address bar takes, or null. */
 const links = (v: unknown): string[] | null => {
   if (!Array.isArray(v) || v.length > MAX_UNPREVIEWED_LINKS) return null;
-  return v.every((link): link is string => typeof link === "string" && link.trim() !== "" && link.length <= MAX_LINK_LENGTH) ? v : null;
+  return v.every((link): link is string => typeof link === "string" && link.length <= MAX_LINK_LENGTH && isWebLink(link)) ? v : null;
 };
 
 /** A time, as an ISO string no longer than one is, which it answers as `toISOString` writes it, or null. */
@@ -3167,7 +3177,7 @@ function emailFromOf(value: unknown): string | null | undefined {
  * The part of the URL parser that reading a domain needs, which every runtime Ember runs in has, though
  * the protocol, made for every runtime, names it itself, as it does `SearchParams`.
  */
-declare const URL: new (url: string) => { readonly hostname: string };
+declare const URL: new (url: string) => { readonly hostname: string; readonly protocol: string };
 
 /**
  * A domain as DNS has it, in ASCII: letters, digits and hyphens between dots, in labels of at most 63,
