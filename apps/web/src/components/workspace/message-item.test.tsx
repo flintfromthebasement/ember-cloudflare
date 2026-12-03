@@ -1,5 +1,5 @@
 import type { Boost, Card, DirectoryUser, Message, StoredFile, User } from "@ember/protocol";
-import { bodyFromPlainText, ROOM_MENTION_CONTENT_TYPE } from "@ember/richtext/dom";
+import { bodyFromPlainText, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, ROOM_MENTION_CONTENT_TYPE } from "@ember/richtext/dom";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useMemo, useState } from "react";
@@ -87,7 +87,7 @@ function show(
     rooms = null as Rooms | null,
   } = {},
 ) {
-  const actions = { boost: vi.fn(() => sent), unboost: vi.fn(() => sent), edit: vi.fn(() => sent), remove: vi.fn(() => sent), click: vi.fn(() => Promise.resolve(sent)) };
+  const actions = { boost: vi.fn(() => sent), unboost: vi.fn(() => sent), edit: vi.fn(() => sent), remove: vi.fn(() => sent), unpreview: vi.fn(() => sent), click: vi.fn(() => Promise.resolve(sent)) };
   const setBlocked = vi.fn((_person: User, _blocked: boolean) => Promise.resolve(true));
   const openReport = vi.fn();
   let setEditing: (editing: boolean) => void = () => {};
@@ -393,6 +393,49 @@ describe("See your message before it's saved", () => {
   });
 });
 
+describe("Remove a link's preview", () => {
+  /** A message of Grace's with previews of two pages, as the composer sends them, or only the first. */
+  const previewed = (both = true) => {
+    const card = (href: string, filename: string) =>
+      `<action-text-attachment content-type="${OPENGRAPH_EMBED_CONTENT_TYPE}" content="${previewContent({ href, filename, description: "A page." }).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"></action-text-attachment>`;
+    return message({
+      creator: grace,
+      body: `<p>See https://example.com and https://example.org</p>${card("https://example.com/", "Example")}${both ? card("https://example.org/", "Other") : ""}`,
+      plainText: "See https://example.com and https://example.org",
+    });
+  };
+  const removeButtons = () => screen.queryAllByRole("button", { name: "Remove preview" });
+
+  it("gives its writer an x on each preview, which takes out only that one", async () => {
+    const { actions, user } = show(previewed(), { me: grace });
+    expect(removeButtons()).toHaveLength(2);
+    await user.click(removeButtons()[1]!);
+    expect(actions.unpreview).toHaveBeenCalledExactlyOnceWith("m1", "https://example.org/");
+    expect(actions.edit).not.toHaveBeenCalled();
+  });
+
+  it("gives an administrator the x on anyone's message, as they can edit it, and nobody else", () => {
+    show(previewed(), { administrator: true });
+    expect(removeButtons()).toHaveLength(2);
+    cleanup();
+    show(previewed());
+    expect(removeButtons()).toHaveLength(0);
+  });
+
+  it("gives no x on a message that hasn't gone yet", () => {
+    show({ ...previewed(), pending: true }, { me: grace });
+    expect(removeButtons()).toHaveLength(0);
+  });
+
+  it("drops the preview as the room says it's gone", () => {
+    const { update } = show(previewed());
+    expect(screen.getByRole("link", { name: "Other" })).toBeInTheDocument();
+    update(previewed(false));
+    expect(screen.queryByRole("link", { name: "Other" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Example" })).toBeInTheDocument();
+  });
+});
+
 describe("Group messages by author", () => {
   it("shows a follow-up without repeating the author", () => {
     const { article } = show(message(), { threaded: true });
@@ -428,7 +471,7 @@ describe("Message rows", () => {
   it("follows the name of every agent the people directory lists with the badge, deleted ones too, and no other bot's", () => {
     const bot = (id: string, name: string, changes: Partial<DirectoryUser> = {}): DirectoryUser => ({ id, name, bio: null, role: "bot", status: "active", avatarUrl: "", ...changes });
     const authors = [bot("u4", "Recap", { agent: true }), bot("u5", "Scout", { agent: true, status: "deactivated" }), bot("u6", "Build Bot")];
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     render(
       <PeopleContext value={new Map(authors.map((author) => [author.id, author]))}>
@@ -449,7 +492,7 @@ describe("Message rows", () => {
 
   it("titles the author with their bio as the people directory lists it, or with just their name", () => {
     const listed = (user: User, name: string, bio: string | null) => [user.id, { ...user, name, bio, role: "member", status: "active", avatarUrl: "" }] as const;
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     const by = (creator: User) => message({ id: creator.id, clientMessageId: creator.id, creator });
     render(
@@ -920,7 +963,7 @@ describe("More actions on a message", () => {
 
   it("names the author as the people directory lists them in Block", async () => {
     withMouse();
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     const king: DirectoryUser = { ...ada, name: "Ada King", bio: null, role: "member", status: "active", avatarUrl: "" };
     render(
@@ -1091,7 +1134,7 @@ describe("Quote a message", () => {
     const listed = (user: User, name: string) => [user.id, { ...user, name, bio: null, role: "member", status: "active", avatarUrl: "" }] as const;
     const body = `<p>Thanks <action-text-attachment content-type="application/vnd.campfire.mention" sgid="0123456789abcdef"></action-text-attachment>!</p>`;
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
     render(
       <PeopleContext value={new Map([listed(ada, "Ada King"), listed({ id: "0123456789abcdef", name: "Grace" }, "Grace Hopper")])}>
         <MessageItem message={message({ body, plainText: "Thanks @Grace!" })} me={{ ...grace, administrator: false }} threaded={false} editing={false} actions={actions} editors={editors} />
@@ -1614,7 +1657,7 @@ describe("How mentions look", () => {
 
   /** A message open in its editor, seen by Ada with `people` in the people directory, which has `loaded`. */
   const editing = (m: Message, people: People, loaded = true) => {
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     return (
       <PeopleContext value={people}>
@@ -1670,7 +1713,7 @@ describe("Edit your profile", () => {
   it("names the author and whoever reacted as the people directory lists them now, so a rename shows on messages sent before it", () => {
     const listed = (user: User, name: string) => [user.id, { ...user, name, bio: null, role: "member", status: "active", avatarUrl: `/users/${user.id}/avatar` }] as const;
     const m = message({ boosts: [boost("b1", grace, "👍"), boost("b2", { id: "u3", name: "Linus" }, "👍")] });
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     render(
       <PeopleContext value={new Map([listed(ada, "Ada King"), listed(grace, "Grace Hopper")])}>

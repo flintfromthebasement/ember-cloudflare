@@ -44,10 +44,13 @@ import {
   hasPreview,
   linkedUrls,
   prepareBody,
+  previewedLinks,
   roomIdsIn,
+  sameLink,
   specialMentionsAsText,
   userIdFromSgid,
   userIdsIn,
+  withoutPreview,
   type MentionRoom,
   type PreparedBody,
   type ResolveRoom,
@@ -211,6 +214,7 @@ const CHANGES = new Set<ClientFrame["type"]>([
   "scheduled.delete",
   "message.update",
   "message.preview",
+  "message.unpreview",
   "message.delete",
   "boost.create",
   "boost.delete",
@@ -1275,6 +1279,7 @@ export class ChatRoom extends DurableObject<Env> {
         if (typeof created === "string") return this.send(ws, { type: "error", message: created, clientMessageId: frame.clientMessageId, failed: frame.type, ...rewriting(created) });
         // Everyone else takes the message as its author's stop.
         markTyping(ws, false);
+        await store.unpreviewLinks(created.id, frame.unpreviewed ?? []);
         this.previewLater(store.roomId, created, ws);
         return;
       }
@@ -1309,6 +1314,9 @@ export class ChatRoom extends DurableObject<Env> {
         if (message.huddle) return this.send(ws, { type: "error", message: OF_A_HUDDLE, failed: frame.type });
         const body = await this.prepare(frame.body);
         if (typeof body === "string") return this.send(ws, { type: "error", message: body, failed: frame.type });
+        // A preview the edit took out stays out, as one taken out with its x does.
+        const kept = new Set(previewedLinks(body.html));
+        await store.unpreviewLinks(message.id, previewedLinks(message.body).filter((link) => !kept.has(link)));
         this.previewLater(store.roomId, await this.edit(store, message, body, now), ws);
         return;
       }
@@ -1316,9 +1324,23 @@ export class ChatRoom extends DurableObject<Env> {
         // The tab sends it of its own accord, so a message that can't take it any more takes nothing, without a word.
         const message = await store.findSent(user, frame.clientMessageId);
         if (!message || !takesLatePreview(message, now)) return;
+        if ((await store.unpreviewedLinks(message.id)).includes(sameLink(frame.preview.url))) return;
         const markup = `${message.body}${previewAttachment(frame.preview)}`;
         const body = markup.length > MAX_MESSAGE_HTML_LENGTH ? null : await this.prepare(markup);
         if (body && typeof body !== "string") await this.addPreview(store, message, body, now);
+        return;
+      }
+      case "message.unpreview": {
+        const message = await this.findUndeleted(store, frame.messageId);
+        if (!message || !(await this.canAdminister(user, message))) return this.refuse(ws, "You can only edit your own messages");
+        if (message.cards || message.huddle) return;
+        const markup = withoutPreview(message.body, frame.url);
+        // A preview still on its way, or already gone, doesn't come.
+        if (markup === null) return store.unpreviewLinks(message.id, [frame.url]);
+        const body = await this.prepare(markup);
+        if (typeof body === "string") return this.send(ws, { type: "error", message: body, failed: frame.type });
+        const { message: unpreviewed, seq } = await store.removePreview(message, { ...body, notifies: message.notifies }, frame.url, now);
+        this.broadcast({ type: "message.updated", message: unpreviewed, seq });
         return;
       }
       case "message.delete": {
@@ -2828,12 +2850,13 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * Adds the preview of the first of `links` not at one of Ember's own addresses below message `messageId`,
-   * unless it's gone, has one by then, or no longer links there.
+   * Adds the preview of the first of `links` not at one of Ember's own addresses, nor one its writer took a
+   * preview of out, below message `messageId`, unless it's gone, has one by then, or no longer links there.
    */
   private async previewOnServer(roomId: RoomId, messageId: string, links: string[]): Promise<void> {
     const own = await workspace(this.env).ownAddresses();
-    const url = links.find((link) => !isOnHost(link, own));
+    const off = new Set(await this.storeFor(roomId).unpreviewedLinks(messageId));
+    const url = links.find((link) => !isOnHost(link, own) && !off.has(sameLink(link)));
     if (url === undefined) return;
     const preview = await this.previewOf(url);
     if (!preview) return;
@@ -2841,6 +2864,9 @@ export class ChatRoom extends DurableObject<Env> {
       const store = this.storeFor(roomId);
       const message = await this.findUndeleted(store, messageId);
       if (!message || message.cards || hasPreview(message.body) || !linkedUrls(message.plainText).includes(url)) return;
+      // Its writer may have taken the preview out meanwhile, or it's of a page they took one of out under another address.
+      const unpreviewed = await store.unpreviewedLinks(messageId);
+      if (unpreviewed.includes(sameLink(url)) || unpreviewed.includes(sameLink(preview.url))) return;
       const body = await this.prepare(`${message.body}${previewAttachment(preview)}`);
       if (typeof body === "string") return;
       await this.addPreview(store, message, body, new Date().toISOString());

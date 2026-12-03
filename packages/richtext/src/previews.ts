@@ -38,6 +38,33 @@ export function hasPreview(parse: HtmlParser, markup: string): boolean {
   return unfurledLinks(parse(markup)).length > 0;
 }
 
+/** `url` as the URL parser writes it, so that two ways of writing one address compare equal, or as it is if it isn't one. */
+export function sameLink(url: string): string {
+  try {
+    return new URL(url).href;
+  } catch {
+    return url;
+  }
+}
+
+/** The addresses the previews in `markup` are of, once each, as `sameLink` writes them. */
+export function previewedLinks(parse: HtmlParser, markup: string): string[] {
+  const hrefs = unfurledLinks(parse(markup)).map((node) => opengraphEmbedFromNode(parse, node, "").href);
+  return [...new Set(hrefs.filter((href): href is string => href !== undefined).map(sameLink))];
+}
+
+/** `markup` without its previews of `url`, or null when it has none of it. */
+export function withoutPreview(parse: HtmlParser, markup: string, url: string): string | null {
+  const root = parse(markup);
+  const of = unfurledLinks(root).filter((node) => {
+    const href = opengraphEmbedFromNode(parse, node, "").href;
+    return href !== undefined && sameLink(href) === sameLink(url);
+  });
+  if (of.length === 0) return null;
+  of.forEach(detach);
+  return toHtml(root, { escapeAttributeBrackets: true });
+}
+
 /**
  * Ember's own limit on the markup the copies of a preview come to, in characters, which Campfire
  * doesn't have. Every div of a body that's only a link gets a copy, so 100 KB of empty divs and a

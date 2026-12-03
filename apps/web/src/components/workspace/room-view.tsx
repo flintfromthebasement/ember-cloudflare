@@ -184,7 +184,7 @@ export function RoomView({
       deferEditor={state.status === "connecting" && !state.offline}
       // The thread open beside the room takes focus as it opens.
       autoFocus={threadId === undefined}
-      onSend={postMessage}
+      onSend={(body, _alsoSend, unpreviewed) => postMessage(body, unpreviewed)}
       onSendFiles={postFiles}
       onTyping={typing}
       onEditLastMessage={editLastMessage}

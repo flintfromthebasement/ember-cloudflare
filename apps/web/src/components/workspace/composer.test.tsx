@@ -58,7 +58,7 @@ async function showComposer({
 } = {}) {
   // Hears a link's preview that comes once the message has gone.
   const addPreview = vi.fn((_preview: LinkPreview) => {});
-  const onSend = vi.fn((_body: string, _alsoSend: boolean): AddPreview | null => addPreview);
+  const onSend = vi.fn((_body: string, _alsoSend: boolean, _unpreviewed?: string[]): AddPreview | null => addPreview);
   const onSendFiles = vi.fn((_files: File[], _alsoSend: boolean) => {});
   const onTyping = vi.fn();
   const composer = createRef<ComposerHandle>();
@@ -2217,11 +2217,47 @@ describe("Link previews while writing", () => {
       await user.click(screen.getByRole("button", { name: "Remove" }));
       expect(shownPreviews(view)).toHaveLength(0);
       await user.type(input, " is calm{Enter}");
-      expect(onSend).toHaveBeenLastCalledWith("<p>https://basecamp.com is calm</p>", false);
+      // The room is told, so that it doesn't preview the link either.
+      expect(onSend).toHaveBeenLastCalledWith("<p>https://basecamp.com is calm</p>", false, ["https://basecamp.com", "https://basecamp.com/"]);
 
       await act(async () => {});
       expect(fetch).toHaveBeenCalledTimes(2);
       expect(addPreview).not.toHaveBeenCalled();
+    });
+
+    it("doesn't bring back a preview taken out as its link is pasted again, but adds the next link's, as Slack does", async () => {
+      const hey: LinkPreview = { title: "HEY", url: "https://hey.com/", image: null, description: "Email" };
+      const fetch = previews((url) => Response.json(url.includes("hey") ? hey : basecamp));
+      const { onSend, input, user, view } = await showComposer();
+      await user.paste("https://basecamp.com");
+      await screen.findByRole("link", { name: "Basecamp" });
+      await user.click(screen.getByRole("button", { name: "Remove" }));
+      expect(shownPreviews(view)).toHaveLength(0);
+
+      await user.type(input, " again ");
+      await user.paste("https://basecamp.com");
+      await act(async () => {});
+      expect(shownPreviews(view)).toHaveLength(0);
+
+      await user.type(input, " and ");
+      await user.paste("https://hey.com");
+      expect(await screen.findByRole("link", { name: "HEY" })).toHaveAttribute("href", "https://hey.com/");
+      expect(fetch).toHaveBeenCalledTimes(2);
+
+      await user.keyboard("{Enter}");
+      const [body, alsoSend, unpreviewed] = onSend.mock.calls[0]!;
+      expect(body).toContain("https://hey.com/");
+      expect(alsoSend).toBe(false);
+      expect(unpreviewed).toEqual(["https://basecamp.com", "https://basecamp.com/"]);
+    });
+
+    it("tells the room of nothing taken out when every preview added is still there", async () => {
+      previews(() => Response.json(basecamp));
+      const { onSend, user } = await showComposer();
+      await user.paste("https://basecamp.com");
+      await screen.findByRole("link", { name: "Basecamp" });
+      await user.keyboard("{Enter}");
+      expect(onSend.mock.calls[0]).toHaveLength(2);
     });
 
     it("asks for a pasted link changed before the message went as it went, rather than add the pasted one's preview", async () => {

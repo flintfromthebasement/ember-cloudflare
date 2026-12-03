@@ -115,7 +115,7 @@ answer "The RPC receiver does not implement the method" and sign-in callbacks ca
 switched. Polling them every few seconds keeps the old ones alive longer, so check every 20 seconds or so.
 
 Migrations keep their file names forever, since each Durable Object records applied ones by name. Ours
-(`0052_posts_rooms`, `0053_comment_replies`, `0054_posts_by_admins`) share numbers with upstream's and
+(`0052_posts_rooms`, `0053_comment_replies`, `0054_posts_by_admins`, `0093_unpreviewed_links`) share numbers with upstream's and
 sit among them in file-name order in `MIGRATIONS`, as the storage test reads the directory.
 
 ### The test site
@@ -260,6 +260,7 @@ step waits for Jason's word.
 | [#285](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/pull/285) Quote line by line in the composer, as Slack does | `composer-quotes` | Merged upstream (in 0.7.0); delete the branch |
 | — A hand cursor over everything that can be pressed | `pointer-cursors` | Upstream candidate, not proposed yet; merged into `pmpro` |
 | — Preview a message's link after it's sent, when the composer didn't | `server-link-previews` | Upstream candidate, not proposed yet; merged into `pmpro` and live since 2026-11-10. Since 0.7.0 it uses upstream's `store.addPreview`, beside upstream's own late preview of pasted links |
+| — Remove a link's preview, as Slack does: one taken out of the composer stays out once sent, and an x on each preview after | `preview-dismiss` | Ours (upstream candidate together with `server-link-previews`); PR open against `pmpro`, staging only. Adds room migration `0093_unpreviewed_links` and frame `message.unpreview` |
 | [fork #2](https://github.com/flintfromthebasement/ember-cloudflare/pull/2) Count unread conversations in the tab's title and dot its icon | `tab-badge` | Ours for now (upstream candidate); merged into `pmpro` and live since 2026-12-01 (`b0142704`) |
 | [fork #3](https://github.com/flintfromthebasement/ember-cloudflare/pull/3) Catch up with upstream 0.7.0, signing in with single sign-on | `sso-sync` | Ours; merged into `pmpro` as `6181d33d` and live since 2026-12-02. Its rollback build is `rollback-sso-sync` |
 

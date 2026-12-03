@@ -36,7 +36,9 @@ export function useThread(roomId: string, frames: RoomFrames, status: Connection
   const sendQueued = useEffectEvent(() => {
     const queued = state.replies.messages.filter(isQueued);
     if (queued.length === 0) return;
-    for (const { clientMessageId, body, alsoSent } of queued) send({ type: "message.create", clientMessageId, body, parentId, alsoSend: alsoSent === true });
+    for (const { clientMessageId, body, alsoSent, unpreviewed } of queued) {
+      send({ type: "message.create", clientMessageId, body, parentId, alsoSend: alsoSent === true, ...(unpreviewed && { unpreviewed }) });
+    }
     dispatch({ type: "sent", clientMessageIds: queued.map((m) => m.clientMessageId) });
   });
 
@@ -92,14 +94,15 @@ export function useThread(roomId: string, frames: RoomFrames, status: Connection
   // Answers how to add a link's preview to the reply once it has gone, or null when it didn't go, as
   // useRoom's postMessage does.
   const postReply = useCallback(
-    (body: string, alsoSend: boolean) => {
+    (body: string, alsoSend: boolean, unpreviewed: string[] = []) => {
       const { plainText: text, mentions } = writtenBody(body);
       if (isTooLong(body, text)) {
         warn(MESSAGE_TOO_LONG);
         return null;
       }
-      const reply = pendingReply(crypto.randomUUID(), body, text, mentions, alsoSend);
-      if (!send({ type: "message.create", clientMessageId: reply.clientMessageId, body, parentId, alsoSend })) reply.queued = true;
+      const some = unpreviewed.length > 0 ? { unpreviewed } : {};
+      const reply = { ...pendingReply(crypto.randomUUID(), body, text, mentions, alsoSend), ...some };
+      if (!send({ type: "message.create", clientMessageId: reply.clientMessageId, body, parentId, alsoSend, ...some })) reply.queued = true;
       dispatch({ type: "pending", message: reply });
       return previewAdderOf(send, reply.clientMessageId);
     },

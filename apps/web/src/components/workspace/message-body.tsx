@@ -1,7 +1,7 @@
-import { createElement, useContext, type ComponentProps, type ReactNode } from "react";
+import { createContext, createElement, useContext, type ComponentProps, type ReactNode } from "react";
 import { isAppPage, type RoomId, type User, type UserId } from "@ember/protocol";
 import { displayBody, PRIVATE_ROOM_NAME, type DisplayElement, type DisplayNode, type DisplayPreview } from "@ember/richtext/dom";
-import { Lock } from "@/components/icons/iconoir";
+import { Lock, Xmark } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
 import { mentionedPerson, PeopleContext } from "@/hooks/use-directory";
 import { roomPath } from "@/hooks/use-route";
@@ -16,6 +16,12 @@ const PROP_NAMES: Record<string, string> = { datetime: "dateTime", "xml:lang": "
 
 /** Elements whose whitespace the browser doesn't show, which React won't put in them. */
 const TABLE_PARTS = new Set(["table", "thead", "tbody", "tfoot", "tr"]);
+
+/**
+ * Takes a message's preview of a page out, given its address, as Slack's x on a preview does, for whoever
+ * can edit the message: null where nobody here can, as for a message not yet sent, or shown elsewhere.
+ */
+export const PreviewRemoval = createContext<((href: string) => void) | null>(null);
 
 /** What a mention of someone no one knows shows. */
 export const UNKNOWN_PERSON = "☒";
@@ -139,13 +145,29 @@ function RoomMention({ roomId, inLink }: { roomId: RoomId; inLink: boolean }) {
 function LinkPreview({ preview, mentions, inLink }: { preview: DisplayPreview; mentions: User[]; inLink: boolean }) {
   const linked = preview.href !== undefined && !inLink;
   const title = preview.title.map((node) => nodeOf(node, mentions, undefined, inLink || linked));
+  const remove = useContext(PreviewRemoval);
+  const removable = remove !== null && preview.href !== undefined && !inLink;
   return (
     <div
+      data-link-preview
       className={cn(
-        "mt-4 mb-2 flex gap-x-[1ch] gap-y-4 overflow-clip rounded-[0.5em] border bg-background px-[1.5ch] py-4 min-[100ch]:items-start",
+        "group/preview relative mt-4 mb-2 flex gap-x-[1ch] gap-y-4 overflow-clip rounded-[0.5em] border bg-background px-[1.5ch] py-4 min-[100ch]:items-start",
         preview.avatar ? "flex-row" : "flex-col min-[100ch]:flex-row",
+        removable && "pe-10",
       )}
     >
+      {/* Shown on hover with a mouse, and always on touch screens, which have none. */}
+      {removable && (
+        <button
+          type="button"
+          aria-label="Remove preview"
+          title="Remove preview"
+          onClick={() => remove(preview.href!)}
+          className="absolute end-1 top-1 grid size-8 cursor-pointer place-items-center rounded-[9px] bg-background/80 text-muted-foreground opacity-0 group-hover/preview:opacity-100 hover:bg-hover hover:text-foreground focus-visible:opacity-100 touch:size-10 touch:opacity-100"
+        >
+          <Xmark className="size-4" />
+        </button>
+      )}
       <div className="line-clamp-6 whitespace-normal">
         <div className="font-semibold">{linked ? createElement(MessageLink, { href: preview.href }, ...title) : title}</div>
         <div className="text-foreground">{preview.description.map((node) => nodeOf(node, mentions, undefined, inLink))}</div>

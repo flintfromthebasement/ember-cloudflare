@@ -2076,7 +2076,16 @@ export type ClientFrame =
    * With `parentId`, it's a reply in that message's thread, which `alsoSend` sends to the room too, and
    * with `replyToId` as well, a reply to that comment in the thread, or, for a reply to a comment, beside it.
    */
-  | { type: "message.create"; clientMessageId: string; body: string; parentId?: string; alsoSend?: boolean; replyToId?: string }
+  | {
+      type: "message.create";
+      clientMessageId: string;
+      body: string;
+      parentId?: string;
+      alsoSend?: boolean;
+      replyToId?: string;
+      /** The links whose previews its writer took out of the composer, which the room doesn't preview in it, as Slack doesn't. */
+      unpreviewed?: string[];
+    }
   /**
    * A message to send at `sendAt`, as `message.create` would send it now, which the room keeps for its
    * writer, answering with `scheduled`, or with an `error` naming `clientMessageId`.
@@ -2100,6 +2109,11 @@ export type ClientFrame =
    * was sent within `LATE_PREVIEW_MS`. Otherwise it takes nothing, without a word.
    */
   | { type: "message.preview"; clientMessageId: string; preview: LinkPreview }
+  /**
+   * Takes the preview of `url` out of a message, as Slack's x on one does, which its writer or an administrator
+   * can do, as they can edit it, without marking it edited. The room won't preview that link in it again.
+   */
+  | { type: "message.unpreview"; messageId: string; url: string }
   | { type: "message.delete"; messageId: string }
   | { type: "boost.create"; messageId: string; content: string }
   | { type: "boost.delete"; boostId: string }
@@ -2627,6 +2641,16 @@ function linkPreview(v: unknown): LinkPreview | null {
   return title.trim() !== "" && url.trim() !== "" ? { title, url, image, description } : null;
 }
 
+/** The most links a message says not to preview, and the longest one. */
+export const MAX_UNPREVIEWED_LINKS = 20;
+const MAX_LINK_LENGTH = 2048;
+
+/** Up to `MAX_UNPREVIEWED_LINKS` non-empty links, each no longer than a browser's address bar takes, or null. */
+const links = (v: unknown): string[] | null => {
+  if (!Array.isArray(v) || v.length > MAX_UNPREVIEWED_LINKS) return null;
+  return v.every((link): link is string => typeof link === "string" && link.trim() !== "" && link.length <= MAX_LINK_LENGTH) ? v : null;
+};
+
 /** A time, as an ISO string no longer than one is, which it answers as `toISOString` writes it, or null. */
 const time = (v: unknown): string | null => {
   if (typeof v !== "string" || v.length > 30) return null;
@@ -2659,10 +2683,12 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   switch (f.type) {
     case "message.create": {
       const body = markup(f.body);
-      if (!id(f.clientMessageId) || body === null) return null;
-      if (f.parentId === undefined) return { type: f.type, clientMessageId: f.clientMessageId, body };
+      const unpreviewed = f.unpreviewed === undefined ? [] : links(f.unpreviewed);
+      if (!id(f.clientMessageId) || body === null || unpreviewed === null) return null;
+      const some = unpreviewed.length > 0 ? { unpreviewed } : {};
+      if (f.parentId === undefined) return { type: f.type, clientMessageId: f.clientMessageId, body, ...some };
       if (!id(f.parentId) || (f.replyToId !== undefined && !id(f.replyToId))) return null;
-      const reply = { type: f.type, clientMessageId: f.clientMessageId, body, parentId: f.parentId, alsoSend: f.alsoSend === true } as const;
+      const reply = { type: f.type, clientMessageId: f.clientMessageId, body, parentId: f.parentId, alsoSend: f.alsoSend === true, ...some } as const;
       return f.replyToId === undefined ? reply : { ...reply, replyToId: f.replyToId };
     }
     case "message.schedule": {
@@ -2690,6 +2716,10 @@ export function parseClientFrame(raw: string): ClientFrame | null {
     case "message.preview": {
       const preview = linkPreview(f.preview);
       return id(f.clientMessageId) && preview ? { type: f.type, clientMessageId: f.clientMessageId, preview } : null;
+    }
+    case "message.unpreview": {
+      const [url] = links([f.url]) ?? [];
+      return id(f.messageId) && url !== undefined ? { type: f.type, messageId: f.messageId, url } : null;
     }
     case "message.delete":
       return id(f.messageId) ? { type: f.type, messageId: f.messageId } : null;

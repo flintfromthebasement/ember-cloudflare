@@ -1,7 +1,7 @@
 import { lazy, Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { flushSync } from "react-dom";
-import { MAX_FILE_SIZE, THREAD_DELETED, type LinkPreview, type ScheduledMessage } from "@ember/protocol";
-import { hasPreview, linkedUrls, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, writtenBody } from "@ember/richtext/dom";
+import { MAX_FILE_SIZE, MAX_UNPREVIEWED_LINKS, THREAD_DELETED, type LinkPreview, type ScheduledMessage } from "@ember/protocol";
+import { hasPreview, linkedUrls, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, previewedLinks, sameLink, writtenBody } from "@ember/richtext/dom";
 import { AtSign, Microphone, Page, Send, SlashSquare, TextSquare, VideoCamera, XmarkCircle } from "@/components/icons/iconoir";
 import { useNameOf } from "@/hooks/use-directory";
 import type { Scheduling } from "@/hooks/use-room";
@@ -264,11 +264,15 @@ interface DraftPreviews {
   asking: Asking | null;
   /** The links whose previews it has asked for, as `linkedUrls` finds them. */
   asked: Set<string>;
-  /** Whether it has added a preview, so that one taken out of what's written stays out. */
-  added: boolean;
+  /**
+   * The previews it has added, each pasted link's own address, as `linkedUrls` finds it, to that of the page
+   * its preview is of, as `sameLink` writes it: a preview taken out of what's written stays out, and pasting
+   * its link again doesn't bring it back, as in Slack.
+   */
+  added: Map<string, string>;
 }
 
-const noPreviews = (): DraftPreviews => ({ asking: null, asked: new Set(), added: false });
+const noPreviews = (): DraftPreviews => ({ asking: null, asked: new Set(), added: new Map() });
 
 /**
  * A link pasted in the composer gets the preview of the page it goes to below its paragraph, when the
@@ -290,14 +294,17 @@ function useLinkPreviews(opening: number) {
 
   const pasted = async ({ url, insertBelowLink }: PastedLink) => {
     const previews = draft.current;
+    const link = linkedUrls(url)[0] ?? url;
+    // A link whose preview is below it already, or was taken out, gets no other.
+    if (previews.added.has(link)) return;
     previews.asking?.request.abort();
     const request = new AbortController();
-    const asking: Asking = { url: linkedUrls(url)[0] ?? url, request, preview: fetchLinkPreview(url, request.signal).catch(() => null) };
+    const asking: Asking = { url: link, request, preview: fetchLinkPreview(url, request.signal).catch(() => null) };
     previews.asking = asking;
     previews.asked.add(asking.url);
     const preview = await asking.preview;
     if (!preview || request.signal.aborted || asking.sent) return;
-    previews.added = true;
+    previews.added.set(asking.url, sameLink(preview.url));
     const content = previewContent({ href: preview.url, url: preview.image ?? undefined, filename: preview.title, description: preview.description });
     insertBelowLink(content, { attachment: { contentType: OPENGRAPH_EMBED_CONTENT_TYPE } });
   };
@@ -307,7 +314,7 @@ function useLinkPreviews(opening: number) {
     const { asking, asked, added } = draft.current;
     draft.current = noPreviews();
     // Whole addresses, so that a link changed after it was pasted doesn't take the preview of the one pasted.
-    const links = added || hasPreview(body) ? null : linkedUrls(writtenBody(body).plainText);
+    const links = added.size > 0 || hasPreview(body) ? null : linkedUrls(writtenBody(body).plainText);
     if (asking && links?.includes(asking.url)) asking.sent = true;
     else asking?.request.abort();
     if (!links) return;
@@ -315,7 +322,17 @@ function useLinkPreviews(opening: number) {
     void pastedPreview.then((found) => found ?? typedLinkPreview(links, asked)).then((found) => found && addPreview(found));
   };
 
-  return { pasted, sent, dropped };
+  /**
+   * The links whose previews were taken out of `body`, which is about to go: each pasted link's own address
+   * and that of the page its preview was of, for the room not to preview them in it.
+   */
+  const unpreviewedIn = (body: string): string[] => {
+    const shown = new Set(previewedLinks(body));
+    const out = [...draft.current.added].filter(([, page]) => !shown.has(page)).flatMap(([link, page]) => [link, page]);
+    return [...new Set(out)].slice(0, MAX_UNPREVIEWED_LINKS);
+  };
+
+  return { pasted, sent, dropped, unpreviewedIn };
 }
 
 /** The preview of the first of a message's `links` to a web page whose preview wasn't `asked` for as it was pasted. */
@@ -471,9 +488,10 @@ interface Props {
   files?: boolean;
   /**
    * Sends a message, its body markup, answering how to add the preview of a link in it that comes once
-   * it has gone, or null when it didn't go: then it stays to be changed.
+   * it has gone, or null when it didn't go: then it stays to be changed. `unpreviewed`, when there are
+   * some, are the links whose previews were taken out of it, which the room isn't to preview in it.
    */
-  onSend: (body: string, alsoSend: boolean) => AddPreview | null;
+  onSend: (body: string, alsoSend: boolean, unpreviewed?: string[]) => AddPreview | null;
   /** Sends files, each as a message of its own, before the message written with them. */
   onSendFiles: (files: File[], alsoSend: boolean) => void;
   onTyping: (active: boolean) => void;
@@ -723,7 +741,9 @@ export function Composer({
     if (!written) return;
     if (body !== null) {
       // One the room won't take, as when it's too long, stays to be cut down.
-      const addPreview = onSend(body, alsoSend);
+      // With the links whose previews were taken out of it, when there are some.
+      const unpreviewed = linkPreviews.unpreviewedIn(body);
+      const addPreview = unpreviewed.length > 0 ? onSend(body, alsoSend, unpreviewed) : onSend(body, alsoSend);
       if (!addPreview) return;
       linkPreviews.sent(body, addPreview);
       // Everyone else stops showing you as typing when your message arrives.

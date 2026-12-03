@@ -16,7 +16,7 @@ import { Attachment } from "./attachment";
 import { BotCards } from "./bot-card";
 import { HuddleShown, HuddleSummary, HuddleTile, HuddleTitle, isLive } from "./huddle-message";
 import { MessageActionsMenu, type MessageActionsHandle } from "./message-actions-menu";
-import { MessageBody, shownBody } from "./message-body";
+import { MessageBody, PreviewRemoval, shownBody } from "./message-body";
 import { MessageBoosts } from "./message-boosts";
 import { FixedMessageEditor, MessageEditor, type MessageEditorHandle } from "./message-editor";
 import { UploadCard } from "./upload-card";
@@ -31,6 +31,8 @@ export interface MessageActions {
   edit: (messageId: string, body: string) => boolean;
   /** Returns whether the deletion was sent. */
   remove: (messageId: string) => boolean;
+  /** Takes the message's preview of `url` out, without marking it edited. Returns whether that was sent. */
+  unpreview: (messageId: string, url: string) => boolean;
   /** Clicks a button that acts on one of a message's cards, answering whether its bot took the click, once the room says. */
   click: (messageId: string, action: CardAction) => Promise<boolean>;
 }
@@ -306,6 +308,11 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   // The Custom reaction form goes as the editor opens, as the editor replaces the whole message.
   if (customizing && (editing || !actions)) setCustomizing(false);
   const mine = message.creator.id === me.id;
+  // Its writer, or an administrator, as they can edit it, can take a preview out of it once it has gone.
+  const removePreview = useMemo(
+    () => (actions && !pending && !message.cards && (mine || me.administrator) ? (url: string) => void actions.unpreview(message.id, url) : null),
+    [actions, pending, message.cards, message.id, mine, me.administrator],
+  );
   // Someone you've blocked's messages collapse until you show them, but for a huddle's, which is the room's.
   const blocking = useContext(BlockingContext);
   const openReport = useContext(ReportingContext);
@@ -442,13 +449,15 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
             </div>
           ) : (
             (message.body !== "" || !message.cards) && (
-              <MessageBody
-                nodes={shown}
-                mentions={message.mentions}
-                emoji={allEmoji}
-                trailing={(threaded && edited) || undefined}
-                className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}
-              />
+              <PreviewRemoval.Provider value={removePreview}>
+                <MessageBody
+                  nodes={shown}
+                  mentions={message.mentions}
+                  emoji={allEmoji}
+                  trailing={(threaded && edited) || undefined}
+                  className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}
+                />
+              </PreviewRemoval.Provider>
             )
           )}
 
