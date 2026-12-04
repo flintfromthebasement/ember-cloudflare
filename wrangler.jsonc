@@ -100,7 +100,7 @@
     // bbpst_is_moderator_or_admin() on www instead of this list.
     "EMBER_MEMBER_BADGES": {
       "issuer": "https://www.paidmembershipspro.com/wp-json/pmpro-ember/oidc",
-      "team": { "label": "Team", "tone": "blue", "subjects": ["1", "31", "150966", "48252", "68016", "191952", "229811", "231103", "239990", "267442", "272290"] },
+      "team": { "label": "Team", "tone": "blue", "subjects": ["1", "31", "150966", "48252", "68016", "191952", "229811", "231103", "239990", "267442", "272290", "111561"] },
       "badges": [
         { "label": "Max", "tone": "green", "groups": ["21"] },
         { "label": "VIP", "tone": "violet", "groups": ["16"] },
