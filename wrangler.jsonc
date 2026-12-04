@@ -88,12 +88,15 @@
     // The app's own icon (PMPro's logo in a bubble on a blue tile), apart from the workspace logo the
     // pages show. A new folder for new icons, so installed apps see new addresses.
     "EMBER_APP_ICONS": "/logos/pmpro-1",
-    // The badge after a member's name (apps/worker/src/member-badges.ts): "Team" for the chat's
-    // administrators, else the highest of their levels on paidmembershipspro.com, which pmpro-ember's
-    // groups claim lists by id (Max 21, legacy VIP 16, Plus 20, Standard 6). Free (7), the lead-magnet
-    // levels, a lapsed membership and anyone suspended get none.
+    // The badge after a member's name (apps/worker/src/member-badges.ts): "Team" for the staff the
+    // team lists by their paidmembershipspro.com user id (the subject single sign-on proves), whatever
+    // their role here, else the highest of their levels there, which pmpro-ember's groups claim lists by
+    // id (Max 21, legacy VIP 16, Plus 20, Standard 6). Free (7), the lead-magnet levels, a lapsed
+    // membership and anyone suspended get none. The team is empty until Jason approves it: proposed
+    // ["1", "31", "150966"] (Jason, Kim, Sam). Later it could come from bbpress-support's
+    // bbpst_is_moderator_or_admin() on www instead of this list.
     "EMBER_MEMBER_BADGES": {
-      "administrators": { "label": "Team", "tone": "blue" },
+      "team": { "label": "Team", "tone": "blue", "issuer": "https://www.paidmembershipspro.com/wp-json/pmpro-ember/oidc", "subjects": [] },
       "badges": [
         { "label": "Max", "tone": "green", "groups": ["21"] },
         { "label": "VIP", "tone": "violet", "groups": ["16"] },

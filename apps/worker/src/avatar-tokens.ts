@@ -67,7 +67,7 @@ export async function directoryOf<Entry extends DirectoryEntry>(
   env: Pick<Env, "SESSION_SECRET" | "EMBER_MEMBER_BADGES">,
 ): Promise<
   Array<
-    Omit<Entry, "updatedAt" | "agent" | "keptFor" | "username" | "pausedUntil" | "groups"> & {
+    Omit<Entry, "updatedAt" | "agent" | "keptFor" | "username" | "pausedUntil" | "groups" | "signInAccounts"> & {
       username?: string;
       avatarUrl: string;
       agent?: true;
@@ -84,7 +84,7 @@ export async function directoryOf<Entry extends DirectoryEntry>(
   const tokenOf = await avatarTokens(secret);
   const now = Date.now();
   return Promise.all(
-    entries.map(async ({ updatedAt, agent, keptFor, username, pausedUntil, groups, ...user }) => {
+    entries.map(async ({ updatedAt, agent, keptFor, username, pausedUntil, groups, signInAccounts, ...user }) => {
       let token = tokens.get(user.id);
       if (token === undefined) tokens.set(user.id, (token = await tokenOf(user.id)));
       return {
@@ -94,7 +94,7 @@ export async function directoryOf<Entry extends DirectoryEntry>(
         ...(agent && { agent }),
         ...(keptFor !== null && { adminsOnly: true as const }),
         ...(user.status === "active" && pausedUntil !== null && Date.parse(pausedUntil) > now && { pausedUntil }),
-        ...withBadge(badgeFor({ role: user.role, status: user.status, agent, groups: groups ?? null }, badges)),
+        ...withBadge(badgeFor({ role: user.role, status: user.status, agent, groups: groups ?? null, signInAccounts: signInAccounts ?? [] }, badges)),
       };
     }),
   );

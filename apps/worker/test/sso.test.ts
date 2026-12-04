@@ -1611,18 +1611,31 @@ describe("Membership badges from the groups claim", () => {
     tab.ws.close();
   });
 
-  it("gives administrators the administrators' badge, live as their role changes, whatever their groups", async () => {
+  it("gives the team's badge to an account the team lists, not to an administrator it doesn't, and leaves it be as roles change", async () => {
     const administrator = await setUpWithSso();
-    expect(await badgeOf(administrator, administrator.user.id)).toEqual({ label: "Crew", tone: "blue", team: true });
-    const session = await ssoSession({ ...katherine, groups: ["badge-gold"] });
+    // The administrator signed in with a password, linked nowhere the team lists.
+    expect(await badgeOf(administrator, administrator.user.id)).toBeUndefined();
+    const mary = await ssoSession({ sub: "4999", name: "Mary Jackson", email: "mary@example.com", email_verified: true, groups: ["badge-gold"] });
+    expect(await badgeOf(administrator, mary.user.id)).toEqual({ label: "Crew", tone: "blue", team: true });
+    const katherines = await ssoSession({ ...katherine, groups: ["badge-gold"] });
     const tab = await openWorkspaceSocket(administrator);
-    const promoted = await api(`/api/account/users/${session.user.id}`, { method: "PATCH", headers: { ...as(administrator), "Content-Type": "application/json" }, body: JSON.stringify({ role: "administrator" }) });
-    expect(promoted.status).toBe(200);
-    expect(await nextAbout(tab, session.user.id)).toMatchObject({ badge: { label: "Crew", tone: "blue", team: true } });
-    expect(await badgeOf(administrator, session.user.id)).toEqual({ label: "Crew", tone: "blue", team: true });
-    const demoted = await api(`/api/account/users/${session.user.id}`, { method: "PATCH", headers: { ...as(administrator), "Content-Type": "application/json" }, body: JSON.stringify({ role: "member" }) });
-    expect(demoted.status).toBe(200);
-    expect(await nextAbout(tab, session.user.id)).toMatchObject({ badge: { label: "Gold", tone: "amber" } });
+    const promote = (id: UserId, role: string) =>
+      api(`/api/account/users/${id}`, { method: "PATCH", headers: { ...as(administrator), "Content-Type": "application/json" }, body: JSON.stringify({ role }) });
+    expect((await promote(katherines.user.id, "administrator")).status).toBe(200);
+    // Made an administrator, Katherine keeps her membership's badge, and the team's isn't hers.
+    expect(await nextAbout(tab, katherines.user.id)).toMatchObject({ role: "administrator", badge: { label: "Gold", tone: "amber" } });
+    expect((await promote(mary.user.id, "administrator")).status).toBe(200);
+    expect(await nextAbout(tab, mary.user.id)).toMatchObject({ role: "administrator", badge: { label: "Crew", tone: "blue", team: true } });
+    tab.ws.close();
+  });
+
+  it("tells open tabs of the team's badge as an administrator links an account the team lists", async () => {
+    const administrator = await setUpWithSso();
+    const tab = await openWorkspaceSocket(administrator);
+    const linked = await api("/api/pmpro/identities", { method: "POST", headers: { ...as(administrator), "Content-Type": "application/json" }, body: JSON.stringify({ userId: administrator.user.id, subject: "4999" }) });
+    expect(linked.status).toBe(201);
+    expect(await nextAbout(tab, administrator.user.id)).toMatchObject({ badge: { label: "Crew", tone: "blue", team: true } });
+    expect(await badgeOf(administrator, administrator.user.id)).toEqual({ label: "Crew", tone: "blue", team: true });
     tab.ws.close();
   });
 });

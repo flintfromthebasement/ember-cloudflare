@@ -52,7 +52,7 @@ import {
   type UserId,
   type UserStatus,
 } from "@ember/protocol";
-import { groupsIn } from "./member-badges";
+import { groupsIn, signInAccountsIn, type SignInAccount } from "./member-badges";
 import {
   ANSWER_LENGTHS,
   DEFAULT_LEVELS,
@@ -365,6 +365,8 @@ export interface DirectoryEntry extends User {
    * goes by (member-badges.ts), or null, or left out, while it hasn't said.
    */
   groups?: string[] | null;
+  /** The accounts they sign in with elsewhere, which the team's badge goes by, or left out while not read. */
+  signInAccounts?: SignInAccount[];
 }
 
 /** Whom an AI agent that not everyone can ask is kept for (`AgentAccess`). */
@@ -1391,6 +1393,8 @@ interface DirectoryRow {
   notifications_paused_until: string | null;
   /** The groups their account at the single sign-on provider was last in, as a JSON array, or null. */
   member_groups?: string | null;
+  /** The accounts they sign in with elsewhere, as a JSON array of [issuer, subject] pairs. */
+  sign_in_accounts?: string | null;
 }
 
 /** The columns that say what avatar someone has uploaded (migrations/0032_avatars.sql). */
@@ -1467,6 +1471,7 @@ const directoryEntry = (row: DirectoryRow): DirectoryEntry => ({
   keptFor: keptForIn(row.agent_access),
   pausedUntil: row.notifications_paused_until,
   groups: groupsIn(row.member_groups ?? null),
+  signInAccounts: signInAccountsIn(row.sign_in_accounts ?? null),
 });
 
 interface BotRow extends DirectoryRow {
@@ -3455,7 +3460,8 @@ export const ACTIVE_PEOPLE = `SELECT id, name FROM users WHERE status = ${ACTIVE
 const DIRECTORY_COLUMNS = `users.id, users.name, users.username, users.bio, users.role, users.status, users.updated_at,
   (users.role = ${BOT} AND users.bot_token IS NULL) AS agent, users.agent_access, users.notifications_paused_until,
   (SELECT identities.groups FROM identities WHERE identities.user_id = users.id AND identities.groups IS NOT NULL
-    ORDER BY identities.groups_read_at DESC LIMIT 1) AS member_groups`;
+    ORDER BY identities.groups_read_at DESC LIMIT 1) AS member_groups,
+  (SELECT json_group_array(json_array(identities.issuer, identities.subject)) FROM identities WHERE identities.user_id = users.id) AS sign_in_accounts`;
 
 /** Everyone ?1 is told of, for the people directory: removed and banned people too, whose messages stay (`listedTo`). */
 const DIRECTORY = `SELECT ${DIRECTORY_COLUMNS} FROM users WHERE ${listedTo("?1")} ORDER BY id`;

@@ -180,9 +180,13 @@ Safari keeps its own copies of a site's icons, which an "Add to Dock" app can go
 ## Membership badges
 
 A pill after a member's name (messages, room and workspace member lists, the new-DM picker, their page)
-says what they are on paidmembershipspro.com: **Team** for the chat's administrators, else the highest of
-**Max** (level 21), **VIP** (16, legacy), **Plus** (20) and **Standard** (6). Free (7), the download and
-course levels, anyone suspended, bots and agents get none. `EMBER_MEMBER_BADGES` in `wrangler.jsonc`
+says what they are on paidmembershipspro.com: **Team** for the staff `team.subjects` lists by their www
+user id (the subject single sign-on proves, which nobody can change of their own), whatever their role in
+the chat, else the highest of **Max** (level 21), **VIP** (16, legacy), **Plus** (20) and **Standard**
+(6). Free (7), the download and course levels, anyone suspended, bots and agents get none. Being an
+administrator here gives no badge, and an account with no linked www user (as PMPro Admin) can't be on
+the team. A refresh the provider refuses, or that goes unanswered for a day, clears the account's levels
+and its badge. `EMBER_MEMBER_BADGES` in `wrangler.jsonc`
 sets the labels, colours and level ids; changing them takes a deploy. A pill can't be typed into a name,
 so a name like "Chris [PMPro Max]" stays plain text next to a real one.
 

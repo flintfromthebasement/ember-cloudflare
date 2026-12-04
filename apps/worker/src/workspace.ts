@@ -729,6 +729,9 @@ export const ACCOUNT_NAME = "Ember";
 const FIRST_ROOM_NAMES = ["general", "random"];
 
 /** The account at `issuer` that `member` signed in to, as `identities` keeps it: named as Memberful or the provider does, not as the person is here. */
+/** Someone as the directory lists them, as their badge goes by them (`badgeFor`). */
+const badgedOf = (person: DirectoryEntry) => ({ ...person, groups: person.groups ?? null, signInAccounts: person.signInAccounts ?? [] });
+
 const linkedAccountOf = (issuer: string, member: MemberElsewhere): LinkedAccount => ({ issuer, subject: member.id, name: member.fullName, emailAddress: member.emailAddress });
 
 /** Your profile, and the sign-in link it shows you, by the session asking, which the Worker signs. */
@@ -1471,7 +1474,7 @@ export class Workspace extends DurableObject<Env> {
     if (!administrator) return "forbidden";
     const issuer = (await this.ssoProvider())?.issuer;
     if (!issuer) return "no provider";
-    const outcome = await this.store.linkIdentityByHand(userId, { ...account, issuer }, new Date().toISOString());
+    const outcome = await this.badgeChanging(userId, () => this.store.linkIdentityByHand(userId, { ...account, issuer }, new Date().toISOString()));
     if (outcome === "linked") this.linkedSites.add(issuer);
     return { outcome, issuer };
   }
@@ -3467,7 +3470,10 @@ export class Workspace extends DurableObject<Env> {
         if (!person) return "refused";
         if (person.subject !== null) return "another";
         if (person.membershipNeeded && !member.subscribed) return "membership";
-        const connected = await this.store.connectIdentity(connecting, linkedAccountOf(issuer, member), via, readAt, !member.subscribed, new Date().toISOString(), kept);
+        // A new account may put them on the team.
+        const connected = await this.badgeChanging(userId, () =>
+          this.store.connectIdentity(connecting, linkedAccountOf(issuer, member), via, readAt, !member.subscribed, new Date().toISOString(), kept),
+        );
         if (!connected) return "refused";
         this.linkedSites.add(issuer);
       }
@@ -5860,8 +5866,8 @@ export class Workspace extends DurableObject<Env> {
    * Someone as the people directory lists them, with their avatar's address, and nothing else known of
    * them, such as their email address, whatever `person` brings.
    */
-  private async directoryUser({ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil, groups }: DirectoryEntry): Promise<DirectoryUser> {
-    return (await directoryOf([{ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil, groups }], this.env))[0]!;
+  private async directoryUser({ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil, groups, signInAccounts }: DirectoryEntry): Promise<DirectoryUser> {
+    return (await directoryOf([{ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil, groups, signInAccounts }], this.env))[0]!;
   }
 
   /**
@@ -5883,7 +5889,7 @@ export class Workspace extends DurableObject<Env> {
   /** The badge `userId` has now, as the people directory gives it, or null. */
   private async badgeNow(userId: UserId): Promise<MemberBadge | null> {
     const person = await this.store.person(userId);
-    return person ? badgeFor({ ...person, groups: person.groups ?? null }, memberBadgesOf(this.env)) : null;
+    return person ? badgeFor(badgedOf(person), memberBadgesOf(this.env)) : null;
   }
 
   /**
@@ -5895,7 +5901,7 @@ export class Workspace extends DurableObject<Env> {
     const before = await this.badgeNow(userId);
     const done = await change();
     const person = await this.store.person(userId);
-    if (person && !sameBadge(before, badgeFor({ ...person, groups: person.groups ?? null }, memberBadgesOf(this.env)))) await this.publish(person);
+    if (person && !sameBadge(before, badgeFor(badgedOf(person), memberBadgesOf(this.env)))) await this.publish(person);
     return done;
   }
 
@@ -6032,9 +6038,10 @@ export class Workspace extends DurableObject<Env> {
       }
       // Unlinked, their accounts' groups go, and the badge they gave with them.
       const groups = unlinked ? null : (person.groups ?? null);
-      const changed = { ...person, ...profile, password: person.password || passwordDigest !== null, accounts: unlinked ? [] : person.accounts, updatedAt: at, groups };
+      const signInAccounts = unlinked ? [] : (person.signInAccounts ?? []);
+      const changed = { ...person, ...profile, password: person.password || passwordDigest !== null, accounts: unlinked ? [] : person.accounts, updatedAt: at, groups, signInAccounts };
       const badges = memberBadgesOf(this.env);
-      const badgeLost = !sameBadge(badgeFor({ ...person, groups: person.groups ?? null }, badges), badgeFor({ ...changed, groups }, badges));
+      const badgeLost = !sameBadge(badgeFor(badgedOf(person), badges), badgeFor(badgedOf(changed), badges));
       if (listed || badgeLost) this.broadcast({ type: "user.updated", user: await this.directoryUser(changed) });
       return this.yourProfile(changed, session);
     });
