@@ -52,6 +52,7 @@ import {
   type UserId,
   type UserStatus,
 } from "@ember/protocol";
+import { groupsIn } from "./member-badges";
 import {
   ANSWER_LENGTHS,
   DEFAULT_LEVELS,
@@ -359,6 +360,11 @@ export interface DirectoryEntry extends User {
   keptFor: KeptFor | null;
   /** When the pause of their notifications ends, which may have passed, or null while they haven't paused them. */
   pausedUntil: string | null;
+  /**
+   * The groups their account at the single sign-on provider was in when it last said, which their badge
+   * goes by (member-badges.ts), or null, or left out, while it hasn't said.
+   */
+  groups?: string[] | null;
 }
 
 /** Whom an AI agent that not everyone can ask is kept for (`AgentAccess`). */
@@ -1269,6 +1275,16 @@ const LINK_VERIFIED_EMAIL = `INSERT INTO identities (issuer, subject, user_id, c
     AND NOT EXISTS (SELECT 1 FROM identities WHERE identities.user_id = users.id AND identities.issuer = ?1)
   RETURNING user_id`;
 
+/**
+ * Keeps the groups ?3, as JSON, that the account at issuer ?1 with subject ?2 is in, as read at ?4, unless
+ * a newer read is kept already, answering whose account it is if they changed.
+ */
+const KEEP_GROUPS = `UPDATE identities SET groups = ?3, groups_read_at = ?4
+  WHERE issuer = ?1 AND subject = ?2 AND groups_read_at <= ?4 AND groups IS NOT ?3 RETURNING user_id`;
+
+/** The same, but recording that they were read at ?4 when they haven't changed, so an older read can't replace them. */
+const STAMP_GROUPS = `UPDATE identities SET groups_read_at = ?3 WHERE issuer = ?1 AND subject = ?2 AND groups_read_at < ?3`;
+
 /** Keeps what the account at issuer ?1 with subject ?2 says of itself now, its name ?3 and email address ?4, recording when, ?5, if either has changed. */
 const REFRESH_IDENTITY = `UPDATE identities SET name = ?3, email_address = ?4, updated_at = ?5
   WHERE issuer = ?1 AND subject = ?2 AND (name IS NOT ?3 OR email_address IS NOT ?4)`;
@@ -1373,6 +1389,8 @@ interface DirectoryRow {
   agent: number;
   agent_access: string | null;
   notifications_paused_until: string | null;
+  /** The groups their account at the single sign-on provider was last in, as a JSON array, or null. */
+  member_groups?: string | null;
 }
 
 /** The columns that say what avatar someone has uploaded (migrations/0032_avatars.sql). */
@@ -1448,6 +1466,7 @@ const directoryEntry = (row: DirectoryRow): DirectoryEntry => ({
   agent: row.agent === 1,
   keptFor: keptForIn(row.agent_access),
   pausedUntil: row.notifications_paused_until,
+  groups: groupsIn(row.member_groups ?? null),
 });
 
 interface BotRow extends DirectoryRow {
@@ -3434,7 +3453,9 @@ export const ACTIVE_PEOPLE = `SELECT id, name FROM users WHERE status = ${ACTIVE
  * (migrations/0063_agent_access.sql).
  */
 const DIRECTORY_COLUMNS = `users.id, users.name, users.username, users.bio, users.role, users.status, users.updated_at,
-  (users.role = ${BOT} AND users.bot_token IS NULL) AS agent, users.agent_access, users.notifications_paused_until`;
+  (users.role = ${BOT} AND users.bot_token IS NULL) AS agent, users.agent_access, users.notifications_paused_until,
+  (SELECT identities.groups FROM identities WHERE identities.user_id = users.id AND identities.groups IS NOT NULL
+    ORDER BY identities.groups_read_at DESC LIMIT 1) AS member_groups`;
 
 /** Everyone ?1 is told of, for the people directory: removed and banned people too, whose messages stay (`listedTo`). */
 const DIRECTORY = `SELECT ${DIRECTORY_COLUMNS} FROM users WHERE ${listedTo("?1")} ORDER BY id`;
@@ -4517,6 +4538,17 @@ export class WorkspaceStore {
    */
   async keepLinkedAccount(account: LinkedAccount, kept: SignInKept, now: string): Promise<void> {
     await this.db.batch([statement(REFRESH_IDENTITY, account.issuer, account.subject, account.name, account.emailAddress, now), ...this.keepingRefresh(account, kept)]);
+  }
+
+  /**
+   * Keeps the groups the account at `issuer` with `subject` was in, as the provider said at `readAt`,
+   * unless it has said since, answering whose account it is when they've changed, whose badge may have.
+   */
+  async keepGroups(issuer: string, subject: string, groups: string[], readAt: number): Promise<UserId | null> {
+    const kept = JSON.stringify([...new Set(groups)].sort());
+    const [changed] = await this.db.all<{ user_id: UserId }>(KEEP_GROUPS, issuer, subject, kept, readAt);
+    if (!changed) await this.db.run(STAMP_GROUPS, issuer, subject, readAt);
+    return changed?.user_id ?? null;
   }
 
   /** The statement that keeps the refresh token `kept` has for `account`, if it has one, to ask the provider with when it's due. */

@@ -177,6 +177,23 @@ large) and `pmpro-logo-192.png` (small). A missing part answers 200 but serves E
 `/app-icon` answers `no-cache` with an ETag, so a browser never shows an app icon a deploy has replaced.
 Safari keeps its own copies of a site's icons, which an "Add to Dock" app can go on using.
 
+## Membership badges
+
+A pill after a member's name (messages, room and workspace member lists, the new-DM picker, their page)
+says what they are on paidmembershipspro.com: **Team** for the chat's administrators, else the highest of
+**Max** (level 21), **VIP** (16, legacy), **Plus** (20) and **Standard** (6). Free (7), the download and
+course levels, anyone suspended, bots and agents get none. `EMBER_MEMBER_BADGES` in `wrangler.jsonc`
+sets the labels, colours and level ids; changing them takes a deploy. A pill can't be typed into a name,
+so a name like "Chris [PMPro Max]" stays plain text next to a real one.
+
+The level ids come from pmpro-ember's `groups` claim, which the Workspace keeps per linked account
+(`identities.groups`, migration `0094_identity_groups`) at every sign-in and at the hourly refresh of
+each account's token, so a change on www shows within about an hour, or at once when they sign in.
+Someone already signed in when this ships gets theirs at their next refresh; someone whose account was
+moved over at the cutover and hasn't signed in with single sign-on since has no refresh token, so no
+badge until they sign in. The code is generic (any provider's
+groups claim), so it could go upstream.
+
 ## Admin changes on the live chat
 
 Flint has an administrator account on chat.paidmembershipspro.com, "PMPro Admin", whose email and

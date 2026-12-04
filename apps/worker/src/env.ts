@@ -54,6 +54,12 @@ export interface Env {
    */
   EMBER_APP_ICONS?: string;
   /**
+   * The membership badges shown after people's names (member-badges.ts): a JSON object, or its text,
+   * with the administrators' badge and the others, highest first, each with the single sign-on groups
+   * that earn it. Unset, nobody has one.
+   */
+  EMBER_MEMBER_BADGES?: string | object;
+  /**
    * The setup password, which the Set up Ember page asks for, so that only whoever deployed Ember sets
    * it up (setup.ts). Deploy to Cloudflare's form asks the deployer to make one up. With neither it nor
    * EMBER_SETUP_TOKEN, setup is closed, except over loopback, where `wrangler dev` serves.

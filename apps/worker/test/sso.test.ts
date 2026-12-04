@@ -1478,6 +1478,71 @@ describe("Checking accounts with their refresh tokens", () => {
   });
 });
 
+describe("Membership badges from the groups claim", () => {
+  const badgeOf = async (viewer: Session, id: UserId) => {
+    const { users } = (await (await api("/api/users", { headers: as(viewer) })).json()) as Directory;
+    return users.find((user) => user.id === id)?.badge;
+  };
+  const due = () => workspaceSql("UPDATE identities SET refresh_due_at = ?", Date.now() - 1);
+
+  it("gives a member the highest badge their groups earn as they sign in, and none for groups that earn none", async () => {
+    const administrator = await setUpWithSso();
+    const gold = await ssoSession({ ...katherine, groups: ["staff", "badge-silver", "badge-gold"] });
+    const plain = await ssoSession(dorothy);
+    expect(await badgeOf(administrator, gold.user.id)).toEqual({ label: "Gold", tone: "amber" });
+    expect(await badgeOf(administrator, plain.user.id)).toBeUndefined();
+    // Nobody else's badge, and nobody's groups, are told to the person page but as the badge.
+    const person = (await (await api(`/api/users/${gold.user.id}`, { headers: as(plain) })).json()) as { person: Record<string, unknown> };
+    expect(person.person.badge).toEqual({ label: "Gold", tone: "amber" });
+    expect(person.person).not.toHaveProperty("groups");
+  });
+
+  it("follows the groups a refresh lists", async () => {
+    const administrator = await setUpWithSso();
+    const session = await ssoSession({ ...katherine, groups: ["badge-silver"] });
+    expect(await badgeOf(administrator, session.user.id)).toEqual({ label: "Silver", tone: "gray" });
+    provider.people.set(katherine.sub, { ...katherine, groups: ["badge-gold"] });
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await badgeOf(administrator, session.user.id)).toEqual({ label: "Gold", tone: "amber" });
+    // Leaving every group that earns one takes it away.
+    provider.people.set(katherine.sub, { ...katherine, groups: ["staff"] });
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await badgeOf(administrator, session.user.id)).toBeUndefined();
+  });
+
+  it("keeps the groups as they were when a refresh's answer doesn't list any", async () => {
+    const administrator = await setUpWithSso();
+    const session = await ssoSession({ ...katherine, groups: ["badge-gold"] });
+    provider.idToken = { groups: undefined };
+    provider.people.set(katherine.sub, { ...katherine, groups: undefined });
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await badgeOf(administrator, session.user.id)).toEqual({ label: "Gold", tone: "amber" });
+  });
+
+  it("gives no badge to a member who is suspended for their groups", async () => {
+    const administrator = await setUpWithSso({ only: true, allowedGroups: "staff" });
+    const session = await ssoSession({ ...katherine, groups: ["staff", "badge-gold"] });
+    expect(await badgeOf(administrator, session.user.id)).toEqual({ label: "Gold", tone: "amber" });
+    provider.people.set(katherine.sub, { ...katherine, groups: ["badge-gold"] });
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await statusOf(administrator, session.user.id)).toBe("suspended");
+    expect(await badgeOf(administrator, session.user.id)).toBeUndefined();
+  });
+
+  it("never lets an older read of the groups replace a newer one", async () => {
+    await setUpWithSso();
+    const session = await ssoSession({ ...katherine, groups: ["badge-gold"] });
+    const readAt = ((await workspaceSql("SELECT groups_read_at FROM identities")) as Array<{ groups_read_at: number }>)[0]!.groups_read_at;
+    await workspaceStub().keepGroups(ISSUER, katherine.sub, ["badge-silver"], readAt - 1000);
+    expect(await workspaceSql("SELECT groups FROM identities")).toEqual([{ groups: JSON.stringify(["badge-gold"]) }]);
+    expect(session.user.id).toBeTruthy();
+  });
+});
+
 // PMPro: moving the accounts the WordPress sign-in linked to single sign-on, and administrators' tools for it.
 describe("PMPro: moving linked accounts to single sign-on", () => {
   const WWW = "https://www.example.org";

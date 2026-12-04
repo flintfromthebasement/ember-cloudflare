@@ -87,7 +87,20 @@
     "EMBER_APP_SHORT_NAME": "PMPro Chat",
     // The app's own icon (PMPro's logo in a bubble on a blue tile), apart from the workspace logo the
     // pages show. A new folder for new icons, so installed apps see new addresses.
-    "EMBER_APP_ICONS": "/logos/pmpro-1"
+    "EMBER_APP_ICONS": "/logos/pmpro-1",
+    // The badge after a member's name (apps/worker/src/member-badges.ts): "Team" for the chat's
+    // administrators, else the highest of their levels on paidmembershipspro.com, which pmpro-ember's
+    // groups claim lists by id (Max 21, legacy VIP 16, Plus 20, Standard 6). Free (7), the lead-magnet
+    // levels, a lapsed membership and anyone suspended get none.
+    "EMBER_MEMBER_BADGES": {
+      "administrators": { "label": "Team", "tone": "blue" },
+      "badges": [
+        { "label": "Max", "tone": "green", "groups": ["21"] },
+        { "label": "VIP", "tone": "violet", "groups": ["16"] },
+        { "label": "Plus", "tone": "amber", "groups": ["20"] },
+        { "label": "Standard", "tone": "gray", "groups": ["6"] }
+      ]
+    }
   },
 
   // The D1 database messages go to when STORAGE_BACKEND is "d1" (docs/self-hosting.md#storage-durable-object-sqlite-or-d1).

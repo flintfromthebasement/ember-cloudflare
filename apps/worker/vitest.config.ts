@@ -30,6 +30,14 @@ const backend = (name: "do-sqlite" | "d1") => ({
           EMBER_MODELS_URL: "",
           // The workspace's logo as the app's icon, unless a test names a deployment's own (app-icon.test.ts).
           EMBER_APP_ICONS: "",
+          // Badges for groups no other test's people are in, so only the badge tests' people have one
+          // (sso.test.ts), whatever the deployment's wrangler.jsonc gives.
+          EMBER_MEMBER_BADGES: JSON.stringify({
+            badges: [
+              { label: "Gold", tone: "amber", groups: ["badge-gold"] },
+              { label: "Silver", tone: "gray", groups: ["badge-silver"] },
+            ],
+          }),
           // The deploy's setup token, which test/support.ts's `api` sends to set Ember up.
           EMBER_SETUP_TOKEN: "fedcba9876543210".repeat(4),
           // The test keys the recorded push was signed with (test/fixtures/README.md), so push is on

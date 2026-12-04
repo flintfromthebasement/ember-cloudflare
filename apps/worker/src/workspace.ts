@@ -186,7 +186,7 @@ import type { PickedTool, SetAsidePick } from "./apps/tools";
 import { seal, unseal } from "./sealed";
 import { isToken } from "./secrets";
 import { SessionCache } from "./session-cache";
-import { claimsOf, isAllowed, sameSignInRules, ssoProviderOf, ssoSettingsOf, toldAlike, type MemberElsewhere, type SsoProvider } from "./sso-provider";
+import { claimsOf, groupsOf, isAllowed, sameSignInRules, ssoProviderOf, ssoSettingsOf, toldAlike, type MemberElsewhere, type SsoProvider } from "./sso-provider";
 import { CLOSE_REASONS, closeTooLarge, isTooLarge, MAX_WORKSPACE_FRAME_SIZE, RESERVED_CLOSE_CODES } from "./sockets";
 import type { Transfer } from "./transfers";
 import type { TurnstileKeys } from "./turnstile";
@@ -4894,7 +4894,7 @@ export class Workspace extends DurableObject<Env> {
 
   /** Bots as administrators see them: with their avatars' addresses, and their keys in place of their tokens. */
   private async shownBots(bots: StoredBot[]): Promise<Bot[]> {
-    return (await directoryOf(bots, this.env.SESSION_SECRET)).map(({ token, ...bot }) => ({ ...bot, key: botKeyOf(bot.id, token) }));
+    return (await directoryOf(bots, this.env)).map(({ token, ...bot }) => ({ ...bot, key: botKeyOf(bot.id, token) }));
   }
 
   /** A bot as its edit page shows it to administrators. */
@@ -4910,7 +4910,7 @@ export class Workspace extends DurableObject<Env> {
   async agents(credentials: Credentials): Promise<Agent[] | "off" | "forbidden" | null> {
     const allowed = await this.mayAdministerAgents(credentials);
     if (allowed !== true) return allowed;
-    return directoryOf(await this.store.activeAgents(), this.env.SESSION_SECRET);
+    return directoryOf(await this.store.activeAgents(), this.env);
   }
 
   /**
@@ -4936,7 +4936,7 @@ export class Workspace extends DurableObject<Env> {
     if (!user) return null;
     const { ember, agents } = await this.store.availableAgents(user.id);
     const builtIn = ember ? [{ ...ember, description: EMBER_DOES, access: "everyone" as const, rooms: null }] : [];
-    return directoryOf([...builtIn, ...agents], this.env.SESSION_SECRET);
+    return directoryOf([...builtIn, ...agents], this.env);
   }
 
   /**
@@ -5706,7 +5706,7 @@ export class Workspace extends DurableObject<Env> {
 
   /** An agent as its page shows it to administrators, with its avatar's address. */
   private async shownAgentSettings({ avatar, ...agent }: StoredAgentSettings): Promise<AgentSettings> {
-    const [shown] = await directoryOf([agent], this.env.SESSION_SECRET);
+    const [shown] = await directoryOf([agent], this.env);
     return { ...shown!, avatar: avatar !== null };
   }
 
@@ -5849,8 +5849,18 @@ export class Workspace extends DurableObject<Env> {
    * Someone as the people directory lists them, with their avatar's address, and nothing else known of
    * them, such as their email address, whatever `person` brings.
    */
-  private async directoryUser({ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil }: DirectoryEntry): Promise<DirectoryUser> {
-    return (await directoryOf([{ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil }], this.env.SESSION_SECRET))[0]!;
+  private async directoryUser({ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil, groups }: DirectoryEntry): Promise<DirectoryUser> {
+    return (await directoryOf([{ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil, groups }], this.env))[0]!;
+  }
+
+  /**
+   * Keeps the groups the single sign-on provider at `issuer` said, as of `readAt`, that the account with
+   * `subject` is in, as a sign-in or a refresh hears them, telling everyone's workspace sockets of its person
+   * when they've changed, as their badge may have.
+   */
+  async keepGroups(issuer: string, subject: string, groups: string[], readAt: number): Promise<void> {
+    const changed = await this.store.keepGroups(issuer, subject, groups, readAt);
+    if (changed) await this.publishPerson(changed);
   }
 
   /** The profile of the person `credentials` signs in, or null without a valid session. */
@@ -6709,7 +6719,10 @@ export class Workspace extends DurableObject<Env> {
           const halfTold = current !== null && !toldAlike(provider, current);
           const dueAt = Date.now() + (halfTold ? SSO_RETRY_MS : SSO_CHECK_MS);
           const settled = await this.store.settleRefresh(provider.issuer, subject, sealedToken, { sealedToken: given, dueAt });
-          if (!settled || current === null || halfTold) return;
+          if (!settled || current === null) return;
+          // The groups the badges go by, whenever the answer lists them, whatever the card lets in by.
+          if (claims[current.groupsClaim] !== undefined) await this.keepGroups(provider.issuer, subject, groupsOf(claims, current.groupsClaim), readAt);
+          if (halfTold) return;
           // A refreshed ID token says the groups as signing in's did, so one without them puts its person in
           // none, but a refresh without one has only the userinfo endpoint's word, which may leave them out,
           // as Entra's always does, and then says nothing of them.

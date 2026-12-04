@@ -580,7 +580,7 @@ async function boostJson(env: Env, origin: string, roomId: RoomId, boost: Boost)
 
 /** The people `ids` names, by id, as `users/_user.json.jbuilder` writes them, with their avatars' addresses on `origin`. */
 async function peopleJson(env: Env, origin: string, ids: UserId[]) {
-  const people = await directoryOf(await workspace(env).directoryEntries([...new Set(ids)]), env.SESSION_SECRET);
+  const people = await directoryOf(await workspace(env).directoryEntries([...new Set(ids)]), env);
   return new Map(people.map(({ id, name, role, avatarUrl }) => [id, { id, name, role, avatar_url: `${origin}${avatarUrl}` }]));
 }
 

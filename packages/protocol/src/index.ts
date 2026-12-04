@@ -263,6 +263,22 @@ export interface DirectoryUser extends User {
    * Left out while they haven't paused them, and once the pause has ended.
    */
   pausedUntil?: string;
+  /**
+   * The membership badge after their name, which the deployment's EMBER_MEMBER_BADGES gives administrators
+   * and the members of the groups its single sign-on provider lists them in, the highest of those it names.
+   * Left out for anyone it gives none, and for anyone who isn't active.
+   */
+  badge?: MemberBadge;
+}
+
+/** The colours a membership badge can take, each tinting a pill in either theme. */
+export const MEMBER_BADGE_TONES = ["blue", "green", "violet", "amber", "gray"] as const;
+export type MemberBadgeTone = (typeof MEMBER_BADGE_TONES)[number];
+
+/** A membership badge: a short label, such as "Team" or "Plus", and its colour. */
+export interface MemberBadge {
+  label: string;
+  tone: MemberBadgeTone;
 }
 
 /**
