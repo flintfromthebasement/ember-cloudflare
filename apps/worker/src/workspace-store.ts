@@ -49,9 +49,11 @@ import {
   type SidebarRoom,
   type SidebarSection,
   type User,
+  type MemberBadge,
   type UserId,
   type UserStatus,
 } from "@ember/protocol";
+import { badgeFor, NO_BADGES, signInAccountsIn, type MemberBadges } from "./member-badges";
 import {
   ANSWER_LENGTHS,
   DEFAULT_LEVELS,
@@ -359,6 +361,12 @@ export interface DirectoryEntry extends User {
   keptFor: KeptFor | null;
   /** When the pause of their notifications ends, which may have passed, or null while they haven't paused them. */
   pausedUntil: string | null;
+  /**
+   * Their membership badge (member-badges.ts), left out for none. Worked out here, from the groups and the
+   * ids of the accounts they sign in with elsewhere, so neither leaves the Workspace, not even to a Worker
+   * of another version during a deploy, which would list whatever it's given.
+   */
+  badge?: MemberBadge;
 }
 
 /** Whom an AI agent that not everyone can ask is kept for (`AgentAccess`). */
@@ -1269,6 +1277,16 @@ const LINK_VERIFIED_EMAIL = `INSERT INTO identities (issuer, subject, user_id, c
     AND NOT EXISTS (SELECT 1 FROM identities WHERE identities.user_id = users.id AND identities.issuer = ?1)
   RETURNING user_id`;
 
+/**
+ * Keeps the groups ?3, as JSON or null for none known, that the account at issuer ?1 with subject ?2 is
+ * in, as read at ?4, unless a newer read is kept already, answering whose account it is if they changed.
+ */
+const KEEP_GROUPS = `UPDATE identities SET groups = ?3, groups_read_at = ?4
+  WHERE issuer = ?1 AND subject = ?2 AND groups_read_at <= ?4 AND groups IS NOT ?3 RETURNING user_id`;
+
+/** The same, but recording that they were read at ?4 when they haven't changed, so an older read can't replace them. */
+const STAMP_GROUPS = `UPDATE identities SET groups_read_at = ?3 WHERE issuer = ?1 AND subject = ?2 AND groups_read_at < ?3`;
+
 /** Keeps what the account at issuer ?1 with subject ?2 says of itself now, its name ?3 and email address ?4, recording when, ?5, if either has changed. */
 const REFRESH_IDENTITY = `UPDATE identities SET name = ?3, email_address = ?4, updated_at = ?5
   WHERE issuer = ?1 AND subject = ?2 AND (name IS NOT ?3 OR email_address IS NOT ?4)`;
@@ -1373,6 +1391,8 @@ interface DirectoryRow {
   agent: number;
   agent_access: string | null;
   notifications_paused_until: string | null;
+  /** The accounts they sign in with elsewhere, as a JSON array of [issuer, subject, groups, groups read at] rows. */
+  sign_in_accounts?: string | null;
 }
 
 /** The columns that say what avatar someone has uploaded (migrations/0032_avatars.sql). */
@@ -1437,7 +1457,8 @@ const keptForIn = (kept: string | null): KeptFor | null => (kept === "admins" ||
 /** Whom an agent `access` says who can ask is kept for, as its user keeps it: nobody when everyone can. */
 const keptForOf = (access: AgentAccess): KeptFor | null => (access === "everyone" ? null : access);
 
-const directoryEntry = (row: DirectoryRow): DirectoryEntry => ({
+/** Someone as `row` lists them, with the badge `badges` gives them, if any. */
+const directoryEntry = (row: DirectoryRow, badges: MemberBadges = NO_BADGES): DirectoryEntry => ({
   id: row.id,
   name: row.name,
   username: row.username,
@@ -1448,7 +1469,16 @@ const directoryEntry = (row: DirectoryRow): DirectoryEntry => ({
   agent: row.agent === 1,
   keptFor: keptForIn(row.agent_access),
   pausedUntil: row.notifications_paused_until,
+  ...withBadge(row, badges),
 });
+
+/** `row`'s badge as a field to spread, or nothing for none. */
+function withBadge(row: DirectoryRow, badges: MemberBadges): { badge?: MemberBadge } {
+  const role = ROLES[row.role] ?? "member";
+  const status = STATUSES[row.status] ?? "active";
+  const badge = badgeFor({ role, status, agent: row.agent === 1, signInAccounts: signInAccountsIn(row.sign_in_accounts ?? null) }, badges);
+  return badge ? { badge } : {};
+}
 
 interface BotRow extends DirectoryRow {
   bot_token: string | null;
@@ -3434,7 +3464,9 @@ export const ACTIVE_PEOPLE = `SELECT id, name FROM users WHERE status = ${ACTIVE
  * (migrations/0063_agent_access.sql).
  */
 const DIRECTORY_COLUMNS = `users.id, users.name, users.username, users.bio, users.role, users.status, users.updated_at,
-  (users.role = ${BOT} AND users.bot_token IS NULL) AS agent, users.agent_access, users.notifications_paused_until`;
+  (users.role = ${BOT} AND users.bot_token IS NULL) AS agent, users.agent_access, users.notifications_paused_until,
+  (SELECT json_group_array(json_array(identities.issuer, identities.subject, identities.groups, identities.groups_read_at))
+    FROM identities WHERE identities.user_id = users.id) AS sign_in_accounts`;
 
 /** Everyone ?1 is told of, for the people directory: removed and banned people too, whose messages stay (`listedTo`). */
 const DIRECTORY = `SELECT ${DIRECTORY_COLUMNS} FROM users WHERE ${listedTo("?1")} ORDER BY id`;
@@ -4169,7 +4201,14 @@ const MAX_PENDING_APP_SIGN_INS = 20;
 const MAX_PENDING_OWN_APP_SIGN_INS = 100;
 
 export class WorkspaceStore {
-  constructor(private readonly db: Db) {}
+  /** `badges`, the badges people have, as the deployment gives them (`memberBadgesOf`), none unless given. */
+  constructor(
+    private readonly db: Db,
+    private readonly badges: () => MemberBadges = () => NO_BADGES,
+  ) {}
+
+  /** Someone as `row` lists them, with their badge. */
+  private readonly entry = (row: DirectoryRow): DirectoryEntry => directoryEntry(row, this.badges());
 
   /** The workspace's account, or null until first run creates it. */
   async account(): Promise<JoinableAccount | null> {
@@ -4517,6 +4556,28 @@ export class WorkspaceStore {
    */
   async keepLinkedAccount(account: LinkedAccount, kept: SignInKept, now: string): Promise<void> {
     await this.db.batch([statement(REFRESH_IDENTITY, account.issuer, account.subject, account.name, account.emailAddress, now), ...this.keepingRefresh(account, kept)]);
+  }
+
+  /**
+   * Keeps the groups the account at `issuer` with `subject` was in, as the provider said at `readAt`,
+   * unless it has said since, answering whose account it is when they've changed, whose badge may have.
+   */
+  async keepGroups(issuer: string, subject: string, groups: string[] | null, readAt: number): Promise<UserId | null> {
+    const kept = groups === null ? null : JSON.stringify([...new Set(groups)].sort());
+    const [changed] = await this.db.all<{ user_id: UserId }>(KEEP_GROUPS, issuer, subject, kept, readAt);
+    if (!changed) await this.db.run(STAMP_GROUPS, issuer, subject, readAt);
+    return changed?.user_id ?? null;
+  }
+
+  /** Everyone with an account at `issuer` linked to them. */
+  async identityUserIds(issuer: string): Promise<UserId[]> {
+    return (await this.db.all<{ user_id: UserId }>(`SELECT DISTINCT user_id FROM identities WHERE issuer = ?`, issuer)).map(({ user_id }) => user_id);
+  }
+
+  /** Whose account at `issuer` with `subject` is, or null for one nobody has linked. */
+  async identityUserId(issuer: string, subject: string): Promise<UserId | null> {
+    const [row] = await this.db.all<{ user_id: UserId }>(`SELECT user_id FROM identities WHERE issuer = ? AND subject = ?`, issuer, subject);
+    return row?.user_id ?? null;
   }
 
   /** The statement that keeps the refresh token `kept` has for `account`, if it has one, to ask the provider with when it's due. */
@@ -5742,7 +5803,7 @@ export class WorkspaceStore {
    */
   async pauseNotifications(userId: UserId, until: string | null): Promise<DirectoryEntry | null> {
     const [, [row]] = (await this.db.batch([statement(PAUSE_NOTIFICATIONS, until, userId), statement(PERSON, userId)])) as [unknown, DirectoryRow[]];
-    return row ? directoryEntry(row) : null;
+    return row ? this.entry(row) : null;
   }
 
   /** Records that someone has dismissed the welcome card, at `now`, unless they had already. */
@@ -6049,7 +6110,7 @@ export class WorkspaceStore {
 
   /** The people with `ids`, whatever their status, as the people directory lists them. */
   async directoryEntries(ids: UserId[]): Promise<DirectoryEntry[]> {
-    return (await this.db.all<DirectoryRow>(DIRECTORY_WITH_IDS, JSON.stringify(ids))).map(directoryEntry);
+    return (await this.db.all<DirectoryRow>(DIRECTORY_WITH_IDS, JSON.stringify(ids))).map(this.entry);
   }
 
   /**
@@ -6059,36 +6120,36 @@ export class WorkspaceStore {
   async mentionable(query: string, roomId: RoomId | null, askerId: UserId): Promise<DirectoryEntry[]> {
     const rows =
       roomId === null ? await this.db.all<DirectoryRow>(MENTIONABLE_PEOPLE, query, askerId) : await this.db.all<DirectoryRow>(MENTIONABLE_MEMBERS, query, roomId, askerId);
-    return rows.map(directoryEntry);
+    return rows.map(this.entry);
   }
 
   /** Everyone `askerId` is told of, whatever their status, for the people directory. */
   async directory(askerId: UserId): Promise<DirectoryEntry[]> {
-    return (await this.db.all<DirectoryRow>(DIRECTORY, askerId)).map(directoryEntry);
+    return (await this.db.all<DirectoryRow>(DIRECTORY, askerId)).map(this.entry);
   }
 
   /** Someone as the people directory lists them, whatever their status, or null if nobody has id `userId`. */
   async person(userId: UserId): Promise<DirectoryEntry | null> {
     const [row] = await this.db.all<DirectoryRow>(PERSON, userId);
-    return row ? directoryEntry(row) : null;
+    return row ? this.entry(row) : null;
   }
 
   /** Someone a ban, or lifting one, can find: anyone with the id, as `person` reads them, unless they deleted their account. */
   async bannablePerson(userId: UserId): Promise<DirectoryEntry | null> {
     const [row] = await this.db.all<DirectoryRow>(BANNABLE_PERSON, userId);
-    return row ? directoryEntry(row) : null;
+    return row ? this.entry(row) : null;
   }
 
   /** Someone active, as the people directory lists them, or null unless `userId` is someone active. */
   async activePerson(userId: UserId): Promise<DirectoryEntry | null> {
     const [row] = await this.db.all<DirectoryRow>(ACTIVE_PERSON, userId);
-    return row ? directoryEntry(row) : null;
+    return row ? this.entry(row) : null;
   }
 
   /** Someone active, or suspended for their membership's lapsing, as the people directory lists them, or null for anyone else: whom removing finds. */
   async removablePerson(userId: UserId): Promise<DirectoryEntry | null> {
     const [row] = await this.db.all<DirectoryRow>(REMOVABLE_PERSON, userId);
-    return row ? directoryEntry(row) : null;
+    return row ? this.entry(row) : null;
   }
 
   /** Gives someone `role`, recording when. */
@@ -6219,9 +6280,9 @@ export class WorkspaceStore {
     ])) as [DirectoryRow[], Array<DirectoryRow & Pick<AgentRow, "description" | "every_open_room">>, Array<AgentRoom & { user_id: UserId }>];
     const roomsOf = Map.groupBy(rooms, (room) => room.user_id);
     return {
-      ember: ember ? directoryEntry(ember) : null,
+      ember: ember ? this.entry(ember) : null,
       agents: agents.map((row) => ({
-        ...directoryEntry(row),
+        ...this.entry(row),
         description: row.description,
         access: keptForIn(row.agent_access) ?? "everyone",
         rooms: row.every_open_room === 1 ? null : (roomsOf.get(row.id) ?? []).map(({ id, name }) => ({ id, name })),
@@ -6252,7 +6313,7 @@ export class WorkspaceStore {
 
   /** Every agent, whether Ember AI is on or off, as the people directory lists it. */
   async agentEntries(): Promise<DirectoryEntry[]> {
-    return (await this.db.all<DirectoryRow>(AGENTS_LISTED)).map(directoryEntry);
+    return (await this.db.all<DirectoryRow>(AGENTS_LISTED)).map(this.entry);
   }
 
   /** Whether `userId` is an agent's, whether Ember AI is on or off. */
@@ -6626,7 +6687,7 @@ export class WorkspaceStore {
   /** Someone with their email address, whatever their status, or null if nobody has id `userId`. */
   async personWithProfile(userId: UserId): Promise<ProfileEntry | null> {
     const [row] = await this.db.all<DirectoryRow & { email_address: string | null }>(PERSON_WITH_PROFILE, userId);
-    return row ? { ...directoryEntry(row), emailAddress: row.email_address } : null;
+    return row ? { ...this.entry(row), emailAddress: row.email_address } : null;
   }
 
   /**
@@ -6678,7 +6739,7 @@ export class WorkspaceStore {
   /** Someone with the avatar they've uploaded, or a bot was given, whatever their status, or null if nobody has id `userId`. */
   async personWithAvatar(userId: UserId): Promise<PicturedEntry | null> {
     const [row] = await this.db.all<DirectoryRow & AvatarColumns>(PERSON_WITH_AVATAR, userId);
-    return row ? { ...directoryEntry(row), avatar: avatarOf(row) } : null;
+    return row ? { ...this.entry(row), avatar: avatarOf(row) } : null;
   }
 
   /** Someone with their profile and the avatar they've uploaded, whatever their status, or null if nobody has id `userId`. */
@@ -6690,7 +6751,7 @@ export class WorkspaceStore {
     if (!row) return null;
     const accounts = JSON.parse(row.accounts) as LinkedAccount[];
     const membershipNeeded = row.membership_needed === 1;
-    return { ...directoryEntry(row), emailAddress: row.email_address, avatar: avatarOf(row), password: row.password === 1, membershipNeeded, accounts, picks: assistantPicksOf(row) };
+    return { ...this.entry(row), emailAddress: row.email_address, avatar: avatarOf(row), password: row.password === 1, membershipNeeded, accounts, picks: assistantPicksOf(row) };
   }
 
   /** How much `userId` picked for @ember to think, how long its answers to them are and the model it answers them with, or null for nobody. */

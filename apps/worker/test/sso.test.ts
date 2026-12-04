@@ -37,11 +37,15 @@ import {
   type SsoSettings,
 } from "@ember/protocol/sso";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { credentialsOf } from "../src/auth";
+import { directoryOf } from "../src/avatar-tokens";
 import { toBase64url } from "../src/encoding";
+import type { Env } from "../src/env";
 import { forgetProviders } from "../src/oidc";
 import { SSO_GIVE_UP_MS, type Workspace } from "../src/workspace";
-import { api, apiWith, cookieOf, freshDeploy, origin, shown, withWorkspaceEnv, workspaceSql, workspaceStub, type Session } from "./support";
+import { api, apiWith, cookieOf, freshDeploy, openWorkspaceSocket, origin, shown, withWorkspaceEnv, workspaceSql, workspaceStub, type Session, type WorkspaceSocket } from "./support";
 
 // Single sign-on against a fake OpenID Connect provider, which signs its tokens with keys made for the
 // suite, as Zitadel, Keycloak or any other provider would.
@@ -1475,6 +1479,242 @@ describe("Checking accounts with their refresh tokens", () => {
     expect(after!.refresh_due_at).toBeGreaterThan(Date.now() + 4 * 60 * 1000);
     expect(after!.refresh_due_at).toBeLessThan(Date.now() + 6 * 60 * 1000);
     expect(await signsIn(session)).toBe(true);
+  });
+});
+
+describe("Membership badges from the groups claim", () => {
+  /** The next frame about `userId` that `tab` hears: the person it lists, past anything else it hears. */
+  async function nextAbout(tab: WorkspaceSocket, userId: UserId): Promise<Record<string, unknown>> {
+    for (;;) {
+      const frame = (await tab.next()) as { type: string; user?: { id: UserId } };
+      if (frame.type === "user.updated" && frame.user?.id === userId) return frame.user as Record<string, unknown>;
+    }
+  }
+  const badgeOf = async (viewer: Session, id: UserId) => {
+    const { users } = (await (await api("/api/users", { headers: as(viewer) })).json()) as Directory;
+    return users.find((user) => user.id === id)?.badge;
+  };
+  const due = () => workspaceSql("UPDATE identities SET refresh_due_at = ?", Date.now() - 1);
+
+  it("gives a member the highest badge their groups earn as they sign in, and none for groups that earn none", async () => {
+    const administrator = await setUpWithSso();
+    const gold = await ssoSession({ ...katherine, groups: ["staff", "badge-silver", "badge-gold"] });
+    const plain = await ssoSession(dorothy);
+    expect(await badgeOf(administrator, gold.user.id)).toEqual({ label: "Gold", tone: "amber" });
+    expect(await badgeOf(administrator, plain.user.id)).toBeUndefined();
+    // Nobody else's badge, and nobody's groups, are told to the person page but as the badge.
+    const person = (await (await api(`/api/users/${gold.user.id}`, { headers: as(plain) })).json()) as { person: Record<string, unknown> };
+    expect(person.person.badge).toEqual({ label: "Gold", tone: "amber" });
+    expect(person.person).not.toHaveProperty("groups");
+  });
+
+  it("follows the groups a refresh lists", async () => {
+    const administrator = await setUpWithSso();
+    const session = await ssoSession({ ...katherine, groups: ["badge-silver"] });
+    expect(await badgeOf(administrator, session.user.id)).toEqual({ label: "Silver", tone: "gray" });
+    provider.people.set(katherine.sub, { ...katherine, groups: ["badge-gold"] });
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await badgeOf(administrator, session.user.id)).toEqual({ label: "Gold", tone: "amber" });
+    // Leaving every group that earns one takes it away.
+    provider.people.set(katherine.sub, { ...katherine, groups: ["staff"] });
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await badgeOf(administrator, session.user.id)).toBeUndefined();
+  });
+
+  it("keeps the groups as they were when a refresh's answer doesn't list any", async () => {
+    const administrator = await setUpWithSso();
+    const session = await ssoSession({ ...katherine, groups: ["badge-gold"] });
+    provider.idToken = { groups: undefined };
+    provider.people.set(katherine.sub, { ...katherine, groups: undefined });
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await badgeOf(administrator, session.user.id)).toEqual({ label: "Gold", tone: "amber" });
+  });
+
+  it("gives no badge to a member who is suspended for their groups", async () => {
+    const administrator = await setUpWithSso({ only: true, allowedGroups: "staff" });
+    const session = await ssoSession({ ...katherine, groups: ["staff", "badge-gold"] });
+    expect(await badgeOf(administrator, session.user.id)).toEqual({ label: "Gold", tone: "amber" });
+    provider.people.set(katherine.sub, { ...katherine, groups: ["badge-gold"] });
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await statusOf(administrator, session.user.id)).toBe("suspended");
+    expect(await badgeOf(administrator, session.user.id)).toBeUndefined();
+  });
+
+  it("never lets an older read of the groups replace a newer one", async () => {
+    await setUpWithSso();
+    await ssoSession({ ...katherine, groups: ["badge-gold"] });
+    const readAt = ((await workspaceSql("SELECT groups_read_at FROM identities")) as Array<{ groups_read_at: number }>)[0]!.groups_read_at;
+    await runInDurableObject(workspaceStub(), (instance: Workspace) =>
+      (instance as unknown as { keepGroups(issuer: string, subject: string, groups: string[], readAt: number): Promise<void> }).keepGroups(ISSUER, katherine.sub, ["badge-silver"], readAt - 1000),
+    );
+    expect(await workspaceSql("SELECT groups FROM identities")).toEqual([{ groups: JSON.stringify(["badge-gold"]) }]);
+  });
+
+  it("takes the badge away when a sign-in lists no groups at all", async () => {
+    const administrator = await setUpWithSso();
+    const session = await ssoSession({ ...katherine, groups: ["badge-gold"] });
+    expect(await badgeOf(administrator, session.user.id)).toEqual({ label: "Gold", tone: "amber" });
+    await ssoSession({ ...katherine, groups: [] });
+    expect(await badgeOf(administrator, session.user.id)).toBeUndefined();
+    expect(await workspaceSql("SELECT groups FROM identities")).toEqual([{ groups: "[]" }]);
+  });
+
+  it("forgets the groups, and the badge, once the provider no longer takes the account's refresh token", async () => {
+    const administrator = await setUpWithSso();
+    const session = await ssoSession({ ...katherine, groups: ["badge-gold"] });
+    const tab = await openWorkspaceSocket(administrator);
+    provider.revoked.add(katherine.sub);
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await badgeOf(administrator, session.user.id)).toBeUndefined();
+    expect(await workspaceSql("SELECT groups FROM identities")).toEqual([{ groups: null }]);
+    expect(await nextAbout(tab, session.user.id)).not.toHaveProperty("badge");
+    tab.ws.close();
+  });
+
+  it("forgets the groups, and the badge, once the provider hasn't answered for a day", async () => {
+    const administrator = await setUpWithSso();
+    const session = await ssoSession({ ...katherine, groups: ["badge-gold"] });
+    provider.down = true;
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    // A day isn't up: the badge stays while it's asked again.
+    expect(await badgeOf(administrator, session.user.id)).toEqual({ label: "Gold", tone: "amber" });
+    await workspaceSql("UPDATE identities SET refresh_failing_since = ?, refresh_due_at = ?", Date.now() - SSO_GIVE_UP_MS - 1, Date.now() - 1);
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await badgeOf(administrator, session.user.id)).toBeUndefined();
+  });
+
+  it("tells open tabs of a badge as it changes with a refresh, and of nothing when only unbadged groups change", async () => {
+    const administrator = await setUpWithSso();
+    const session = await ssoSession({ ...katherine, groups: ["badge-silver"] });
+    const tab = await openWorkspaceSocket(administrator);
+    provider.people.set(katherine.sub, { ...katherine, groups: ["badge-silver", "staff"] });
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    provider.people.set(katherine.sub, { ...katherine, groups: ["badge-gold"] });
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    // The first frame about her is the gold badge's: adding "staff" told nobody.
+    expect(await nextAbout(tab, session.user.id)).toMatchObject({ badge: { label: "Gold", tone: "amber" } });
+    tab.ws.close();
+  });
+
+  it("tells open tabs the badge is gone once an administrator unlinks the account", async () => {
+    const administrator = await setUpWithSso();
+    const session = await ssoSession({ ...katherine, groups: ["badge-gold"] });
+    const tab = await openWorkspaceSocket(administrator);
+    const unlinked = await api("/api/pmpro/identities", { method: "DELETE", headers: { ...as(administrator), "Content-Type": "application/json" }, body: JSON.stringify({ userId: session.user.id }) });
+    expect(unlinked.status).toBe(204);
+    expect(await nextAbout(tab, session.user.id)).not.toHaveProperty("badge");
+    expect(await badgeOf(administrator, session.user.id)).toBeUndefined();
+    tab.ws.close();
+  });
+
+  it("gives the team's badge to an account the team lists, not to an administrator it doesn't, and leaves it be as roles change", async () => {
+    const administrator = await setUpWithSso();
+    // The administrator signed in with a password, linked nowhere the team lists.
+    expect(await badgeOf(administrator, administrator.user.id)).toBeUndefined();
+    const mary = await ssoSession({ sub: "4999", name: "Mary Jackson", email: "mary@example.com", email_verified: true, groups: ["badge-gold"] });
+    expect(await badgeOf(administrator, mary.user.id)).toEqual({ label: "Crew", tone: "blue", team: true });
+    const katherines = await ssoSession({ ...katherine, groups: ["badge-gold"] });
+    const tab = await openWorkspaceSocket(administrator);
+    const promote = (id: UserId, role: string) =>
+      api(`/api/account/users/${id}`, { method: "PATCH", headers: { ...as(administrator), "Content-Type": "application/json" }, body: JSON.stringify({ role }) });
+    expect((await promote(katherines.user.id, "administrator")).status).toBe(200);
+    // Made an administrator, Katherine keeps her membership's badge, and the team's isn't hers.
+    expect(await nextAbout(tab, katherines.user.id)).toMatchObject({ role: "administrator", badge: { label: "Gold", tone: "amber" } });
+    expect((await promote(mary.user.id, "administrator")).status).toBe(200);
+    expect(await nextAbout(tab, mary.user.id)).toMatchObject({ role: "administrator", badge: { label: "Crew", tone: "blue", team: true } });
+    tab.ws.close();
+  });
+
+  it("takes the team's badge away too once the provider no longer takes the account's refresh token", async () => {
+    const administrator = await setUpWithSso();
+    const mary = await ssoSession({ sub: "4999", name: "Mary Jackson", email: "mary@example.com", email_verified: true, groups: ["badge-gold"] });
+    expect(await badgeOf(administrator, mary.user.id)).toEqual({ label: "Crew", tone: "blue", team: true });
+    const tab = await openWorkspaceSocket(administrator);
+    provider.revoked.add("4999");
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await nextAbout(tab, mary.user.id)).not.toHaveProperty("badge");
+    expect(await badgeOf(administrator, mary.user.id)).toBeUndefined();
+    tab.ws.close();
+    // Signing in again, the provider vouches for her again.
+    provider.revoked.delete("4999");
+    await ssoSession({ sub: "4999", name: "Mary Jackson", email: "mary@example.com", email_verified: true, groups: [] });
+    expect(await badgeOf(administrator, mary.user.id)).toEqual({ label: "Crew", tone: "blue", team: true });
+  });
+
+  it("goes by the account at the badges' issuer alone, not groups kept at another", async () => {
+    const administrator = await setUpWithSso();
+    const session = await ssoSession({ ...katherine, groups: ["badge-gold"] });
+    const at = new Date().toISOString();
+    await workspaceSql(
+      "INSERT INTO identities (issuer, subject, user_id, created_at, updated_at, groups, groups_read_at) VALUES ('https://old.example.com', '7', ?, ?, ?, '[\"badge-gold\"]', ?)",
+      session.user.id, at, at, Date.now() + 60_000,
+    );
+    // Her account at the issuer stops being vouched for: the newer groups elsewhere don't stand in.
+    provider.revoked.add(katherine.sub);
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await badgeOf(administrator, session.user.id)).toBeUndefined();
+  });
+
+  it("tells open tabs of the team's badge as signing in links an account the team lists by its verified email address", async () => {
+    const administrator = await setUpWithSso({ linksVerifiedEmails: true });
+    const member = await joinWithInvitation(administrator);
+    const tab = await openWorkspaceSocket(administrator);
+    expect((await signedInAs(await signInWithSso({ ...gracesAccount, sub: "4999" }))).id).toBe(member.user.id);
+    expect(await nextAbout(tab, member.user.id)).toMatchObject({ badge: { label: "Crew", tone: "blue", team: true } });
+    tab.ws.close();
+  });
+
+  it("tells open tabs of the team's badge as an administrator moves accounts to the provider", async () => {
+    const administrator = await setUpWithSso();
+    const grace = await joinAsGrace();
+    const at = new Date().toISOString();
+    await workspaceSql("INSERT INTO identities (issuer, subject, user_id, created_at, updated_at) VALUES ('https://www.example.org', '4999', ?, ?, ?)", grace.user.id, at, at);
+    expect(await badgeOf(administrator, grace.user.id)).toBeUndefined();
+    const tab = await openWorkspaceSocket(administrator);
+    const moved = await api("/api/pmpro/identities/move", { method: "POST", headers: as(administrator), body: JSON.stringify({ from: "https://www.example.org" }) });
+    expect(moved.status).toBe(200);
+    expect(await nextAbout(tab, grace.user.id)).toMatchObject({ badge: { label: "Crew", tone: "blue", team: true } });
+    tab.ws.close();
+  });
+
+  it("lets nobody's groups or accounts elsewhere out of the Workspace, only their badge, even to a Worker that lists whatever it's given", async () => {
+    const administrator = await setUpWithSso();
+    const gold = await ssoSession({ ...katherine, groups: ["badge-gold", "staff"] });
+    await ssoSession({ sub: "4999", name: "Mary Jackson", email: "mary@example.com", email_verified: true, groups: ["badge-silver"] });
+    const credentials = (await credentialsOf(new Request(origin, { headers: as(administrator) }), env as unknown as Env))!;
+    // What the Workspace answers the Worker with, as an older Worker, mid-deploy or rolled back, would take it.
+    const answers = await runInDurableObject(workspaceStub(), async (workspace: Workspace) => ({
+      directory: await workspace.directory(credentials),
+      entries: await workspace.directoryEntries([gold.user.id]),
+      person: await workspace.person(credentials, gold.user.id),
+    }));
+    const told = JSON.stringify(answers);
+    for (const secret of ["badge-gold", "badge-silver", "staff", katherine.sub, "4999", ISSUER, "groups", "signInAccounts", "sign_in_accounts"]) expect(told).not.toContain(secret);
+    expect(answers.directory!.find(({ id }) => id === gold.user.id)?.badge).toEqual({ label: "Gold", tone: "amber" });
+    // pmpro's directoryOf before badges, which spreads whatever else an entry has, lists the badge and nothing more.
+    const listed = await directoryOf(answers.directory!, (env as unknown as Env).SESSION_SECRET);
+    expect(Object.keys(listed.find(({ id }) => id === gold.user.id)!).sort()).toEqual(["avatarUrl", "badge", "bio", "id", "name", "role", "status", "username"].sort());
+    expect(await (await api("/api/users", { headers: as(administrator) })).text()).not.toContain("badge-gold");
+  });
+
+  it("tells open tabs of the team's badge as an administrator links an account the team lists", async () => {
+    const administrator = await setUpWithSso();
+    const tab = await openWorkspaceSocket(administrator);
+    const linked = await api("/api/pmpro/identities", { method: "POST", headers: { ...as(administrator), "Content-Type": "application/json" }, body: JSON.stringify({ userId: administrator.user.id, subject: "4999" }) });
+    expect(linked.status).toBe(201);
+    expect(await nextAbout(tab, administrator.user.id)).toMatchObject({ badge: { label: "Crew", tone: "blue", team: true } });
+    expect(await badgeOf(administrator, administrator.user.id)).toEqual({ label: "Crew", tone: "blue", team: true });
+    tab.ws.close();
   });
 });
 

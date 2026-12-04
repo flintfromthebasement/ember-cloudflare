@@ -313,6 +313,22 @@ describe("A bot's profile", () => {
     expect(screen.queryByText("Agent")).toBeNull();
   });
 
+  it("shows a member's membership badge under their avatar, and none for someone without one", async () => {
+    const priya: Person = { id: "u4", name: "Priya", bio: null, role: "member", status: "active", avatarUrl: "/users/t4/avatar?v=1", badge: { label: "Plus", tone: "amber" } };
+    serve(found(priya));
+    showPage(priya);
+    expect(await avatar()).toBeVisible();
+    const badge = screen.getByText("Plus");
+    expect(badge).toHaveAttribute("data-member-badge", "amber");
+    cleanup();
+
+    const { badge: _, ...plain } = priya;
+    serve(found(plain));
+    showPage(plain);
+    expect(await avatar()).toBeVisible();
+    expect(document.querySelector("[data-member-badge]")).toBeNull();
+  });
+
   describe("an agent's", () => {
     const recap: Person = { ...bender, id: "u4", name: "Recap", agent: true };
     const HAIKU: AgentProfile = { description: "Sums up long threads", model: "anthropic/claude-haiku-5.5", modelName: "Claude Haiku 5.5", setUpBy: { id: grace.id, name: grace.name } };

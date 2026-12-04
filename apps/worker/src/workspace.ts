@@ -186,7 +186,8 @@ import type { PickedTool, SetAsidePick } from "./apps/tools";
 import { seal, unseal } from "./sealed";
 import { isToken } from "./secrets";
 import { SessionCache } from "./session-cache";
-import { claimsOf, isAllowed, sameSignInRules, ssoProviderOf, ssoSettingsOf, toldAlike, type MemberElsewhere, type SsoProvider } from "./sso-provider";
+import { memberBadgesOf, sameBadge } from "./member-badges";
+import { claimsOf, groupsOf, isAllowed, sameSignInRules, ssoProviderOf, ssoSettingsOf, toldAlike, type MemberElsewhere, type SsoProvider } from "./sso-provider";
 import { CLOSE_REASONS, closeTooLarge, isTooLarge, MAX_WORKSPACE_FRAME_SIZE, RESERVED_CLOSE_CODES } from "./sockets";
 import type { Transfer } from "./transfers";
 import type { TurnstileKeys } from "./turnstile";
@@ -727,6 +728,7 @@ export const ACCOUNT_NAME = "Ember";
 const FIRST_ROOM_NAMES = ["general", "random"];
 
 /** The account at `issuer` that `member` signed in to, as `identities` keeps it: named as Memberful or the provider does, not as the person is here. */
+
 const linkedAccountOf = (issuer: string, member: MemberElsewhere): LinkedAccount => ({ issuer, subject: member.id, name: member.fullName, emailAddress: member.emailAddress });
 
 /** Your profile, and the sign-in link it shows you, by the session asking, which the Worker signs. */
@@ -1286,7 +1288,7 @@ export class Workspace extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
     this.db = openDb(env, ctx.storage, "workspace");
     this.presence = new Presence(ctx);
-    this.store = new WorkspaceStore(this.db);
+    this.store = new WorkspaceStore(this.db, () => memberBadgesOf(this.env));
     this.outside = new OutsideStore(this.db);
     this.reports = new ReportStore(this.db);
     // The outbox can hold revocations with no alarm set for them: the Workspace can stop after saving a
@@ -1469,7 +1471,7 @@ export class Workspace extends DurableObject<Env> {
     if (!administrator) return "forbidden";
     const issuer = (await this.ssoProvider())?.issuer;
     if (!issuer) return "no provider";
-    const outcome = await this.store.linkIdentityByHand(userId, { ...account, issuer }, new Date().toISOString());
+    const outcome = await this.badgeChanging(userId, () => this.store.linkIdentityByHand(userId, { ...account, issuer }, new Date().toISOString()));
     if (outcome === "linked") this.linkedSites.add(issuer);
     return { outcome, issuer };
   }
@@ -1482,7 +1484,7 @@ export class Workspace extends DurableObject<Env> {
     const issuer = (await this.ssoProvider())?.issuer;
     if (!issuer) return "no provider";
     return this.closingSockets(async () => {
-      if (!(await this.store.unlinkIdentityByHand(userId, issuer))) return "not linked";
+      if (!(await this.badgeChanging(userId, () => this.store.unlinkIdentityByHand(userId, issuer)))) return "not linked";
       await this.forgetUnlinked();
       return "unlinked";
     });
@@ -1503,7 +1505,9 @@ export class Workspace extends DurableObject<Env> {
     if (!administrator) return "forbidden";
     const target = to ?? (await this.ssoProvider())?.issuer;
     if (!target) return "no provider";
-    const moved = await this.store.moveIdentities(from, target, via, new Date().toISOString());
+    // Badges go by the accounts at the badges' issuer, so moving accounts to it, or from it, can change them.
+    const movable = await this.store.identityUserIds(from);
+    const moved = await this.badgesChanging(movable, () => this.store.moveIdentities(from, target, via, new Date().toISOString()));
     if (moved.moved.length > 0) {
       console.log(`Moved ${moved.moved.length} linked account(s) from ${from} to ${target} (${via}); ${moved.left.length} left`);
       this.linkedSites.add(target);
@@ -3280,6 +3284,8 @@ export class Workspace extends DurableObject<Env> {
         const status = await this.settleMembership(issuer, member.id, linked, member.subscribed, readAt, true);
         // Another account of theirs may keep them in, but this one doesn't sign them in.
         if (status !== "active" || (linked.membershipNeeded && !member.subscribed)) return "membership";
+        // Kept here, not by the Worker after, so a Worker newer than this object during a deploy can't fail a sign-in.
+        await this.keepGroupsOf(issuer, member, readAt);
         // On D1 a role change can overlap it, so it's remembered only if none did.
         const session = await this.sessions.keep(tokenDigest, () =>
           this.store.startLinkedSession(linked.userId, sortableId(), tokenDigest, client, new Date().toISOString(), linkedAccountOf(issuer, member), kept),
@@ -3312,6 +3318,7 @@ export class Workspace extends DurableObject<Env> {
       }
       this.linkedSites.add(issuer);
       await this.keepChecking(via, kept);
+      if (member.groups) await this.store.keepGroups(issuer, member.id, member.groups, readAt);
       this.sessions.remember(tokenDigest, session);
       await this.publishPerson(session.user.id);
       this.tellWelcomed(session.user.id, welcomed);
@@ -3345,7 +3352,11 @@ export class Workspace extends DurableObject<Env> {
     if (!member.emailVerified || member.emailAddress === null) return null;
     if (via === "sso" && !(await this.ssoProvider())?.linksVerifiedEmails) return null;
     const userId = await this.store.linkVerifiedEmail(linkedAccountOf(issuer, member), via, member.emailAddress, readAt, new Date().toISOString());
-    return userId === null ? null : this.store.linkedPerson(issuer, member.id, otherWays);
+    if (userId === null) return null;
+    // They had no account at the issuer till now, so no badge: one the account gives them, as the team's, is news to open tabs.
+    const person = await this.store.person(userId);
+    if (person?.badge) await this.publish(person);
+    return this.store.linkedPerson(issuer, member.id, otherWays);
   }
 
   /**
@@ -3462,11 +3473,15 @@ export class Workspace extends DurableObject<Env> {
         if (!person) return "refused";
         if (person.subject !== null) return "another";
         if (person.membershipNeeded && !member.subscribed) return "membership";
-        const connected = await this.store.connectIdentity(connecting, linkedAccountOf(issuer, member), via, readAt, !member.subscribed, new Date().toISOString(), kept);
+        // A new account may put them on the team.
+        const connected = await this.badgeChanging(userId, () =>
+          this.store.connectIdentity(connecting, linkedAccountOf(issuer, member), via, readAt, !member.subscribed, new Date().toISOString(), kept),
+        );
         if (!connected) return "refused";
         this.linkedSites.add(issuer);
       }
       await this.keepChecking(via, kept);
+      await this.keepGroupsOf(issuer, member, readAt);
       if (tokenDigest === null) {
         // An account connected meanwhile, as by another connection started alongside, keeps this, the
         // provider's latest word, as a session started with it would.
@@ -3530,9 +3545,11 @@ export class Workspace extends DurableObject<Env> {
       // As when a password is changed, until the database says what it did.
       let done: Disconnection | null = null;
       try {
-        done = await this.sessions.change(
-          (session) => session.user.id === user.id,
-          () => this.store.disconnectIdentity(user.id, issuer, checked, ended),
+        done = await this.badgeChanging(user.id, () =>
+          this.sessions.change(
+            (session) => session.user.id === user.id,
+            () => this.store.disconnectIdentity(user.id, issuer, checked, ended),
+          ),
         );
       } finally {
         // Whether or not it saved: the sockets of sessions that didn't end are let in again, and the site is
@@ -3736,9 +3753,12 @@ export class Workspace extends DurableObject<Env> {
     // As when signing out, until the database says it queued nothing.
     let queued = true;
     try {
-      queued = await this.sessions.change(
-        (session) => session.user.id === userId,
-        () => this.store.resetPassword(userId, passwordDigest, CloseCode.Reconnect, now, new Date(now).toISOString()),
+      // The accounts it unlinks take the badge their groups gave with them.
+      queued = await this.badgeChanging(userId, () =>
+        this.sessions.change(
+          (session) => session.user.id === userId,
+          () => this.store.resetPassword(userId, passwordDigest, CloseCode.Reconnect, now, new Date(now).toISOString()),
+        ),
       );
     } finally {
       // Whether or not it saved: sockets whose sessions didn't end are let in again, and the sites nobody
@@ -5849,8 +5869,41 @@ export class Workspace extends DurableObject<Env> {
    * Someone as the people directory lists them, with their avatar's address, and nothing else known of
    * them, such as their email address, whatever `person` brings.
    */
-  private async directoryUser({ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil }: DirectoryEntry): Promise<DirectoryUser> {
-    return (await directoryOf([{ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil }], this.env.SESSION_SECRET))[0]!;
+  private async directoryUser({ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil, badge }: DirectoryEntry): Promise<DirectoryUser> {
+    return (await directoryOf([{ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil, ...(badge && { badge }) }], this.env.SESSION_SECRET))[0]!;
+  }
+
+  /**
+   * Keeps the groups the single sign-on provider at `issuer` said, as of `readAt`, that the account with
+   * `subject` is in, or forgets them, for null, as once it no longer vouches for the account, telling
+   * everyone's workspace sockets of its person only when their badge changes with them.
+   */
+  private async keepGroups(issuer: string, subject: string, groups: string[] | null, readAt: number): Promise<void> {
+    const userId = await this.store.identityUserId(issuer, subject);
+    if (userId === null) return;
+    await this.badgeChanging(userId, () => this.store.keepGroups(issuer, subject, groups, readAt));
+  }
+
+  /** The groups `member` is in kept, as a sign-in or connection hears them, when the provider listed them. */
+  private async keepGroupsOf(issuer: string, member: MemberElsewhere, readAt: number): Promise<void> {
+    if (member.groups) await this.keepGroups(issuer, member.id, member.groups, readAt);
+  }
+
+  /**
+   * Makes `change`, which may change `userId`'s badge, as their groups or their linked accounts change, and
+   * tells everyone's workspace sockets of them if it did, so open tabs neither keep a badge they've lost nor
+   * miss one they've earned. A change that leaves the badge as it was tells nobody.
+   */
+  private badgeChanging<T>(userId: UserId, change: () => Promise<T>): Promise<T> {
+    return this.badgesChanging([userId], change);
+  }
+
+  /** The same for everyone `userIds` names. */
+  private async badgesChanging<T>(userIds: UserId[], change: () => Promise<T>): Promise<T> {
+    const before = new Map((await this.store.directoryEntries(userIds)).map((person) => [person.id, person.badge]));
+    const done = await change();
+    for (const person of await this.store.directoryEntries(userIds)) if (!sameBadge(before.get(person.id), person.badge)) await this.publish(person);
+    return done;
   }
 
   /** The profile of the person `credentials` signs in, or null without a valid session. */
@@ -5984,8 +6037,11 @@ export class Workspace extends DurableObject<Env> {
         if (queued) await this.revocationsQueued(now);
         if (unlinked) await this.forgetUnlinked();
       }
-      const changed = { ...person, ...profile, password: person.password || passwordDigest !== null, accounts: unlinked ? [] : person.accounts, updatedAt: at };
-      if (listed) this.broadcast({ type: "user.updated", user: await this.directoryUser(changed) });
+      // Unlinked, their accounts' groups go, and the badge they gave with them.
+      const { badge, ...unbadged } = person;
+      const changed = { ...unbadged, ...profile, password: person.password || passwordDigest !== null, accounts: unlinked ? [] : person.accounts, updatedAt: at, ...(!unlinked && badge && { badge }) };
+      const badgeLost = unlinked && badge !== undefined;
+      if (listed || badgeLost) this.broadcast({ type: "user.updated", user: await this.directoryUser(changed) });
       return this.yourProfile(changed, session);
     });
   }
@@ -6709,7 +6765,10 @@ export class Workspace extends DurableObject<Env> {
           const halfTold = current !== null && !toldAlike(provider, current);
           const dueAt = Date.now() + (halfTold ? SSO_RETRY_MS : SSO_CHECK_MS);
           const settled = await this.store.settleRefresh(provider.issuer, subject, sealedToken, { sealedToken: given, dueAt });
-          if (!settled || current === null || halfTold) return;
+          if (!settled || current === null) return;
+          // The groups the badges go by, whenever the answer lists them, whatever the card lets in by.
+          if (claims[current.groupsClaim] !== undefined) await this.keepGroups(provider.issuer, subject, groupsOf(claims, current.groupsClaim), readAt);
+          if (halfTold) return;
           // A refreshed ID token says the groups as signing in's did, so one without them puts its person in
           // none, but a refresh without one has only the userinfo endpoint's word, which may leave them out,
           // as Entra's always does, and then says nothing of them.
@@ -6748,6 +6807,8 @@ export class Workspace extends DurableObject<Env> {
     // One at a time with sign-ins, so that none keeps its token between forgetting this one and ending them.
     return this.closingSockets(async () => {
       if (!(await this.store.settleRefresh(issuer, subject, asked, null))) return;
+      // Without the provider's word, the groups it last listed say nothing anymore, so their badge goes.
+      await this.keepGroups(issuer, subject, null, Date.now());
       try {
         await this.endLoggedOut(issuer, { subject, sid: null, startedBy: Date.now(), everywhere });
       } catch (error) {

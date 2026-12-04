@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 // The rows of the people lists, which the room forms and workspace settings share, and the rule between
 // their groups.
 
-/** One row of a list: a picture, the name in a pill, a dashed line, and what follows. */
-export function ListRow({ figure, name, children }: { figure: ReactNode; name: string; children?: ReactNode }) {
+/** One row of a list: a picture, the name in a pill, a badge after it, if they have one, a dashed line, and what follows. */
+export function ListRow({ figure, name, badge, children }: { figure: ReactNode; name: string; badge?: ReactNode; children?: ReactNode }) {
   return (
     <li className="flex items-center gap-x-[1ch]">
       {figure}
@@ -13,6 +13,7 @@ export function ListRow({ figure, name, children }: { figure: ReactNode; name: s
           <strong>{name}</strong>
         </div>
       </div>
+      {badge}
       <hr aria-hidden="true" className="min-w-[2ch] grow border-t border-dashed" />
       {children}
     </li>

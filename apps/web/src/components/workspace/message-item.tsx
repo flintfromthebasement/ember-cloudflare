@@ -12,6 +12,7 @@ import { cardsQuote, dateTimeLabel, lastReplyLabel, timeLabel } from "@/lib/mess
 import { isPending, type PendingMessage } from "@/lib/room-state";
 import { cn } from "@/lib/utils";
 import { AgentBadge, isAgent } from "./agent-badge";
+import { MemberBadgeOf } from "./member-badge";
 import { Attachment } from "./attachment";
 import { BotCards } from "./bot-card";
 import { HuddleShown, HuddleSummary, HuddleTile, HuddleTitle, isLive } from "./huddle-message";
@@ -228,7 +229,7 @@ function BlockedMessage({ onShow, ...place }: StandInProps & { onShow: () => voi
 
 /**
  * The author's name as the people directory lists them now, which runs to an ellipsis rather than wrap,
- * and shows their bio on hover, then the agent badge for an AI agent.
+ * and shows their bio on hover, then the agent badge for an AI agent, or their membership badge.
  */
 function Author({ user }: { user: User }) {
   const listed = useContext(PeopleContext).get(user.id) ?? user;
@@ -238,6 +239,7 @@ function Author({ user }: { user: User }) {
         {listed.name}
       </strong>
       {isAgent(listed) && <AgentBadge />}
+      <MemberBadgeOf user={listed} className="self-center" />
     </>
   );
 }

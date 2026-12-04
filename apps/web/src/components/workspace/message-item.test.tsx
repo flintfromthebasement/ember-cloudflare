@@ -491,6 +491,31 @@ describe("Message rows", () => {
     expect(within(headings[0]!).getByText("Agent")).toHaveAttribute("data-slot", "badge");
   });
 
+  it("follows an author's name with the membership badge the people directory lists them with, which a name typed with brackets doesn't get", () => {
+    const person = (id: string, name: string, changes: Partial<DirectoryUser> = {}): DirectoryUser => ({ id, name, bio: null, role: "member", status: "active", avatarUrl: "", ...changes });
+    const authors = [person("u4", "Priya", { badge: { label: "Max", tone: "green" } }), person("u5", "Chris [PMPro Max]")];
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
+    const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
+    render(
+      <PeopleContext value={new Map(authors.map((author) => [author.id, author]))}>
+        {authors.map(({ id, name }) => (
+          <MessageItem
+            key={id}
+            message={message({ id, clientMessageId: id, creator: { id, name }, createdAt: "2026-10-12T15:04:00" })}
+            me={{ ...ada, administrator: false }}
+            {...{ threaded: false, editing: false, actions, editors }}
+          />
+        ))}
+      </PeopleContext>,
+    );
+    const headings = screen.getAllByRole("heading", { level: 3 });
+    expect(headings.map((heading) => heading.textContent)).toEqual(["Priya Max3:04 PM", "Chris [PMPro Max]3:04 PM"]);
+    const badge = within(headings[0]!).getByText("Max");
+    expect(badge).toHaveAttribute("data-member-badge", "green");
+    expect(badge).toHaveAttribute("title", "Membership: Max");
+    expect(headings[1]!.querySelector("[data-member-badge]")).toBeNull();
+  });
+
   it("titles the author with their bio as the people directory lists it, or with just their name", () => {
     const listed = (user: User, name: string, bio: string | null) => [user.id, { ...user, name, bio, role: "member", status: "active", avatarUrl: "" }] as const;
     const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };

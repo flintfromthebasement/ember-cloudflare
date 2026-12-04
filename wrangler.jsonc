@@ -87,7 +87,27 @@
     "EMBER_APP_SHORT_NAME": "PMPro Chat",
     // The app's own icon (PMPro's logo in a bubble on a blue tile), apart from the workspace logo the
     // pages show. A new folder for new icons, so installed apps see new addresses.
-    "EMBER_APP_ICONS": "/logos/pmpro-1"
+    "EMBER_APP_ICONS": "/logos/pmpro-1",
+    // The badge after a member's name (apps/worker/src/member-badges.ts): "Team" for the staff the
+    // team lists by their paidmembershipspro.com user id (the subject single sign-on proves), whatever
+    // their role here, else the highest of their levels there, which pmpro-ember's groups claim lists by
+    // id (Max 21, legacy VIP 16, Plus 20, Standard 6). Free (7), the lead-magnet levels, a lapsed
+    // membership, anyone suspended and an account www no longer vouches for (its refresh token revoked,
+    // or the user deleted) get none, Team too. The team, approved by Jason 2026-12-04: Jason (1), Kim
+    // (31), Sam (150966), and the staff whose www account is at the paidmembershipspro.com domain and
+    // has a staff role there (admin, editor or forum moderator). Test, shared and alias accounts are left
+    // out. A new hire needs their id added here and a deploy. Later it could come from bbpress-support's
+    // bbpst_is_moderator_or_admin() on www instead of this list.
+    "EMBER_MEMBER_BADGES": {
+      "issuer": "https://www.paidmembershipspro.com/wp-json/pmpro-ember/oidc",
+      "team": { "label": "Team", "tone": "blue", "subjects": ["1", "31", "150966", "48252", "68016", "191952", "229811", "231103", "239990", "267442", "272290"] },
+      "badges": [
+        { "label": "Max", "tone": "green", "groups": ["21"] },
+        { "label": "VIP", "tone": "violet", "groups": ["16"] },
+        { "label": "Plus", "tone": "amber", "groups": ["20"] },
+        { "label": "Standard", "tone": "gray", "groups": ["6"] }
+      ]
+    }
   },
 
   // The D1 database messages go to when STORAGE_BACKEND is "d1" (docs/self-hosting.md#storage-durable-object-sqlite-or-d1).

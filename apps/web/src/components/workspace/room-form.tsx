@@ -9,6 +9,7 @@ import { POSTS_ROOM_ICON } from "@/components/icons/room-icon";
 import { IconPicker } from "./icon-picker";
 import { ListenerField, type ListenerFieldProps } from "./listener-field";
 import { ListRow, ListSeparator } from "./list-row";
+import { MemberBadgeOf } from "./member-badge";
 import { SectionField, type SectionFieldProps } from "./section-field";
 import { AvatarLink } from "./user-avatar";
 
@@ -220,7 +221,7 @@ function People<Person extends User>({ everyone, groups, mark }: Pick<Props<Pers
         <Fragment key={index}>
           {index > 0 && <ListSeparator />}
           {group.filter(shown).map((person) => (
-            <ListRow key={person.id} figure={<AvatarLink user={person} className="size-[4ch]" lazy />} name={person.name}>
+            <ListRow key={person.id} figure={<AvatarLink user={person} className="size-[4ch]" lazy />} name={person.name} badge={<MemberBadgeOf user={person} />}>
               {mark(person)}
             </ListRow>
           ))}
