@@ -1,4 +1,4 @@
-import { lazy, Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { lazy, Suspense, useContext, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { MAX_FILE_SIZE, MAX_UNPREVIEWED_LINKS, THREAD_DELETED, type LinkPreview, type ScheduledMessage } from "@ember/protocol";
 import { hasPreview, linkedUrls, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, previewedLinks, sameLink, writtenBody } from "@ember/richtext/dom";
@@ -624,7 +624,20 @@ export function Composer({
   // Whether the editor can be written in, which Emoji and Mention someone wait for, since what they wrote before
   // would be lost.
   const [editorReady, setEditorReady] = useState(false);
+  const fileInputId = useId();
   const fileField = useRef<HTMLInputElement>(null);
+  // Runs after the event so browser/user-event post-dialog focus on the input doesn't overwrite it.
+  const returnFocusAfterPicker = () => {
+    if (!hasTouchKeyboard()) queueMicrotask(() => editor.current?.focus());
+  };
+  useEffect(() => {
+    const field = fileField.current;
+    if (!field) return;
+    // Native cancel fires when the file picker is dismissed; React doesn't wire onCancel on <input>.
+    const onCancel = () => returnFocusAfterPicker();
+    field.addEventListener("cancel", onCancel);
+    return () => field.removeEventListener("cancel", onCancel);
+  }, []);
   const videoClipButton = useRef<HTMLButtonElement>(null);
   // Whether the editor was blank when it last changed, so emptying it tells the room you've stopped once.
   const wasBlank = useRef(!draft);
@@ -1075,23 +1088,28 @@ export function Composer({
             </Suspense>
           </div>
           <div className="flex flex-none items-center gap-0.5 @max-[34.625rem]:flex-wrap">
-            {/* Upload from your computer's, and Cmd or Ctrl+O's, file picker. */}
+            {/* Upload from your computer's, and Cmd or Ctrl+O's, file picker (kept in layout rather than display:none for standalone PWAs). */}
             <input
+              id={fileInputId}
               ref={fileField}
               type="file"
               multiple
-              hidden
               disabled={disabled}
+              tabIndex={-1}
+              aria-hidden="true"
+              className="sr-only"
+              style={{ opacity: 0 }}
               onChange={(event) => {
                 picked.add(event.target.files ?? []);
                 // So picking the same file again is a change.
                 event.target.value = "";
+                returnFocusAfterPicker();
               }}
             />
             {files && (
             <AttachMenu
               disabled={disabled}
-              onUpload={() => fileField.current?.click()}
+              fileInputId={fileInputId}
               onSnippet={() => setWritingSnippet(true)}
               onRecordClip={clips ? setRecordingClip : undefined}
               clipsInRow={() => shownInRow(videoClipButton.current)}
