@@ -15,7 +15,7 @@ import {
   type UserId,
 } from "@ember/protocol";
 import type { MessageHuddle } from "@ember/protocol/huddles";
-import { hasLinkable, type PreparedBody } from "@ember/richtext";
+import { hasLinkable, sameLink, type PreparedBody } from "@ember/richtext";
 import { statement, type Db, type Statement } from "./db";
 import { fileSigner, type FileUrls } from "./files/addresses";
 import { deletingAllFiles, deletingFilesOf, type AttachedFile } from "./files/blobs";
@@ -46,6 +46,8 @@ interface MessageRow {
   mentions: string;
   /** Whom its special mention notified (migrations/0082_message_notifies.sql), or null for none. */
   notifies: SpecialMention | null;
+  /** The links it isn't previewed with, a JSON array (migrations/0093_unpreviewed_links.sql), or null for none; missing from a search index row. */
+  unpreviewed?: string | null;
   created_at: string;
   updated_at: string;
   edited_at: string | null;
@@ -302,6 +304,20 @@ export interface PostedFile {
  * each under the name they wrote the latest with: the replies with none later by their writers, newest
  * first, which the thread's index reads in order, so nothing is sorted.
  */
+/** Sets the links a message isn't previewed with. */
+const SET_UNPREVIEWED = `UPDATE messages SET unpreviewed = ? WHERE room_id = ? AND id = ?`;
+
+/** The most links one message keeps from being previewed, the oldest going first past it. */
+const MAX_KEPT_UNPREVIEWED = 50;
+
+/** `kept` and `links`, as `sameLink` writes them, once each, the newest `MAX_KEPT_UNPREVIEWED`: one given again counts as new. */
+function withLinks(kept: string[], links: string[]): string[] {
+  const given = links.map(sameLink);
+  return [...new Set([...kept.filter((link) => !given.includes(link)), ...given])].slice(-MAX_KEPT_UNPREVIEWED);
+}
+
+export { MAX_KEPT_UNPREVIEWED };
+
 const SELECT_MESSAGES = `SELECT messages.*, (
     SELECT json_group_array(json_object('id', boosts.id, 'message_id', boosts.message_id, 'booster_id', boosts.booster_id,
       'booster_name', boosts.booster_name, 'content', boosts.content, 'created_at', boosts.created_at))
@@ -846,8 +862,32 @@ export class MessageStore {
     return this.replaceBody(message, body, now, message.editedAt);
   }
 
-  private async replaceBody(message: Message, body: StoredBody, now: string, editedAt: string | null): Promise<{ message: Message; seq: number }> {
+  /**
+   * Gives `message` the text `body`, its own without its preview of `url`, as its writer or an administrator
+   * took it out, as `addPreview` does, without marking it edited, and keeps `url` from being previewed in it again.
+   */
+  async removePreview(message: Message, body: StoredBody, url: string, now: string): Promise<{ message: Message; seq: number }> {
+    const links = withLinks(await this.unpreviewedLinks(message.id), [url]);
+    return this.replaceBody(message, body, now, message.editedAt, [statement(SET_UNPREVIEWED, JSON.stringify(links), this.roomId, message.id)]);
+  }
+
+  /** The links message `messageId` isn't previewed with, as `sameLink` writes them. */
+  async unpreviewedLinks(messageId: string): Promise<string[]> {
+    const [row] = await this.db.all<{ unpreviewed: string | null }>(`SELECT unpreviewed FROM messages WHERE room_id = ? AND id = ?`, this.roomId, messageId);
+    return row?.unpreviewed ? (JSON.parse(row.unpreviewed) as string[]) : [];
+  }
+
+  /** Keeps `links` from being previewed in message `messageId`, as well as those it already isn't previewed with. Nobody is told, since nothing shows it. */
+  async unpreviewLinks(messageId: string, links: string[]): Promise<void> {
+    if (links.length === 0) return;
+    const kept = await this.unpreviewedLinks(messageId);
+    const all = withLinks(kept, links);
+    if (all.length !== kept.length || all.some((link, i) => link !== kept[i])) await this.db.run(SET_UNPREVIEWED, JSON.stringify(all), this.roomId, messageId);
+  }
+
+  private async replaceBody(message: Message, body: StoredBody, now: string, editedAt: string | null, also: Statement[] = []): Promise<{ message: Message; seq: number }> {
     const seq = await this.change((seq) => [
+      ...also,
       statement(
         `UPDATE messages SET body = ?, plain_text = ?, mentions = ?, notifies = ?, updated_at = ?, edited_at = ?, change_seq = ?, cards = ? WHERE room_id = ? AND id = ?`,
         body.html,

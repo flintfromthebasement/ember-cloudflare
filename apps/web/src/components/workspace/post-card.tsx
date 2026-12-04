@@ -244,10 +244,11 @@ function mentionMarkup(person: User, people: People): string {
 }
 
 /** Sends `body` as a comment on `postId`, or a reply to `replyToId`, answering whether it went. */
-function sendComment(frames: RoomFrames, postId: string, body: string, replyToId?: string): AddPreview | null {
+function sendComment(frames: RoomFrames, postId: string, body: string, replyToId?: string, unpreviewed: string[] = []): AddPreview | null {
   if (isTooLong(body, writtenBody(body).plainText)) return null;
   const clientMessageId = crypto.randomUUID();
-  const sent = frames.send({ type: "message.create", clientMessageId, body, parentId: postId, ...(replyToId !== undefined && { replyToId }) });
+  const some = unpreviewed.length > 0 ? { unpreviewed } : {};
+  const sent = frames.send({ type: "message.create", clientMessageId, body, parentId: postId, ...(replyToId !== undefined && { replyToId }), ...some });
   return sent ? previewAdderOf(frames.send, clientMessageId) : null;
 }
 
@@ -282,7 +283,7 @@ function CommentBox({ roomId, postId, me, frames, autoFocus }: { roomId: string;
         threadId={postId}
         posts
         placeholder="Write a comment…"
-        onSend={(body) => sendComment(frames, postId, body)}
+        onSend={(body, _alsoSend, unpreviewed) => sendComment(frames, postId, body, undefined, unpreviewed)}
         onSendFiles={(files) => {
           for (const file of files) void uploadFile(roomId, file, crypto.randomUUID(), () => {}, { parentId: postId, alsoSend: false }).catch(() => {});
         }}
@@ -316,8 +317,8 @@ function ReplyBox({ roomId, postId, commentId, to, me, frames, onClose, onSent }
         posts
         files={false}
         placeholder={mention ? `Reply to ${mention.name}…` : "Write a reply…"}
-        onSend={(body) => {
-          const sent = sendComment(frames, postId, body, commentId);
+        onSend={(body, _alsoSend, unpreviewed) => {
+          const sent = sendComment(frames, postId, body, commentId, unpreviewed);
           if (sent) onSent();
           return sent;
         }}

@@ -24,6 +24,8 @@ export interface PendingMessage extends Message {
    * to go back to the composer, for its writer to change.
    */
   rewrite?: string;
+  /** The links whose previews its writer took out of the composer, which the room is told not to preview in it. */
+  unpreviewed?: string[];
 }
 
 /** A file being uploaded, as its card shows it. */

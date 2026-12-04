@@ -67,6 +67,7 @@ export function messageActionsOf({ send, listen }: RoomFrames, warn: (message: s
       return false;
     },
     remove: (messageId) => sendOrWarn({ type: "message.delete", messageId }),
+    unpreview: (messageId, url) => sendOrWarn({ type: "message.unpreview", messageId, url }),
     boost: (messageId, content) => sendOrWarn({ type: "boost.create", messageId, content }),
     unboost: (boostId) => sendOrWarn({ type: "boost.delete", boostId }),
     click: (messageId, { id: actionId, blockId, value }) => {
@@ -266,7 +267,7 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
     if (queued.length === 0) return;
     const hasNewer = opening.type === "welcome" ? opening.hasNewer : state.hasNewer;
     if (hasNewer && room.send({ type: "history.around" })) dispatch({ type: "loading-page" });
-    for (const { clientMessageId, body } of queued) room.send({ type: "message.create", clientMessageId, body });
+    for (const { clientMessageId, body, unpreviewed } of queued) room.send({ type: "message.create", clientMessageId, body, ...(unpreviewed && { unpreviewed }) });
     dispatch({ type: "sent", clientMessageIds: queued.map((m) => m.clientMessageId) });
   });
 
@@ -414,17 +415,18 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
   // Answers how to add a link's preview to the message once it has gone, or null when it didn't go. One
   // longer than the room takes doesn't, and stays where it was written.
   const postMessage = useCallback(
-    (body: string) => {
+    (body: string, unpreviewed: string[] = []) => {
       const { plainText: text, mentions } = writtenBody(body);
       if (isTooLong(body, text)) {
         warn(MESSAGE_TOO_LONG);
         return null;
       }
-      const message = pendingMessage(crypto.randomUUID(), roomId, me, body, text, mentions, new Date().toISOString());
+      const some = unpreviewed.length > 0 ? { unpreviewed } : {};
+      const message: PendingMessage = { ...pendingMessage(crypto.randomUUID(), roomId, me, body, text, mentions, new Date().toISOString()), ...some };
       toNewest();
       // Until the room has let a connection in, it waits, behind any already waiting, and shows as not
       // sent once the page is offline.
-      if (!send({ type: "message.create", clientMessageId: message.clientMessageId, body })) message.queued = true;
+      if (!send({ type: "message.create", clientMessageId: message.clientMessageId, body, ...some })) message.queued = true;
       dispatch({ type: "pending", message });
       return previewAdderOf(send, message.clientMessageId);
     },

@@ -38,6 +38,6 @@ export {
   type MentionCard,
   type Mentions,
 } from "./mentions";
-export { previewContent } from "./previews";
+export { previewContent, sameLink } from "./previews";
 export { PRIVATE_ROOM_NAME, roomMentionContent } from "./room-mentions";
 export { strip } from "./ruby";

@@ -43,6 +43,7 @@ import {
   MAX_EMAIL_ADDRESS_LENGTH,
   MAX_LISTED_USERS,
   MAX_MESSAGE_HTML_LENGTH,
+  MAX_UNPREVIEWED_LINKS,
   MAX_MESSAGE_LENGTH,
   MAX_PASSWORD_LENGTH,
   MAX_PUSH_ENDPOINT_LENGTH,
@@ -189,6 +190,38 @@ describe("Link previews after sending", () => {
       expect(parse({ type: "message.preview", clientMessageId: "c1", preview: bad }), JSON.stringify(bad)).toBeNull();
     }
     expect(parse({ type: "message.preview", clientMessageId: "", preview })).toBeNull();
+  });
+});
+
+describe("Previews taken out", () => {
+  it("sends the links whose previews were taken out of the composer with a message, in a thread too", () => {
+    const unpreviewed = ["http://example.com/", "https://example.com/"];
+    expect(parse({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>", unpreviewed })).toEqual({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>", unpreviewed });
+    expect(parse({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>", parentId: "m1", unpreviewed })).toEqual({
+      type: "message.create",
+      clientMessageId: "c1",
+      body: "<p>hi</p>",
+      parentId: "m1",
+      alsoSend: false,
+      unpreviewed,
+    });
+    expect(parse({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>", unpreviewed: [] })).toEqual({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>" });
+  });
+
+  it("refuses links that aren't a list of addresses, or too many", () => {
+    for (const bad of ["http://example.com/", [7], [""], ["javascript:alert(1)"], ["not a link"], ["ftp://example.com/"], [`https://example.com/${"x".repeat(2049)}`], ["x".repeat(2049)], Array.from({ length: MAX_UNPREVIEWED_LINKS + 1 }, (_, i) => `https://example.com/${i}`)]) {
+      expect(parse({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>", unpreviewed: bad }), JSON.stringify(bad).slice(0, 40)).toBeNull();
+    }
+  });
+
+  it("takes a preview out of a message by the address of its page", () => {
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: "https://example.com/" })).toEqual({ type: "message.unpreview", messageId: "m1", url: "https://example.com/" });
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: "" })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: "javascript:alert(1)" })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: "example.com" })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: `https://example.com/${"x".repeat(2049)}` })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "m1" })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "", url: "https://example.com/" })).toBeNull();
   });
 });
 

@@ -4,7 +4,7 @@ import { prepareBody, writtenBody, type PreparedBody } from "./body";
 import { displayBody, displayMarkup, type DisplayNode, type DisplayPreview } from "./display";
 import { editableBody, mentionSgid } from "./mentions";
 import { parseHtml } from "./parse";
-import { hasPreview, MAX_PREVIEW_COPIES_LENGTH, normalizeTweetUrl, previewContent } from "./previews";
+import { hasPreview, MAX_PREVIEW_COPIES_LENGTH, normalizeTweetUrl, previewContent, previewedLinks, sameLink, withoutPreview } from "./previews";
 import { htmlEscape } from "./ruby";
 import { innerHtml, toHtml } from "./serialize";
 import { corpus, corpusUser, RailsError } from "./testing/corpus";
@@ -383,3 +383,26 @@ function normalized(element: Element): string {
   for (const node of descendants(element)) if (isElement(node)) removeAttr(node, "target");
   return innerHtml(element).trim();
 }
+
+describe("Previews taken out", () => {
+  const example = preview({ href: "https://example.com/", filename: "Example", description: "An example page." });
+  const other = preview({ href: "https://example.org/a?b=1", filename: "Other" });
+
+  it("names the pages a body's previews are of, once each, as the URL parser writes them", () => {
+    expect(previewedLinks(parseHtml, `<p>Hi</p>${example}${other}${example}`)).toEqual(["https://example.com/", "https://example.org/a?b=1"]);
+    expect(previewedLinks(parseHtml, "<p>http://example.com</p>")).toEqual([]);
+    expect(sameLink("HTTPS://Example.com")).toBe("https://example.com/");
+    expect(sameLink("not a link")).toBe("not a link");
+  });
+
+  it("takes out only the previews of one page, leaving the text and the others", () => {
+    const without = withoutPreview(parseHtml, `<p>See https://example.com and https://example.org/a?b=1</p>${example}${other}`, "https://EXAMPLE.com");
+    expect(without).toBe(`<p>See https://example.com and https://example.org/a?b=1</p>${other}`);
+    expect(hasPreview(parseHtml, withoutPreview(parseHtml, `<p>x</p>${example}`, "https://example.com/")!)).toBe(false);
+  });
+
+  it("answers null for a body without a preview of the page", () => {
+    expect(withoutPreview(parseHtml, `<p>x</p>${other}`, "https://example.com/")).toBeNull();
+    expect(withoutPreview(parseHtml, "<p>x</p>", "https://example.com/")).toBeNull();
+  });
+});
