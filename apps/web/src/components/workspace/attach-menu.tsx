@@ -1,4 +1,4 @@
-import { useRef, useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import { CodeBrackets, Microphone, Plus, Upload, VideoCamera, Xmark, type IconoirIconProps } from "@/components/icons/iconoir";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { ClipKind } from "@/lib/clips";
@@ -57,7 +57,16 @@ export function AttachMenu({ disabled, className, fileInputId, onSnippet, onReco
   const [scheduleShown, setScheduleShown] = useState<ScheduleChoice[] | null>(null);
   const chosen = useRef<Choice>(null);
   const interactedOutside = useRef(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const clearCloseTimer = () => {
+    if (closeTimer.current !== undefined) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = undefined;
+    }
+  };
+  useEffect(() => clearCloseTimer, []);
   const openChanged = (opened: boolean) => {
+    clearCloseTimer();
     if (opened) {
       interactedOutside.current = false;
       setClips(onRecordClip !== undefined && !clipsInRow());
@@ -101,7 +110,20 @@ export function AttachMenu({ disabled, className, fileInputId, onSnippet, onReco
         }}
       >
         <Item icon={CodeBrackets} label="Text snippet" shortcut={snippetShortcut()} onSelect={() => (chosen.current = "snippet")} />
-        <UploadItem fileInputId={fileInputId} shortcut={uploadShortcut()} onSelect={() => (chosen.current = "upload")} />
+        <UploadItem
+          fileInputId={fileInputId}
+          shortcut={uploadShortcut()}
+          onSelect={(event) => {
+            // Defer menu close to the next task so <label> stays connected through the browser's post-dispatch default activation even with animations disabled.
+            event.preventDefault();
+            chosen.current = "upload";
+            clearCloseTimer();
+            closeTimer.current = setTimeout(() => {
+              closeTimer.current = undefined;
+              setOpen(false);
+            }, 0);
+          }}
+        />
         {clips && (
           <>
             <Item icon={VideoCamera} label="Record a video clip" onSelect={() => (chosen.current = "video")} />
@@ -148,7 +170,7 @@ function Item({ icon: Icon, label, shortcut, onSelect }: ItemProps) {
 }
 
 /** Upload from your computer as a native label so the browser opens the file input directly on click or Enter/Space. */
-function UploadItem({ fileInputId, shortcut, onSelect }: { fileInputId: string; shortcut: Shortcut; onSelect: () => void }) {
+function UploadItem({ fileInputId, shortcut, onSelect }: { fileInputId: string; shortcut: Shortcut; onSelect: (event: Event) => void }) {
   return (
     <DropdownMenuItem asChild onSelect={onSelect} aria-keyshortcuts={shortcut.aria} className="min-w-64 gap-2.5">
       <label htmlFor={fileInputId}>

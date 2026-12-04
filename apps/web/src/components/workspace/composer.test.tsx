@@ -913,7 +913,7 @@ describe("The buttons under the text", () => {
 
     await user.click(uploadItem);
     expect(picking).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     expect(attach().querySelector("svg")).toHaveClass("iconoir-plus");
     // Focus stays away from the editor while the OS file picker opens, then returns once a file is picked or the picker is cancelled.
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -923,7 +923,37 @@ describe("The buttons under the text", () => {
     await waitFor(() => expect(input).toHaveFocus());
   });
 
-  it("activates the file picker once from the keyboard and returns focus after choosing files, except on touch screens", async () => {
+  it("keeps the Upload label connected through click dispatch and its microtask checkpoint without relying on exit animations", async () => {
+    const { user } = await showComposer();
+    const picking = vi.fn();
+    fileField().addEventListener("click", picking);
+
+    // Mouse click (pointerdown -> pointerup -> click): label must remain connected through React's click handler
+    // and its post-listener microtask checkpoint so Blink's default label activation still fires with animation: none.
+    await user.click(attach());
+    const uploadItem = screen.getByRole("menuitem", { name: /Upload from your computer/ });
+    fireEvent.pointerDown(uploadItem);
+    fireEvent.pointerUp(uploadItem);
+    fireEvent.click(uploadItem);
+    expect(uploadItem.isConnected).toBe(true);
+    await Promise.resolve();
+    expect(uploadItem.isConnected).toBe(true);
+    expect(picking).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+
+    // Pointerup without prior pointerdown on the item (press on + then drag to item) fires a synthetic click on the label.
+    picking.mockClear();
+    await user.click(attach());
+    const draggedItem = screen.getByRole("menuitem", { name: /Upload from your computer/ });
+    fireEvent.pointerUp(draggedItem);
+    expect(draggedItem.isConnected).toBe(true);
+    await Promise.resolve();
+    expect(draggedItem.isConnected).toBe(true);
+    expect(picking).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+  });
+
+  it("activates the file picker once from the keyboard (Enter and Space) and returns focus after choosing files, except on touch screens", async () => {
     const { input, user } = await showComposer();
     const picking = vi.fn();
     fileField().addEventListener("click", picking);
@@ -931,13 +961,23 @@ describe("The buttons under the text", () => {
     screen.getByRole("menuitem", { name: /Upload from your computer/ }).focus();
     await user.keyboard("{Enter}");
     expect(picking).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(input).not.toHaveFocus();
 
     await user.upload(fileField(), fileOf("agenda.txt"));
     await waitFor(() => expect(input).toHaveFocus());
     expect(chips()).toEqual(["Remove agenda.txt"]);
+
+    // Space also activates the file picker once without double-opening.
+    picking.mockClear();
+    await user.click(attach());
+    screen.getByRole("menuitem", { name: /Upload from your computer/ }).focus();
+    await user.keyboard(" ");
+    expect(picking).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(input).not.toHaveFocus();
 
     // On touch screens, picking or cancelling doesn't pop the on-screen keyboard back up.
     touchScreen();
