@@ -1,8 +1,6 @@
-import { ASSISTANT_ID, type MemberBadge, type UserId } from "@ember/protocol";
+import { ASSISTANT_ID, type UserId } from "@ember/protocol";
 import { toBase64url } from "./encoding";
-import type { Env } from "./env";
 import { hmacKey } from "./hmac";
-import { badgeFor, memberBadgesOf } from "./member-badges";
 import { VERSION } from "./version";
 import type { DirectoryEntry } from "./workspace-store";
 
@@ -41,9 +39,6 @@ export async function avatarTokenUser(token: string, secret: string): Promise<Us
 /** `updated_at.to_fs(:number)`: when someone or something last changed, to the second, as 14 digits. */
 export const versionOf = (updatedAt: string) => updatedAt.slice(0, 19).replace(/\D/g, "");
 
-/** `badge` as a field to spread, or nothing for none. */
-const withBadge = (badge: MemberBadge | null) => (badge ? { badge } : {});
-
 /** The address of the avatar `token` names, for someone who last changed at `updatedAt`. */
 function avatarPath(userId: UserId, token: string, updatedAt: string): string {
   const path = `/users/${encodeURIComponent(token)}/avatar?v=${versionOf(updatedAt)}`;
@@ -59,32 +54,21 @@ let listed = { secret: "", tokens: new Map<UserId, string>() };
 /**
  * The people directory's entries, each with its avatar's address: `user_avatar_path(user.avatar_token, v: ...)`,
  * their username only if they have one, `agent` only for an AI agent's, `adminsOnly` only for one
- * kept for administrators, `pausedUntil` only while they're active and the pause of their notifications
- * hasn't ended, and `badge` only for someone EMBER_MEMBER_BADGES gives one (`badgeFor`).
+ * kept for administrators, and `pausedUntil` only while they're active and the pause of their notifications
+ * hasn't ended.
  */
 export async function directoryOf<Entry extends DirectoryEntry>(
   entries: Entry[],
-  env: Pick<Env, "SESSION_SECRET" | "EMBER_MEMBER_BADGES">,
+  secret: string,
 ): Promise<
-  Array<
-    Omit<Entry, "updatedAt" | "agent" | "keptFor" | "username" | "pausedUntil" | "groups" | "signInAccounts"> & {
-      username?: string;
-      avatarUrl: string;
-      agent?: true;
-      adminsOnly?: true;
-      pausedUntil?: string;
-      badge?: MemberBadge;
-    }
-  >
+  Array<Omit<Entry, "updatedAt" | "agent" | "keptFor" | "username" | "pausedUntil"> & { username?: string; avatarUrl: string; agent?: true; adminsOnly?: true; pausedUntil?: string }>
 > {
-  const secret = env.SESSION_SECRET;
-  const badges = memberBadgesOf(env);
   if (listed.secret !== secret) listed = { secret, tokens: new Map() };
   const { tokens } = listed;
   const tokenOf = await avatarTokens(secret);
   const now = Date.now();
   return Promise.all(
-    entries.map(async ({ updatedAt, agent, keptFor, username, pausedUntil, groups, signInAccounts, ...user }) => {
+    entries.map(async ({ updatedAt, agent, keptFor, username, pausedUntil, ...user }) => {
       let token = tokens.get(user.id);
       if (token === undefined) tokens.set(user.id, (token = await tokenOf(user.id)));
       return {
@@ -94,7 +78,6 @@ export async function directoryOf<Entry extends DirectoryEntry>(
         ...(agent && { agent }),
         ...(keptFor !== null && { adminsOnly: true as const }),
         ...(user.status === "active" && pausedUntil !== null && Date.parse(pausedUntil) > now && { pausedUntil }),
-        ...withBadge(badgeFor({ role: user.role, status: user.status, agent, groups: groups ?? null, signInAccounts: signInAccounts ?? [] }, badges)),
       };
     }),
   );

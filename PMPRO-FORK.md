@@ -186,7 +186,9 @@ the chat, else the highest of **Max** (level 21), **VIP** (16, legacy), **Plus**
 (6). Free (7), the download and course levels, anyone suspended, bots and agents get none. Being an
 administrator here gives no badge, and an account with no linked www user (as PMPro Admin) can't be on
 the team. A refresh the provider refuses, or that goes unanswered for a day, clears the account's levels
-and its badge. `EMBER_MEMBER_BADGES` in `wrangler.jsonc`
+and its badge, Team included, until they sign in again. Badges go only by the account at
+`EMBER_MEMBER_BADGES.issuer`, and the Workspace works them out itself: raw level ids and www user ids
+never leave it, not even to a Worker of another version mid-deploy. `EMBER_MEMBER_BADGES` in `wrangler.jsonc`
 sets the labels, colours and level ids; changing them takes a deploy. A pill can't be typed into a name,
 so a name like "Chris [PMPro Max]" stays plain text next to a real one.
 

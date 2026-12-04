@@ -264,9 +264,10 @@ export interface DirectoryUser extends User {
    */
   pausedUntil?: string;
   /**
-   * The membership badge after their name, which the deployment's EMBER_MEMBER_BADGES gives administrators
-   * and the members of the groups its single sign-on provider lists them in, the highest of those it names.
-   * Left out for anyone it gives none, and for anyone who isn't active.
+   * The membership badge after their name, which the deployment's EMBER_MEMBER_BADGES gives the staff its
+   * team lists, by their accounts at its single sign-on provider, and the members of the groups the
+   * provider lists them in, the highest of those it names. Left out for anyone it gives none, for anyone
+   * who isn't active, and while the provider no longer vouches for their account.
    */
   badge?: MemberBadge;
 }
@@ -275,7 +276,7 @@ export interface DirectoryUser extends User {
 export const MEMBER_BADGE_TONES = ["blue", "green", "violet", "amber", "gray"] as const;
 export type MemberBadgeTone = (typeof MEMBER_BADGE_TONES)[number];
 
-/** A membership badge: a short label, such as "Team" or "Plus", its colour, and whether it's the administrators' badge, which no membership gives. */
+/** A membership badge: a short label, such as "Team" or "Plus", its colour, and whether it's the staff's badge, which no membership gives. */
 export interface MemberBadge {
   label: string;
   tone: MemberBadgeTone;

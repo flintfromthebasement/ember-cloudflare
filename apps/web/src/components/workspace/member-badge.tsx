@@ -13,8 +13,8 @@ const TONES: Record<MemberBadgeTone, string> = {
 };
 
 /**
- * The membership badge after someone's name, such as "Team" or "Max", which the server gives from their
- * role and their groups at the single sign-on provider: a label in capitals at 10px on a pill of its
+ * The membership badge after someone's name, such as "Team" or "Max", which the server gives from the
+ * staff list and their groups at the single sign-on provider: a label in capitals at 10px on a pill of its
  * tone's tint, as the Agent badge is drawn. A pill is what keeps it apart from a name: anyone can type
  * "[Max]" into theirs, but no name has a background. Written after a space, so a screen reader says it as
  * a word of its own, with its title saying what it is.
@@ -24,8 +24,8 @@ export function MemberBadge({ badge, className }: { badge: Badge; className?: st
     <>
       {" "}
       <span
-        // The administrators' badge says what they are here; the others, their membership.
-        title={badge.team ? `${badge.label}: an administrator here` : `Membership: ${badge.label}`}
+        // The staff's badge is its own word; the others say they're a membership.
+        title={badge.team ? badge.label : `Membership: ${badge.label}`}
         data-member-badge={badge.tone}
         className={cn("inline-flex shrink-0 items-center rounded-full px-1.5 text-[10px] leading-4 font-semibold tracking-wider whitespace-nowrap uppercase", TONES[badge.tone], className)}
       >

@@ -55,8 +55,8 @@ export interface Env {
   EMBER_APP_ICONS?: string;
   /**
    * The membership badges shown after people's names (member-badges.ts): a JSON object, or its text,
-   * with the administrators' badge and the others, highest first, each with the single sign-on groups
-   * that earn it. Unset, nobody has one.
+   * with the single sign-on provider's issuer, the staff's badge for the accounts there it lists, and the
+   * others, highest first, each with the groups there that earn it. Unset, nobody has one.
    */
   EMBER_MEMBER_BADGES?: string | object;
   /**

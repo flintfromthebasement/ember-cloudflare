@@ -90,7 +90,6 @@ import {
   type WorkspaceSettings,
   type SsoSettings,
 } from "@ember/protocol";
-import type { MemberBadge } from "@ember/protocol";
 import { MEMBERFUL_OR_SSO_SIGN_IN_NEEDED, SSO_SIGN_IN_NEEDED } from "@ember/protocol/sso";
 import { MAX_OUTSIDE_CONNECTIONS, outsideScopesOf, type OutsideAiSettings, type OutsideConnection, type OutsideScope } from "@ember/protocol/outside";
 import {
@@ -187,7 +186,7 @@ import type { PickedTool, SetAsidePick } from "./apps/tools";
 import { seal, unseal } from "./sealed";
 import { isToken } from "./secrets";
 import { SessionCache } from "./session-cache";
-import { badgeFor, memberBadgesOf, sameBadge } from "./member-badges";
+import { memberBadgesOf, sameBadge } from "./member-badges";
 import { claimsOf, groupsOf, isAllowed, sameSignInRules, ssoProviderOf, ssoSettingsOf, toldAlike, type MemberElsewhere, type SsoProvider } from "./sso-provider";
 import { CLOSE_REASONS, closeTooLarge, isTooLarge, MAX_WORKSPACE_FRAME_SIZE, RESERVED_CLOSE_CODES } from "./sockets";
 import type { Transfer } from "./transfers";
@@ -729,8 +728,6 @@ export const ACCOUNT_NAME = "Ember";
 const FIRST_ROOM_NAMES = ["general", "random"];
 
 /** The account at `issuer` that `member` signed in to, as `identities` keeps it: named as Memberful or the provider does, not as the person is here. */
-/** Someone as the directory lists them, as their badge goes by them (`badgeFor`). */
-const badgedOf = (person: DirectoryEntry) => ({ ...person, groups: person.groups ?? null, signInAccounts: person.signInAccounts ?? [] });
 
 const linkedAccountOf = (issuer: string, member: MemberElsewhere): LinkedAccount => ({ issuer, subject: member.id, name: member.fullName, emailAddress: member.emailAddress });
 
@@ -1291,7 +1288,7 @@ export class Workspace extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
     this.db = openDb(env, ctx.storage, "workspace");
     this.presence = new Presence(ctx);
-    this.store = new WorkspaceStore(this.db);
+    this.store = new WorkspaceStore(this.db, () => memberBadgesOf(this.env));
     this.outside = new OutsideStore(this.db);
     this.reports = new ReportStore(this.db);
     // The outbox can hold revocations with no alarm set for them: the Workspace can stop after saving a
@@ -1508,7 +1505,9 @@ export class Workspace extends DurableObject<Env> {
     if (!administrator) return "forbidden";
     const target = to ?? (await this.ssoProvider())?.issuer;
     if (!target) return "no provider";
-    const moved = await this.store.moveIdentities(from, target, via, new Date().toISOString());
+    // Badges go by the accounts at the badges' issuer, so moving accounts to it, or from it, can change them.
+    const movable = await this.store.identityUserIds(from);
+    const moved = await this.badgesChanging(movable, () => this.store.moveIdentities(from, target, via, new Date().toISOString()));
     if (moved.moved.length > 0) {
       console.log(`Moved ${moved.moved.length} linked account(s) from ${from} to ${target} (${via}); ${moved.left.length} left`);
       this.linkedSites.add(target);
@@ -3353,7 +3352,11 @@ export class Workspace extends DurableObject<Env> {
     if (!member.emailVerified || member.emailAddress === null) return null;
     if (via === "sso" && !(await this.ssoProvider())?.linksVerifiedEmails) return null;
     const userId = await this.store.linkVerifiedEmail(linkedAccountOf(issuer, member), via, member.emailAddress, readAt, new Date().toISOString());
-    return userId === null ? null : this.store.linkedPerson(issuer, member.id, otherWays);
+    if (userId === null) return null;
+    // They had no account at the issuer till now, so no badge: one the account gives them, as the team's, is news to open tabs.
+    const person = await this.store.person(userId);
+    if (person?.badge) await this.publish(person);
+    return this.store.linkedPerson(issuer, member.id, otherWays);
   }
 
   /**
@@ -4911,7 +4914,7 @@ export class Workspace extends DurableObject<Env> {
 
   /** Bots as administrators see them: with their avatars' addresses, and their keys in place of their tokens. */
   private async shownBots(bots: StoredBot[]): Promise<Bot[]> {
-    return (await directoryOf(bots, this.env)).map(({ token, ...bot }) => ({ ...bot, key: botKeyOf(bot.id, token) }));
+    return (await directoryOf(bots, this.env.SESSION_SECRET)).map(({ token, ...bot }) => ({ ...bot, key: botKeyOf(bot.id, token) }));
   }
 
   /** A bot as its edit page shows it to administrators. */
@@ -4927,7 +4930,7 @@ export class Workspace extends DurableObject<Env> {
   async agents(credentials: Credentials): Promise<Agent[] | "off" | "forbidden" | null> {
     const allowed = await this.mayAdministerAgents(credentials);
     if (allowed !== true) return allowed;
-    return directoryOf(await this.store.activeAgents(), this.env);
+    return directoryOf(await this.store.activeAgents(), this.env.SESSION_SECRET);
   }
 
   /**
@@ -4953,7 +4956,7 @@ export class Workspace extends DurableObject<Env> {
     if (!user) return null;
     const { ember, agents } = await this.store.availableAgents(user.id);
     const builtIn = ember ? [{ ...ember, description: EMBER_DOES, access: "everyone" as const, rooms: null }] : [];
-    return directoryOf([...builtIn, ...agents], this.env);
+    return directoryOf([...builtIn, ...agents], this.env.SESSION_SECRET);
   }
 
   /**
@@ -5723,7 +5726,7 @@ export class Workspace extends DurableObject<Env> {
 
   /** An agent as its page shows it to administrators, with its avatar's address. */
   private async shownAgentSettings({ avatar, ...agent }: StoredAgentSettings): Promise<AgentSettings> {
-    const [shown] = await directoryOf([agent], this.env);
+    const [shown] = await directoryOf([agent], this.env.SESSION_SECRET);
     return { ...shown!, avatar: avatar !== null };
   }
 
@@ -5866,8 +5869,8 @@ export class Workspace extends DurableObject<Env> {
    * Someone as the people directory lists them, with their avatar's address, and nothing else known of
    * them, such as their email address, whatever `person` brings.
    */
-  private async directoryUser({ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil, groups, signInAccounts }: DirectoryEntry): Promise<DirectoryUser> {
-    return (await directoryOf([{ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil, groups, signInAccounts }], this.env))[0]!;
+  private async directoryUser({ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil, badge }: DirectoryEntry): Promise<DirectoryUser> {
+    return (await directoryOf([{ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil, ...(badge && { badge }) }], this.env.SESSION_SECRET))[0]!;
   }
 
   /**
@@ -5886,22 +5889,20 @@ export class Workspace extends DurableObject<Env> {
     if (member.groups) await this.keepGroups(issuer, member.id, member.groups, readAt);
   }
 
-  /** The badge `userId` has now, as the people directory gives it, or null. */
-  private async badgeNow(userId: UserId): Promise<MemberBadge | null> {
-    const person = await this.store.person(userId);
-    return person ? badgeFor(badgedOf(person), memberBadgesOf(this.env)) : null;
-  }
-
   /**
    * Makes `change`, which may change `userId`'s badge, as their groups or their linked accounts change, and
    * tells everyone's workspace sockets of them if it did, so open tabs neither keep a badge they've lost nor
    * miss one they've earned. A change that leaves the badge as it was tells nobody.
    */
-  private async badgeChanging<T>(userId: UserId, change: () => Promise<T>): Promise<T> {
-    const before = await this.badgeNow(userId);
+  private badgeChanging<T>(userId: UserId, change: () => Promise<T>): Promise<T> {
+    return this.badgesChanging([userId], change);
+  }
+
+  /** The same for everyone `userIds` names. */
+  private async badgesChanging<T>(userIds: UserId[], change: () => Promise<T>): Promise<T> {
+    const before = new Map((await this.store.directoryEntries(userIds)).map((person) => [person.id, person.badge]));
     const done = await change();
-    const person = await this.store.person(userId);
-    if (person && !sameBadge(before, badgeFor(badgedOf(person), memberBadgesOf(this.env)))) await this.publish(person);
+    for (const person of await this.store.directoryEntries(userIds)) if (!sameBadge(before.get(person.id), person.badge)) await this.publish(person);
     return done;
   }
 
@@ -6037,11 +6038,9 @@ export class Workspace extends DurableObject<Env> {
         if (unlinked) await this.forgetUnlinked();
       }
       // Unlinked, their accounts' groups go, and the badge they gave with them.
-      const groups = unlinked ? null : (person.groups ?? null);
-      const signInAccounts = unlinked ? [] : (person.signInAccounts ?? []);
-      const changed = { ...person, ...profile, password: person.password || passwordDigest !== null, accounts: unlinked ? [] : person.accounts, updatedAt: at, groups, signInAccounts };
-      const badges = memberBadgesOf(this.env);
-      const badgeLost = !sameBadge(badgeFor(badgedOf(person), badges), badgeFor(badgedOf(changed), badges));
+      const { badge, ...unbadged } = person;
+      const changed = { ...unbadged, ...profile, password: person.password || passwordDigest !== null, accounts: unlinked ? [] : person.accounts, updatedAt: at, ...(!unlinked && badge && { badge }) };
+      const badgeLost = unlinked && badge !== undefined;
       if (listed || badgeLost) this.broadcast({ type: "user.updated", user: await this.directoryUser(changed) });
       return this.yourProfile(changed, session);
     });

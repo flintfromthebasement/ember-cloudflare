@@ -37,8 +37,12 @@ import {
   type SsoSettings,
 } from "@ember/protocol/sso";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { credentialsOf } from "../src/auth";
+import { directoryOf } from "../src/avatar-tokens";
 import { toBase64url } from "../src/encoding";
+import type { Env } from "../src/env";
 import { forgetProviders } from "../src/oidc";
 import { SSO_GIVE_UP_MS, type Workspace } from "../src/workspace";
 import { api, apiWith, cookieOf, freshDeploy, openWorkspaceSocket, origin, shown, withWorkspaceEnv, workspaceSql, workspaceStub, type Session, type WorkspaceSocket } from "./support";
@@ -1627,6 +1631,80 @@ describe("Membership badges from the groups claim", () => {
     expect((await promote(mary.user.id, "administrator")).status).toBe(200);
     expect(await nextAbout(tab, mary.user.id)).toMatchObject({ role: "administrator", badge: { label: "Crew", tone: "blue", team: true } });
     tab.ws.close();
+  });
+
+  it("takes the team's badge away too once the provider no longer takes the account's refresh token", async () => {
+    const administrator = await setUpWithSso();
+    const mary = await ssoSession({ sub: "4999", name: "Mary Jackson", email: "mary@example.com", email_verified: true, groups: ["badge-gold"] });
+    expect(await badgeOf(administrator, mary.user.id)).toEqual({ label: "Crew", tone: "blue", team: true });
+    const tab = await openWorkspaceSocket(administrator);
+    provider.revoked.add("4999");
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await nextAbout(tab, mary.user.id)).not.toHaveProperty("badge");
+    expect(await badgeOf(administrator, mary.user.id)).toBeUndefined();
+    tab.ws.close();
+    // Signing in again, the provider vouches for her again.
+    provider.revoked.delete("4999");
+    await ssoSession({ sub: "4999", name: "Mary Jackson", email: "mary@example.com", email_verified: true, groups: [] });
+    expect(await badgeOf(administrator, mary.user.id)).toEqual({ label: "Crew", tone: "blue", team: true });
+  });
+
+  it("goes by the account at the badges' issuer alone, not groups kept at another", async () => {
+    const administrator = await setUpWithSso();
+    const session = await ssoSession({ ...katherine, groups: ["badge-gold"] });
+    const at = new Date().toISOString();
+    await workspaceSql(
+      "INSERT INTO identities (issuer, subject, user_id, created_at, updated_at, groups, groups_read_at) VALUES ('https://old.example.com', '7', ?, ?, ?, '[\"badge-gold\"]', ?)",
+      session.user.id, at, at, Date.now() + 60_000,
+    );
+    // Her account at the issuer stops being vouched for: the newer groups elsewhere don't stand in.
+    provider.revoked.add(katherine.sub);
+    await due();
+    expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
+    expect(await badgeOf(administrator, session.user.id)).toBeUndefined();
+  });
+
+  it("tells open tabs of the team's badge as signing in links an account the team lists by its verified email address", async () => {
+    const administrator = await setUpWithSso({ linksVerifiedEmails: true });
+    const member = await joinWithInvitation(administrator);
+    const tab = await openWorkspaceSocket(administrator);
+    expect((await signedInAs(await signInWithSso({ ...gracesAccount, sub: "4999" }))).id).toBe(member.user.id);
+    expect(await nextAbout(tab, member.user.id)).toMatchObject({ badge: { label: "Crew", tone: "blue", team: true } });
+    tab.ws.close();
+  });
+
+  it("tells open tabs of the team's badge as an administrator moves accounts to the provider", async () => {
+    const administrator = await setUpWithSso();
+    const grace = await joinAsGrace();
+    const at = new Date().toISOString();
+    await workspaceSql("INSERT INTO identities (issuer, subject, user_id, created_at, updated_at) VALUES ('https://www.example.org', '4999', ?, ?, ?)", grace.user.id, at, at);
+    expect(await badgeOf(administrator, grace.user.id)).toBeUndefined();
+    const tab = await openWorkspaceSocket(administrator);
+    const moved = await api("/api/pmpro/identities/move", { method: "POST", headers: as(administrator), body: JSON.stringify({ from: "https://www.example.org" }) });
+    expect(moved.status).toBe(200);
+    expect(await nextAbout(tab, grace.user.id)).toMatchObject({ badge: { label: "Crew", tone: "blue", team: true } });
+    tab.ws.close();
+  });
+
+  it("lets nobody's groups or accounts elsewhere out of the Workspace, only their badge, even to a Worker that lists whatever it's given", async () => {
+    const administrator = await setUpWithSso();
+    const gold = await ssoSession({ ...katherine, groups: ["badge-gold", "staff"] });
+    await ssoSession({ sub: "4999", name: "Mary Jackson", email: "mary@example.com", email_verified: true, groups: ["badge-silver"] });
+    const credentials = (await credentialsOf(new Request(origin, { headers: as(administrator) }), env as unknown as Env))!;
+    // What the Workspace answers the Worker with, as an older Worker, mid-deploy or rolled back, would take it.
+    const answers = await runInDurableObject(workspaceStub(), async (workspace: Workspace) => ({
+      directory: await workspace.directory(credentials),
+      entries: await workspace.directoryEntries([gold.user.id]),
+      person: await workspace.person(credentials, gold.user.id),
+    }));
+    const told = JSON.stringify(answers);
+    for (const secret of ["badge-gold", "badge-silver", "staff", katherine.sub, "4999", ISSUER, "groups", "signInAccounts", "sign_in_accounts"]) expect(told).not.toContain(secret);
+    expect(answers.directory!.find(({ id }) => id === gold.user.id)?.badge).toEqual({ label: "Gold", tone: "amber" });
+    // pmpro's directoryOf before badges, which spreads whatever else an entry has, lists the badge and nothing more.
+    const listed = await directoryOf(answers.directory!, (env as unknown as Env).SESSION_SECRET);
+    expect(Object.keys(listed.find(({ id }) => id === gold.user.id)!).sort()).toEqual(["avatarUrl", "badge", "bio", "id", "name", "role", "status", "username"].sort());
+    expect(await (await api("/api/users", { headers: as(administrator) })).text()).not.toContain("badge-gold");
   });
 
   it("tells open tabs of the team's badge as an administrator links an account the team lists", async () => {

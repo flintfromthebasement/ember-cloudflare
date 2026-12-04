@@ -92,11 +92,13 @@
     // team lists by their paidmembershipspro.com user id (the subject single sign-on proves), whatever
     // their role here, else the highest of their levels there, which pmpro-ember's groups claim lists by
     // id (Max 21, legacy VIP 16, Plus 20, Standard 6). Free (7), the lead-magnet levels, a lapsed
-    // membership and anyone suspended get none. The team is empty until Jason approves it: proposed
+    // membership, anyone suspended and an account www no longer vouches for (its refresh token revoked,
+    // or the user deleted) get none, Team too. The team is empty until Jason approves it: proposed
     // ["1", "31", "150966"] (Jason, Kim, Sam). Later it could come from bbpress-support's
     // bbpst_is_moderator_or_admin() on www instead of this list.
     "EMBER_MEMBER_BADGES": {
-      "team": { "label": "Team", "tone": "blue", "issuer": "https://www.paidmembershipspro.com/wp-json/pmpro-ember/oidc", "subjects": [] },
+      "issuer": "https://www.paidmembershipspro.com/wp-json/pmpro-ember/oidc",
+      "team": { "label": "Team", "tone": "blue", "subjects": [] },
       "badges": [
         { "label": "Max", "tone": "green", "groups": ["21"] },
         { "label": "VIP", "tone": "violet", "groups": ["16"] },
