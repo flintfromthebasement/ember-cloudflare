@@ -24,7 +24,8 @@ export function MemberBadge({ badge, className }: { badge: Badge; className?: st
     <>
       {" "}
       <span
-        title={`Membership: ${badge.label}`}
+        // The administrators' badge says what they are here; the others, their membership.
+        title={badge.team ? `${badge.label}: an administrator here` : `Membership: ${badge.label}`}
         data-member-badge={badge.tone}
         className={cn("inline-flex shrink-0 items-center rounded-full px-1.5 text-[10px] leading-4 font-semibold tracking-wider whitespace-nowrap uppercase", TONES[badge.tone], className)}
       >

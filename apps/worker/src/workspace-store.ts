@@ -1276,8 +1276,8 @@ const LINK_VERIFIED_EMAIL = `INSERT INTO identities (issuer, subject, user_id, c
   RETURNING user_id`;
 
 /**
- * Keeps the groups ?3, as JSON, that the account at issuer ?1 with subject ?2 is in, as read at ?4, unless
- * a newer read is kept already, answering whose account it is if they changed.
+ * Keeps the groups ?3, as JSON or null for none known, that the account at issuer ?1 with subject ?2 is
+ * in, as read at ?4, unless a newer read is kept already, answering whose account it is if they changed.
  */
 const KEEP_GROUPS = `UPDATE identities SET groups = ?3, groups_read_at = ?4
   WHERE issuer = ?1 AND subject = ?2 AND groups_read_at <= ?4 AND groups IS NOT ?3 RETURNING user_id`;
@@ -4544,11 +4544,17 @@ export class WorkspaceStore {
    * Keeps the groups the account at `issuer` with `subject` was in, as the provider said at `readAt`,
    * unless it has said since, answering whose account it is when they've changed, whose badge may have.
    */
-  async keepGroups(issuer: string, subject: string, groups: string[], readAt: number): Promise<UserId | null> {
-    const kept = JSON.stringify([...new Set(groups)].sort());
+  async keepGroups(issuer: string, subject: string, groups: string[] | null, readAt: number): Promise<UserId | null> {
+    const kept = groups === null ? null : JSON.stringify([...new Set(groups)].sort());
     const [changed] = await this.db.all<{ user_id: UserId }>(KEEP_GROUPS, issuer, subject, kept, readAt);
     if (!changed) await this.db.run(STAMP_GROUPS, issuer, subject, readAt);
     return changed?.user_id ?? null;
+  }
+
+  /** Whose account at `issuer` with `subject` is, or null for one nobody has linked. */
+  async identityUserId(issuer: string, subject: string): Promise<UserId | null> {
+    const [row] = await this.db.all<{ user_id: UserId }>(`SELECT user_id FROM identities WHERE issuer = ? AND subject = ?`, issuer, subject);
+    return row?.user_id ?? null;
   }
 
   /** The statement that keeps the refresh token `kept` has for `account`, if it has one, to ask the provider with when it's due. */

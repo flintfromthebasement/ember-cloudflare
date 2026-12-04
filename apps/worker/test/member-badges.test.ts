@@ -28,7 +28,7 @@ describe("Membership badges", () => {
   });
 
   it("gives administrators the team's badge, whatever their groups", () => {
-    expect(badgeFor({ ...member, role: "administrator", groups: ["7"] }, badges)).toEqual({ label: "Team", tone: "blue" });
+    expect(badgeFor({ ...member, role: "administrator", groups: ["7"] }, badges)).toEqual({ label: "Team", tone: "blue", team: true });
     expect(badgeFor({ ...member, role: "administrator", groups: ["7"] }, memberBadgesOf({ EMBER_MEMBER_BADGES: JSON.stringify({ badges: PMPRO.badges }) }))).toBeNull();
   });
 

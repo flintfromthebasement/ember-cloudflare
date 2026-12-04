@@ -33,6 +33,7 @@ const backend = (name: "do-sqlite" | "d1") => ({
           // Badges for groups no other test's people are in, so only the badge tests' people have one
           // (sso.test.ts), whatever the deployment's wrangler.jsonc gives.
           EMBER_MEMBER_BADGES: JSON.stringify({
+            administrators: { label: "Crew", tone: "blue" },
             badges: [
               { label: "Gold", tone: "amber", groups: ["badge-gold"] },
               { label: "Silver", tone: "gray", groups: ["badge-silver"] },

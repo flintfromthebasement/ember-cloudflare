@@ -76,10 +76,13 @@ export interface Badged {
  */
 export function badgeFor({ role, status, agent, groups }: Badged, { administrators, badges }: MemberBadges): MemberBadge | null {
   if (status !== "active" || role === "bot" || agent) return null;
-  if (role === "administrator" && administrators) return administrators;
+  if (role === "administrator" && administrators) return { ...administrators, team: true };
   const rule = groups && badges.find((badge) => badge.groups.some((group) => groups.includes(group)));
   return rule ? { label: rule.label, tone: rule.tone } : null;
 }
+
+/** Whether `a` and `b` are the same badge, or both none. */
+export const sameBadge = (a: MemberBadge | null, b: MemberBadge | null) => a?.label === b?.label && a?.tone === b?.tone && a?.team === b?.team;
 
 /** The groups an identity's `groups` column keeps, or null for none kept, or anything that isn't a list. */
 export function groupsIn(kept: string | null): string[] | null {

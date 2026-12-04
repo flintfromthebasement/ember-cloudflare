@@ -275,10 +275,11 @@ export interface DirectoryUser extends User {
 export const MEMBER_BADGE_TONES = ["blue", "green", "violet", "amber", "gray"] as const;
 export type MemberBadgeTone = (typeof MEMBER_BADGE_TONES)[number];
 
-/** A membership badge: a short label, such as "Team" or "Plus", and its colour. */
+/** A membership badge: a short label, such as "Team" or "Plus", its colour, and whether it's the administrators' badge, which no membership gives. */
 export interface MemberBadge {
   label: string;
   tone: MemberBadgeTone;
+  team?: true;
 }
 
 /**
