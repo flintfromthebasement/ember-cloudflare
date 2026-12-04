@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useContext, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { CardAction, EphemeralMessage, Me, Message, User } from "@ember/protocol";
 import { isAllEmoji } from "@ember/richtext/dom";
 import { NavArrowRight } from "@/components/icons/iconoir";
@@ -7,7 +7,7 @@ import { useAccount } from "@/hooks/use-account";
 import { BlockingContext } from "@/hooks/use-blocking";
 import { ReportingContext } from "@/hooks/use-reporting";
 import { PeopleContext } from "@/hooks/use-directory";
-import { messagePath, permalinkOf, threadPath } from "@/hooks/use-route";
+import { messagePath, navigate, permalinkOf, threadPath } from "@/hooks/use-route";
 import { cardsQuote, dateTimeLabel, lastReplyLabel, timeLabel } from "@/lib/messages";
 import { isPending, type PendingMessage } from "@/lib/room-state";
 import { cn } from "@/lib/utils";
@@ -94,6 +94,11 @@ function UnrenderableMessage() {
     </article>
   );
 }
+
+/** A phone or tablet, where tapping a message in a room opens its thread, as Slack's apps do. */
+const TAP_OPENS_THREAD = "(hover: none) and (pointer: coarse)";
+/** What a tap does something with already, so tapping it never opens the thread too. */
+const TAPPABLE = 'a, button, input, textarea, select, label, summary, video, audio, img, [contenteditable], [role="button"], [role="link"], [role="menuitem"]';
 
 /** How many replies a thread has, as its summary and its panel say it. */
 export const repliesLabel = (count: number) => (count === 1 ? "1 reply" : `${count} replies`);
@@ -360,6 +365,17 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
     </PageLink>
   );
 
+  // A tap on what's only text or space in a message opens its thread, though not a tap on a link, button
+  // or file, nor one that ends a selection, nor in a thread's panel, a posts room, or the editor.
+  const tapToThread = !thread && !post && !pending && !editing && actions !== null && !message.huddle;
+  const tapped = (event: MouseEvent<HTMLElement>) => {
+    if (!tapToThread || event.defaultPrevented || !matchMedia(TAP_OPENS_THREAD).matches) return;
+    const target = event.target as Element;
+    if (target !== article.current && !target.closest("[data-body-content]")) return;
+    if (target.closest(TAPPABLE) || getSelection()?.isCollapsed === false) return;
+    navigate(threadPath(message.roomId, message.parentId ?? message.id));
+  };
+
   if (message.deleted) return <DeletedMessage message={message} thread={thread} open={open} post={post} />;
   if (blocked && !shownAnyway && !message.huddle) return <BlockedMessage message={message} thread={thread} open={open} post={post} onShow={() => setShownAnyway(true)} />;
   if (shown === null) return <UnrenderableMessage />;
@@ -367,6 +383,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   return (
     <article
       ref={article}
+      onClick={tapToThread ? tapped : undefined}
       // An upload stays busy until it's failed, so screen readers say why it failed but not every step it takes.
       aria-busy={(pending && !upload?.error) || undefined}
       className={cn(

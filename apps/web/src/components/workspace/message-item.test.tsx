@@ -12,6 +12,7 @@ import { RoomsContext, type Rooms } from "@/hooks/use-rooms";
 import { timeLabel } from "@/lib/messages";
 import type { PendingMessage, PendingUpload } from "@/lib/room-state";
 import { HOLD_MS } from "./message-boosts";
+import { threadPath } from "@/hooks/use-route";
 import { BLOCKED_MESSAGE, MessageItem, type ThreadPlace } from "./message-item";
 
 const ada: User = { id: "u1", name: "Ada" };
@@ -1769,5 +1770,45 @@ describe("Bot cards", () => {
     expect(remove).toHaveFocus();
     await user.click(remove);
     expect(actions.remove).toHaveBeenCalledWith("m1");
+  });
+});
+
+describe("Tapping a message opens its thread", () => {
+  /** Answers media queries as a phone does: a finger, which can't hover. */
+  const withFinger = () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(hover: none) and (pointer: coarse)", media, addEventListener() {}, removeEventListener() {} }));
+  };
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it("opens the thread of a message tapped on a phone, and of a reply's parent", async () => {
+    withFinger();
+    const { article, user } = show(message({ plainText: "Tap me" }));
+    await user.click(within(article).getByText("Tap me"));
+    expect(location.pathname).toBe(threadPath("general", "m1"));
+    cleanup();
+    history.replaceState(null, "", "/");
+    const reply = show(message({ id: "m2", parentId: "m1", plainText: "A reply" }));
+    await reply.user.click(within(reply.article).getByText("A reply"));
+    expect(location.pathname).toBe(threadPath("general", "m1"));
+  });
+
+  it("leaves a tap on a link or a button to it, and opens nothing with a mouse or in a thread's panel", async () => {
+    withFinger();
+    const linked = show(message({ body: '<p>See <a href="https://example.com/">this</a></p>', plainText: "See this" }));
+    const link = within(linked.article).getByRole("link", { name: "this" });
+    link.addEventListener("click", (event) => event.preventDefault());
+    await linked.user.click(link);
+    expect(location.pathname).toBe("/");
+    await linked.user.click(within(linked.article).getByRole("button", { name: "Message options" }));
+    expect(location.pathname).toBe("/");
+    cleanup();
+    const panel = show(message({ plainText: "In the panel" }), { thread: { roomName: "general", direct: false } });
+    await panel.user.click(within(panel.article).getByText("In the panel"));
+    expect(location.pathname).toBe("/");
+    cleanup();
+    withMouse();
+    const mouse = show(message({ plainText: "Clicked" }));
+    await mouse.user.click(within(mouse.article).getByText("Clicked"));
+    expect(location.pathname).toBe("/");
   });
 });
