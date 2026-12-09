@@ -542,10 +542,14 @@ function applyFrame(state: RoomState, frame: ServerFrame, now: number): RoomStat
         refusedUnboosts: frame.failed === "boost.delete" ? state.refusedUnboosts + 1 : state.refusedUnboosts,
       };
     }
-    // A thread's, which its own state keeps, and a click's answer, which its button waits for.
+    // A thread's, or a posts room's posts, which their own states keep, and a click's answer, which its button waits for.
     case "thread.opened":
     case "thread.history":
     case "card.clicked":
+    case "posts":
+    case "post":
+    case "comments":
+    case "replies":
     case "pong":
       return state;
   }

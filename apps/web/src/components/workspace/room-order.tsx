@@ -1,7 +1,7 @@
 import { useId, useMemo, useState } from "react";
 import type { Me, RoomId, SavedRoomLayout, Section, SectionId, SharedRoom, SidebarSection } from "@ember/protocol";
 import { DotsGrid3x3, EditPencil, Trash } from "@/components/icons/iconoir";
-import { RoomIcon } from "@/components/icons/room-icon";
+import { RoomIcon, shownRoomIcon } from "@/components/icons/room-icon";
 import { PageLink } from "@/components/page-link";
 import { useMounted } from "@/hooks/use-mounted";
 import { roomSettingsPath, WORKSPACE_SETTINGS_PATH } from "@/hooks/use-route";
@@ -183,7 +183,7 @@ export function RoomOrder({ rooms, sharedOrder, sections, onSaved, onSectionsCha
                 aria-label={`Settings for ${room.name}`}
                 className="group flex min-w-0 flex-1 items-center gap-2.5 self-stretch"
               >
-                <RoomIcon icon={room.icon} size={19} className="w-[18px] shrink-0 text-center text-[22px] leading-none text-muted-foreground" />
+                <RoomIcon icon={shownRoomIcon(room)} size={19} className="w-[18px] shrink-0 text-center text-[22px] leading-none text-muted-foreground" />
                 <span className="min-w-0 truncate group-hover:underline">{room.name}</span>
                 <span className="ml-auto shrink-0 rounded-full border bg-hover px-2 py-[3px] text-[11px] whitespace-nowrap text-muted-foreground">
                   {room.kind === "closed" ? "Selected people" : "Everyone"}

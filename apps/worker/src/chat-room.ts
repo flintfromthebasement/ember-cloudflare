@@ -3,7 +3,10 @@ import {
   ASSISTANT_ID,
   CloseCode,
   DELETED_PERSON_NAME,
+  COMMENT_REPLIES_PAGE_SIZE,
+  COMMENTS_PAGE_SIZE,
   HISTORY_PAGE_SIZE,
+  POSTS_PAGE_SIZE,
   isMessageTooLong,
   isRoomId,
   LATE_PREVIEW_MS,
@@ -134,6 +137,8 @@ interface Attachment extends Viewing {
   banned?: true;
   /** Set while the tab is typing, from its typing.start until its typing.stop or message, so closing it stops only typing it did. */
   typing?: true;
+  /** Set in a posts room where only its admins start posts, for someone who isn't one, who comments and replies only. */
+  postsBlocked?: true;
 }
 
 export const USER_HEADER = "X-Ember-User";
@@ -145,6 +150,8 @@ export const AUTHORIZED_AT_HEADER = "X-Ember-Authorized-At";
 export const ADDRESS_HEADER = "X-Ember-Address";
 /** "true" when a ban blocks the IP address the socket comes from. */
 export const BANNED_HEADER = "X-Ember-Banned";
+/** "true" when it's a posts room where only its admins start posts, and the socket's person isn't one. */
+export const POSTS_BLOCKED_HEADER = "X-Ember-Posts-Blocked";
 /** "true" on a socket for the room's huddle, rather than for the room itself. */
 export const HUDDLE_HEADER = "X-Ember-Huddle";
 
@@ -270,7 +277,7 @@ interface Posting {
 }
 
 /** A message as someone wrote it, which `message.create` sends, and a scheduled message keeps. */
-type Written = Pick<ScheduledMessage, "clientMessageId" | "body" | "parentId" | "alsoSend">;
+type Written = Pick<ScheduledMessage, "clientMessageId" | "body" | "parentId" | "alsoSend"> & { replyToId?: string };
 
 /** How long the alarm waits to send the messages scheduled in a room again, once one couldn't be sent for now. */
 const SCHEDULED_RETRY_MS = 60_000;
@@ -332,6 +339,9 @@ type CardClick = Extract<ClientFrame, { type: "card.click" }>;
 
 /** The button `click` says was clicked, as a card names one. */
 const clickedIn = ({ actionId, blockId, value }: CardClick): CardAction => ({ id: actionId, blockId, value });
+
+/** Why the room refuses a post from someone who isn't one of its admins, in a posts room where only they start posts. */
+export const ADMINS_POST = "Only admins start posts here. You can comment on them.";
 
 /** How many of a room's questions for @ember and the agents it answers at once, and how many more can wait, as each waits on a model. */
 const ANSWERS_AT_ONCE = 4;
@@ -558,6 +568,7 @@ export class ChatRoom extends DurableObject<Env> {
     if (!user || !roomId || !sessionId || !Number.isFinite(authorizedAt)) return new Response("Missing user, room, session or time", { status: 400 });
     const address = request.headers.get(ADDRESS_HEADER);
     const banned = request.headers.get(BANNED_HEADER) === "true";
+    const postsBlocked = request.headers.get(POSTS_BLOCKED_HEADER) === "true";
     const tags = [user.id, sessionTag(sessionId), ...(address ? [addressTag(address)] : [])];
     if (request.headers.get(HUDDLE_HEADER) === "true") {
       // A banned address reads the room and changes nothing in it, and the Worker turns it away from the huddle.
@@ -576,7 +587,7 @@ export class ChatRoom extends DurableObject<Env> {
       if (refused) return closedAtOnce(CloseCode.Reconnect);
       const { 0: client, 1: server } = new WebSocketPair();
       this.ctx.acceptWebSocket(server, tags);
-      server.serializeAttachment({ user, roomId, visible, protocol, heardAt: Date.now(), ...(apart && { apart }), ...(banned && { banned }) } satisfies Attachment);
+      server.serializeAttachment({ user, roomId, visible, protocol, heardAt: Date.now(), ...(apart && { apart }), ...(banned && { banned }), ...(postsBlocked && { postsBlocked }) } satisfies Attachment);
 
       // With the cards of the calls asked in the room's timeline that wait on them, which only they see, in
       // the place of any the tab showed. A thread's come with its `thread.opened`. A tab too old to know of
@@ -1117,12 +1128,13 @@ export class ChatRoom extends DurableObject<Env> {
    * such thread, or `BLOCKED_WORDS_REFUSED` for a name with a word Blocked words keeps out. The alarm
    * comes back once it's a day old, to delete it from R2 if it's unfinished.
    */
-  async startUpload(roomId: RoomId, uploader: Uploader, file: NewUpload): Promise<{ key: string } | typeof MESSAGE_GONE | typeof BLOCKED_WORDS_REFUSED | null> {
+  async startUpload(roomId: RoomId, uploader: Uploader, file: NewUpload): Promise<{ key: string } | typeof MESSAGE_GONE | typeof BLOCKED_WORDS_REFUSED | typeof ADMINS_POST | null> {
     const startedAt = Date.now();
     const started = await this.serially(async () => {
       if (await this.revocationsFor(roomId).refuse(uploader.tags, uploader.authorizedAt)) return null;
       if (file.parentId !== undefined && !(await this.inThread(this.storeFor(roomId), file.parentId, false))) return MESSAGE_GONE;
       if (await this.hasBlockedWord(file.name)) return BLOCKED_WORDS_REFUSED;
+      if (file.parentId === undefined && uploader.postsBlocked) return ADMINS_POST;
       const key = base36(KEY_LENGTH);
       const blob = {
         id: key,
@@ -1344,6 +1356,10 @@ export class ChatRoom extends DurableObject<Env> {
     switch (frame.type) {
       case "message.create": {
         if (isOutdated(ws)) return this.send(ws, { type: "error", message: OUTDATED, clientMessageId: frame.clientMessageId, failed: frame.type });
+        // As the Workspace said when it let the socket in, so a message never waits on it.
+        if (frame.parentId === undefined && (ws.deserializeAttachment() as Attachment).postsBlocked) {
+          return this.send(ws, { type: "error", message: ADMINS_POST, clientMessageId: frame.clientMessageId, failed: frame.type });
+        }
         const refused = await this.postWritten(store, user, frame, now);
         if (refused !== null) return this.send(ws, { type: "error", message: refused, clientMessageId: frame.clientMessageId, failed: frame.type, ...rewriting(refused) });
         // Everyone else takes the message as its author's stop.
@@ -1352,6 +1368,9 @@ export class ChatRoom extends DurableObject<Env> {
       }
       case "message.schedule": {
         if (isOutdated(ws)) return this.send(ws, { type: "error", message: OUTDATED, clientMessageId: frame.clientMessageId, failed: frame.type });
+        if (frame.parentId === undefined && (ws.deserializeAttachment() as Attachment).postsBlocked) {
+          return this.send(ws, { type: "error", message: ADMINS_POST, clientMessageId: frame.clientMessageId, failed: frame.type });
+        }
         const refused = await this.schedule(store, user, frame);
         if (refused !== null) return this.send(ws, { type: "error", message: refused, clientMessageId: frame.clientMessageId, failed: frame.type });
         return;
@@ -1473,6 +1492,20 @@ export class ChatRoom extends DurableObject<Env> {
         const { messages, hasMore } = await store.repliesBefore(frame.parentId, frame.before, frame.limit ?? HISTORY_PAGE_SIZE);
         return this.send(ws, { type: "thread.history", parentId: frame.parentId, before: frame.before, messages, hasMore });
       }
+      case "post.open":
+        return this.send(ws, { type: "post", postId: frame.postId, post: await store.post(frame.postId) });
+      case "comments.before": {
+        const { comments, hasMore } = await store.comments(frame.parentId, frame.limit ?? COMMENTS_PAGE_SIZE, frame.before);
+        return this.send(ws, { type: "comments", parentId: frame.parentId, before: frame.before ?? null, comments, hasMore });
+      }
+      case "replies.after": {
+        const { replies, hasMore } = await store.commentReplies(frame.commentId, frame.limit ?? COMMENT_REPLIES_PAGE_SIZE, frame.after);
+        return this.send(ws, { type: "replies", commentId: frame.commentId, after: frame.after ?? null, replies, hasMore });
+      }
+      case "posts.before": {
+        const { posts, hasMore } = await store.posts(frame.limit ?? POSTS_PAGE_SIZE, frame.before);
+        return this.send(ws, { type: "posts", before: frame.before ?? null, posts, hasMore });
+      }
       case "presence.visible": {
         const attachment = ws.deserializeAttachment() as Attachment;
         ws.serializeAttachment({ ...attachment, visible: frame.visible, heardAt: Date.now() } satisfies Attachment);
@@ -1511,7 +1544,7 @@ export class ChatRoom extends DurableObject<Env> {
    * and answers why the room keeps nothing of it, if it doesn't.
    */
   private async postWritten(store: MessageStore, user: User, written: Written, now: string): Promise<string | null> {
-    const inThread = written.parentId === undefined ? undefined : await this.inThread(store, written.parentId, written.alsoSend === true);
+    const inThread = written.parentId === undefined ? undefined : await this.inThread(store, written.parentId, written.alsoSend === true, written.replyToId);
     if (inThread === null) return MESSAGE_GONE;
     const body = await this.prepare(written.body);
     if (typeof body === "string") return body;
@@ -1670,11 +1703,12 @@ export class ChatRoom extends DurableObject<Env> {
     // Before the batch, which on D1 may save the message even when it fails.
     if (!inThread || inThread.alsoSend) this.readers.clear();
     if (inThread) this.threadReaders.delete(inThread.parent.id);
-    const { message, seq, parent } = await store.create(sortableId(), clientMessageId, user, notifying, now, kind, posted, inThread);
+    const { message, seq, parent, comment } = await store.create(sortableId(), clientMessageId, user, notifying, now, kind, posted, inThread);
     if (inThread) this.threadSeenBy.set(message.id, viewersOf(this.ctx, undefined, inThread.parent.id));
     if (!inThread || inThread.alsoSend) this.seenBy.set(message.id, this.viewersOfNew(inThread));
     this.broadcast({ type: "message.created", message, seq });
     if (parent) this.broadcast({ type: "message.updated", ...parent });
+    if (comment) this.broadcast({ type: "message.updated", ...comment });
     const couriers = this.couriersFor(store.roomId);
     couriers.workspace.deliver();
     couriers.index.deliver();
@@ -1882,9 +1916,14 @@ export class ChatRoom extends DurableObject<Env> {
    * says so, or null when the room has no such message, or it's a reply, which has no thread. A thread
    * whose message was deleted while it had replies still takes them.
    */
-  private async inThread(store: MessageStore, parentId: string, alsoSend: boolean): Promise<InThread | null> {
-    const parent = await store.find(parentId);
-    return parent && parent.parentId === undefined ? { parent, alsoSend } : null;
+  private async inThread(store: MessageStore, parentId: string, alsoSend: boolean, replyToId?: string): Promise<InThread | null> {
+    const [parent, answered] = await Promise.all([store.find(parentId), replyToId === undefined ? null : store.find(replyToId)]);
+    if (!parent || parent.parentId !== undefined) return null;
+    if (replyToId === undefined) return { parent, alsoSend };
+    // A reply to a comment in the thread, or to one of its replies, which goes beside it, under the same comment.
+    if (!answered || answered.parentId !== parentId) return null;
+    const replyTo = answered.replyToId === undefined ? answered : await store.find(answered.replyToId);
+    return replyTo && !replyTo.deleted ? { parent, alsoSend, replyTo } : null;
   }
 
   /**

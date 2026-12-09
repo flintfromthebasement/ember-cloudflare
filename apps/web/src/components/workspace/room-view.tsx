@@ -20,6 +20,7 @@ import { isPending } from "@/lib/room-state";
 import { sendAtLabel } from "@/lib/schedule-times";
 import { Composer, RoomDeleted, type ComposerHandle, type ComposerScheduling } from "./composer";
 import { MessageList } from "./message-list";
+import { PostFeed } from "./post-feed";
 import { RoomHeader } from "./room-header";
 import { RoomNotice } from "./room-notice";
 import { ThreadPanel } from "./thread-panel";
@@ -115,6 +116,8 @@ export function RoomView({
   const nameOf = useNameOf();
   const name = roomName(room, me.id, nameOf);
   const direct = room.kind === "direct";
+  // A posts room shows its posts as a feed, newest activity first, under the composer that starts one.
+  const posts = room.kind !== "direct" && room.posts === true;
   useTitle(name);
   // The room shown is remembered, for home and Go Back to return to.
   useEffect(() => rememberLastRoom(room.id), [room.id]);
@@ -145,7 +148,7 @@ export function RoomView({
   useImperativeHandle(ref, () => ({ focusComposer: editors.returnFocus }), [editors]);
   useGivingBack(state.messages, composer, givenBack);
   // A thread that covers the room leaves nothing of it to reach until it's closed.
-  const covered = useMediaQuery(THREAD_COVERS_ROOM) && threadId !== undefined;
+  const covered = useMediaQuery(THREAD_COVERS_ROOM) && threadId !== undefined && !(room.kind !== "direct" && room.posts === true);
 
   // Up Arrow edits the newest message you wrote, unless it's still on its way, or the timeline is reading
   // older history and may not hold it.
@@ -154,6 +157,33 @@ export function RoomView({
     const newest = newestWrittenBy(state.messages, me.id);
     if (newest && !isPending(newest)) editors.open(newest.id);
   };
+
+  // The composer: under the timeline, or above a posts room's feed, to start a post.
+  const composerShown = deleted ? (
+    <RoomDeleted />
+  ) : (
+    <Composer
+      ref={composer}
+      roomId={room.id}
+      roomName={name}
+      direct={direct}
+      posts={posts}
+      userId={me.id}
+      typing={typists}
+      disabled={state.offline}
+      // Only while the room's first messages are on their way, not once it's been out of reach a while.
+      deferEditor={state.status === "connecting" && !state.offline}
+      // The thread open beside the room takes focus as it opens.
+      autoFocus={threadId === undefined}
+      onSend={postMessage}
+      onSendFiles={postFiles}
+      onTyping={typing}
+      onEditLastMessage={editLastMessage}
+      commands={slash.commands}
+      onCommand={slash.run}
+      scheduling={composerScheduling}
+    />
+  );
 
   return (
     <ThreadFollowContext value={deleted ? null : threadFollows}>
@@ -176,51 +206,61 @@ export function RoomView({
         {/* Backgrounds run under a landscape phone's notch; the room's contents stay clear of it. */}
         <MainContent className="relative flex min-h-0 min-w-0 flex-col bg-background pr-[env(safe-area-inset-right)] max-md:pl-[env(safe-area-inset-left)]">
           <RoomNotice notice={state.notice} onDismiss={dismissNotice} />
-          <MessageList
-            roomName={name}
-            direct={direct}
-            invitation={invitation}
-            onDismissInvitation={onDismissInvitation}
-            state={state}
-            me={me}
-            actions={deleted ? null : messageActions}
-            editing={editing}
-            editors={editors}
-            onLoadOlder={loadOlder}
-            onLoadNewer={loadNewer}
-            onJumpToNewest={() => jump(null)}
-            onDropFiles={(files) => composer.current?.addFiles(files)}
-            openThread={threadId}
-            newSince={newSince}
-            joined={joinedIn(room)}
-          />
-          {deleted ? (
-            <RoomDeleted />
+          {posts ? (
+            <>
+              {/* As wide as the feed's cards, with the room around them; a post opened on its own has none. */}
+              {threadId === undefined && (
+                <div className="mx-auto w-full max-w-[800px]">
+                  {room.postsByAdmins && !me.administrator ? (
+                    <p className="mx-5 mt-3 rounded-[10px] border bg-surface px-4 py-3 text-sm text-muted-foreground max-md:mx-3">
+                      Only admins start posts in #{name}. Comment on any post below.
+                    </p>
+                  ) : (
+                    composerShown
+                  )}
+                </div>
+              )}
+              <PostFeed
+                roomId={room.id}
+                roomName={name}
+                frames={frames}
+                state={state}
+                me={me}
+                actions={deleted ? null : messageActions}
+                editing={editing}
+                editors={editors}
+                postId={threadId}
+                commentId={replyId}
+                closed={deleted}
+              />
+            </>
           ) : (
-            <Composer
-              ref={composer}
-              roomId={room.id}
-              roomName={name}
-              direct={direct}
-              userId={me.id}
-              typing={typists}
-              disabled={state.offline}
-              // Only while the room's first messages are on their way, not once it's been out of reach a while.
-              deferEditor={state.status === "connecting" && !state.offline}
-              // The thread open beside the room takes focus as it opens.
-              autoFocus={threadId === undefined}
-              onSend={postMessage}
-              onSendFiles={postFiles}
-              onTyping={typing}
-              onEditLastMessage={editLastMessage}
-              commands={slash.commands}
-              onCommand={slash.run}
-              scheduling={composerScheduling}
-            />
+            <>
+              <MessageList
+                roomName={name}
+                direct={direct}
+                invitation={invitation}
+                onDismissInvitation={onDismissInvitation}
+                state={state}
+                me={me}
+                actions={deleted ? null : messageActions}
+                editing={editing}
+                editors={editors}
+                onLoadOlder={loadOlder}
+                onLoadNewer={loadNewer}
+                onJumpToNewest={() => jump(null)}
+                onDropFiles={(files) => composer.current?.addFiles(files)}
+                openThread={threadId}
+                newSince={newSince}
+                joined={joinedIn(room)}
+              />
+              {composerShown}
+            </>
           )}
         </MainContent>
       </div>
-      {threadId !== undefined && (
+      {/* A posts room opens a thread as its post, in the feed's place. */}
+      {threadId !== undefined && !posts && (
         <ThreadPanel
           key={threadId}
           room={room}

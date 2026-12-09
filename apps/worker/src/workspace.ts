@@ -823,6 +823,8 @@ export interface RoomAccess {
   member: boolean;
   /** Whether a ban blocks the IP address the socket comes from, which lets it read but not change anything. */
   banned: boolean;
+  /** Whether it's a posts room where only those who can change it start posts, and they can't, so they only comment. */
+  postsBlocked: boolean;
   /** When the Workspace checked, in milliseconds since the epoch. */
   authorizedAt: number;
 }
@@ -4566,7 +4568,14 @@ export class Workspace extends DurableObject<Env> {
       if (await this.hasBlockedWord(room.name)) return "blocked words";
       const chosen = room.section === undefined ? null : await this.chosenSection(room.section, user.id);
       if (typeof chosen === "string") return chosen;
-      const created: SharedRoom = { id: sortableId(), kind: room.kind, name: room.name, icon: room.icon || null };
+      const created: SharedRoom = {
+        id: sortableId(),
+        kind: room.kind,
+        name: room.name,
+        icon: room.icon || null,
+        ...(room.posts && { posts: true }),
+        ...(room.posts && room.postsByAdmins && { postsByAdmins: true }),
+      };
       const memberIds = await this.store.createRoom(created, user.id, room.kind === "closed" ? room.memberIds : null, chosen, new Date().toISOString());
       this.tell(memberIds, { type: "room.saved", room: created, ...(chosen?.section && { section: chosen.section }) });
       await this.sectionMade(chosen);
@@ -6189,7 +6198,9 @@ export class Workspace extends DurableObject<Env> {
       if (typeof chosen === "string") return chosen;
       // Its settings send the section it's in with every change too, which moves it nowhere.
       const moved = chosen && (chosen.made || chosen.section?.id !== found.section?.id) ? chosen : null;
-      const { huddles: _, channelMentions: __, listener, ...room } = found.room;
+      const { huddles: _, channelMentions: __, listener, posts: _posts, postsByAdmins: _postsByAdmins, ...room } = found.room;
+      const posts = changes.posts ?? found.room.posts === true;
+      const postsByAdmins = posts && (changes.postsByAdmins ?? found.room.postsByAdmins === true);
       const changed: SharedRoom = {
         ...room,
         ...(changes.name && { name: changes.name }),
@@ -6197,8 +6208,10 @@ export class Workspace extends DurableObject<Env> {
         ...(changes.icon !== undefined && { icon: changes.icon || null }),
         ...allowingHuddles(changes.huddles ?? allowed),
         ...allowingChannelMentions(changes.channelMentions ?? mentionsAllowed),
+        ...(posts && { posts: true }),
+        ...(postsByAdmins && { postsByAdmins: true }),
       };
-      const switched = changes.huddles !== undefined || changes.channelMentions !== undefined || picked !== undefined;
+      const switched = changes.huddles !== undefined || changes.channelMentions !== undefined || picked !== undefined || changes.posts !== undefined || changes.postsByAdmins !== undefined;
       if (!changes.name && !changes.kind && changes.icon === undefined && !switched && !moved) return { ...changed, ...listenedBy(listener) };
       const now = Date.now();
       // As when signing out, until the database says it queued nothing.
@@ -6723,8 +6736,8 @@ export class Workspace extends DurableObject<Env> {
     const session = await this.session(credentials);
     if (!session) return null;
     // From the database rather than what `isBanned` keeps, which a ban saving now hasn't changed yet.
-    const { member, banned } = await this.store.roomAccess(roomId, session.user.id, credentials.client.ip, session.id);
-    return { user: session.user, sessionId: session.id, member, banned, authorizedAt };
+    const { member, banned, postsBlocked } = await this.store.roomAccess(roomId, session.user.id, credentials.client.ip, session.id);
+    return { user: session.user, sessionId: session.id, member, banned, postsBlocked, authorizedAt };
   }
 
   /**

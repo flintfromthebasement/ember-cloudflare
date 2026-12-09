@@ -77,6 +77,8 @@ interface Props {
   open?: boolean;
   /** The name of the room the message is in, which a join line says its author joined, unless `thread` names it. */
   roomName?: string;
+  /** Whether it's a post in a posts room, whose card shows its replies in place of its thread's summary. */
+  post?: boolean;
 }
 
 /**
@@ -160,6 +162,8 @@ interface StandInProps {
   message: Message;
   thread?: ThreadPlace;
   open?: boolean;
+  /** Whether it's a post in a posts room's feed, whose card shows its comments in place of a thread summary. */
+  post?: boolean;
 }
 
 /**
@@ -168,7 +172,7 @@ interface StandInProps {
  * stands in for its avatar, with the space above a run's first message, so it doesn't read as the
  * message before it going on.
  */
-function StandIn({ message, thread, open, children }: StandInProps & { children: ReactNode }) {
+function StandIn({ message, thread, open, post, children }: StandInProps & { children: ReactNode }) {
   return (
     <article
       className={cn(
@@ -179,7 +183,7 @@ function StandIn({ message, thread, open, children }: StandInProps & { children:
       <div aria-hidden className="mt-2 size-9 rounded-[6px] bg-border max-md:size-[30px]" />
       <div data-body-content className="col-start-2 min-w-0 py-1">
         {children}
-        {!thread && message.thread && <ThreadSummary message={message} />}
+        {!thread && !post && message.thread && <ThreadSummary message={message} />}
       </div>
     </article>
   );
@@ -304,7 +308,7 @@ function JoinedRoom({ roomName, className }: { roomName: string | undefined; cla
  * where its author and its text would be (./huddle-message.tsx), and a join line says that its author
  * joined the room in place of its text.
  */
-export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open, roomName }: Props) {
+export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open, roomName, post }: Props) {
   const article = useRef<HTMLElement>(null);
   const menu = useRef<MessageActionsHandle>(null);
   const attachEditor = useCallback((editor: MessageEditorHandle | null) => editors.attach(message.id, editor), [editors, message.id]);
@@ -364,8 +368,8 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
     </PageLink>
   );
 
-  if (message.deleted) return <DeletedMessage message={message} thread={thread} open={open} />;
-  if (blocked && !shownAnyway && !message.huddle && !message.joined) return <BlockedMessage message={message} thread={thread} open={open} onShow={() => setShownAnyway(true)} />;
+  if (message.deleted) return <DeletedMessage message={message} thread={thread} open={open} post={post} />;
+  if (blocked && !shownAnyway && !message.huddle && !message.joined) return <BlockedMessage message={message} thread={thread} open={open} post={post} onShow={() => setShownAnyway(true)} />;
   if (shown === null) return <UnrenderableMessage />;
 
   return (
@@ -488,7 +492,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
           )}
 
           {/* As Slack has it, under the reactions. */}
-          {!thread && message.thread && <ThreadSummary message={message} />}
+          {!thread && !post && message.thread && <ThreadSummary message={message} />}
         </div>
       )}
 

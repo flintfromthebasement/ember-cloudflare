@@ -469,6 +469,15 @@ interface Props {
   /** Whether Also send to the room starts ticked, as a reply that went with it ticked, but unanswered, left it. */
   defaultAlsoSend?: boolean;
   /**
+   * Whether the room is a posts room: its composer starts a post, and a thread's replies stay in the
+   * thread, without Also send to the room.
+   */
+  posts?: boolean;
+  /** What it says while nothing's written, in place of the one it picks for its room or thread. */
+  placeholder?: string;
+  /** Whether it takes files, as every composer does but a reply to a comment's. */
+  files?: boolean;
+  /**
    * Sends a message, its body markup, answering how to add the preview of a link in it that comes once
    * it has gone, `true` when sent without post-send preview updates, null when it didn't go, or a
    * Promise settling to `true` once stored, a refusal reason to show above the card, or `false` when
@@ -552,6 +561,9 @@ export function Composer({
   deferEditor = false,
   threadId,
   defaultAlsoSend = false,
+  posts = false,
+  placeholder: givenPlaceholder,
+  files = true,
   onSend,
   onSendFiles,
   onTyping = ignoreTyping,
@@ -589,7 +601,8 @@ export function Composer({
   const [writingSnippet, setWritingSnippet] = useState(false);
   // The clip being recorded: a video clip in its dialog, or an audio clip over the card. Where the browser can't record one, there are no buttons for them.
   const [recordingClip, setRecordingClip] = useState<ClipKind | null>(null);
-  const [clips] = useState(recordsClips);
+  const [recordsClipsHere] = useState(recordsClips);
+  const clips = files && recordsClipsHere;
   const clipButton = onCommand ? CLIP_BUTTON : CLIP_BUTTON_WITHOUT_SHORTCUT;
   // The drafts put aside here, which Manage drafts lists, and whether they couldn't be kept, which leaves
   // what's written as it was. Where this browser can't keep them at all, there's no Manage drafts.
@@ -628,7 +641,7 @@ export function Composer({
   const running = useRef(false);
   // Why the room wouldn't take what's written here, which went back to be changed, until something's sent.
   const [refusal, setRefusal] = useState<{ key: string; why: string } | null>(null);
-  const placeholder = threadId !== undefined ? "Reply…" : `Message ${direct ? "" : "#"}${roomName}`;
+  const placeholder = givenPlaceholder ?? (threadId !== undefined ? "Reply…" : posts ? `Start a post in #${roomName}` : `Message ${direct ? "" : "#"}${roomName}`);
   // Only a message to a room's timeline notifies it, so only its composer asks first.
   const notifyConfirm = useNotifyConfirm(roomId, roomName, !direct && threadId === undefined, () => editor.current?.focus());
 
@@ -983,7 +996,7 @@ export function Composer({
     if (uploadsFiles(event) || writesSnippet(event)) {
       event.preventDefault();
       event.stopPropagation();
-      if (uploadsFiles(event)) fileField.current?.click();
+      if (files && uploadsFiles(event)) fileField.current?.click();
       else setWritingSnippet(true);
       return;
     }
@@ -1018,9 +1031,9 @@ export function Composer({
         // what was said about files too large.
         onPaste={(event) => {
           if (event.clipboardData.files.length > 0) event.preventDefault();
-          picked.add(event.clipboardData.files);
+          if (files) picked.add(event.clipboardData.files);
         }}
-        {...dropTarget(picked.add)}
+        {...(files && dropTarget(picked.add))}
       >
         <TypingIndicator typists={typing} />
         {/* What's scheduled here, the files picked, those too large to send, and the command being written, or a / that names none, or drafts that couldn't be saved, or what couldn't be scheduled. */}
@@ -1130,6 +1143,7 @@ export function Composer({
                 event.target.value = "";
               }}
             />
+            {files && (
             <AttachMenu
               disabled={disabled}
               onUpload={() => fileField.current?.click()}
@@ -1144,6 +1158,7 @@ export function Composer({
               // Slack's + sits in a circle of its own.
               className={cn(BUTTON, "rounded-full bg-hover hover:not-active:brightness-95 aria-expanded:brightness-95")}
             />
+            )}
             <ShortcutTooltip label={formattingShown ? "Hide formatting" : "Show formatting"}>
               <button
                 type="button"
@@ -1226,7 +1241,7 @@ export function Composer({
                 bigger buttons too, as on a phone held upright. A button added to the row takes room from the
                 label, so this grows with it, as for Manage drafts, whose room is kept while it isn't there, so the
                 label doesn't move as it comes. */}
-            {threadId !== undefined && (
+            {threadId !== undefined && !posts && (
               <label className="mr-2 ml-2.5 flex min-w-0 cursor-pointer items-center gap-[7px] text-[13px] leading-[18px] text-message-muted @max-[34.625rem]:order-first @max-[34.625rem]:mr-0 @max-[34.625rem]:ml-2 @max-[34.625rem]:min-h-7 @max-[34.625rem]:basis-full touch:ml-0 touch:min-h-11 touch:pl-3.5 touch:text-sm">
                 <input
                   type="checkbox"

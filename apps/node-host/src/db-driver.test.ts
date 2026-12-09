@@ -320,7 +320,8 @@ describe("readMigrationsFromDir & readMigrationsFromDirSync", () => {
       const prefixMatch = /^(\d{4})_.+\.sql$/.exec(migration.name);
       expect(prefixMatch, `4-digit prefix on ${migration.name}`).not.toBeNull();
       const prefix = Number(prefixMatch![1]);
-      expect(prefix).toBeGreaterThan(prevMainPrefix);
+      // Posts rooms' migrations share their numbers with upstream's, and apply by name.
+      expect(prefix).toBeGreaterThanOrEqual(prevMainPrefix);
       prevMainPrefix = prefix;
       expect(migration.queries.length, `non-empty SQL in ${migration.name}`).toBeGreaterThanOrEqual(1);
     }

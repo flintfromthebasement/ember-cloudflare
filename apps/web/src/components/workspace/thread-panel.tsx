@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, type ReactNode } from "react";
 import type { Me, Message, Room } from "@ember/protocol";
 import { ArrowLeft, Bell, BellOff, ChatBubbleEmpty, MoreHoriz, Xmark } from "@/components/icons/iconoir";
-import { RoomIcon } from "@/components/icons/room-icon";
+import { RoomIcon, shownRoomIcon } from "@/components/icons/room-icon";
 import { PageLink } from "@/components/page-link";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useGivingBack } from "@/hooks/use-giving-back";
@@ -270,6 +270,7 @@ export function ThreadReplies({ room, name, me, thread, offline, deleted, roomNo
             typing={typing}
             disabled={offline}
             threadId={parentId}
+            posts={room.kind !== "direct" && room.posts === true}
             onSend={thread.postReply}
             onSendFiles={(files, alsoSend) => void thread.postFiles(files, alsoSend)}
             onTyping={ignore}
@@ -292,7 +293,7 @@ const ROOM_NAME = "inline-flex max-w-full min-w-0 items-center gap-[5px] text-sm
 function RoomLabel({ room, name }: { room: Room; name: string }) {
   return (
     <>
-      {room.kind === "direct" ? <ChatBubbleEmpty className="size-4 shrink-0" /> : <RoomIcon icon={room.icon} size={16} className="shrink-0 text-[16px] leading-none" />}
+      {room.kind === "direct" ? <ChatBubbleEmpty className="size-4 shrink-0" /> : <RoomIcon icon={shownRoomIcon(room)} size={16} className="shrink-0 text-[16px] leading-none" />}
       <span className="truncate">{name}</span>
     </>
   );

@@ -830,7 +830,7 @@ export interface ReportedHuddle {
 
 /** What changing a room changed, and who's in it then. */
 export interface SavedRoomChange {
-  /** Whether its name, kind or icon changed, whether it allows huddles, or the AI agent its settings picked for its conversation. */
+  /** Whether its name, kind or icon changed, whether it allows huddles, the AI agent its settings picked for its conversation, or its posts setting. */
   roomChanged: boolean;
   /** Whether it moved to another section, or out of one. */
   sectionChanged: boolean;
@@ -1976,8 +1976,14 @@ interface ListenerRow {
   listener: UserId | null;
 }
 
+/** Whether a room is a posts room, and whether only those who can change it start posts there, as `rooms` keeps them: 1 or 0. */
+interface PostsRow {
+  posts: number | null;
+  posts_by_admins: number | null;
+}
+
 /** A shared room as the statements that read it as everyone in it sees it read it (`sharedRoomOf`). */
-interface SharedRoomRow extends Omit<SharedRoom, "huddles" | "channelMentions" | "listener">, HuddlesAllowedRow, ChannelMentionsAllowedRow, ListenerRow {}
+interface SharedRoomRow extends Omit<SharedRoom, "huddles" | "channelMentions" | "listener" | "posts" | "postsByAdmins">, HuddlesAllowedRow, ChannelMentionsAllowedRow, ListenerRow, PostsRow {}
 
 interface RoomToChangeRow extends SharedRoomRow, RoomSectionRow {
   /** The AI agent its settings picked for its conversation, by id, even while it can't be in it, or null for none. */
@@ -2013,6 +2019,8 @@ interface SidebarRow extends HuddleRow, HuddlesAllowedRow, ChannelMentionsAllowe
   kind: SidebarRoom["kind"];
   name: string | null;
   icon: SharedRoom["icon"];
+  posts: number | null;
+  posts_by_admins: number | null;
   active_at: string;
   unread: number;
   unread_since: string | null;
@@ -2080,6 +2088,10 @@ const membersOf = (rows: DirectMemberRow[]): User[] => rows.map(({ id, name }) =
 /** Who a DM welcomes, and since when, when it started as they joined: nothing for any other. */
 const joinedOf = ({ newcomer_id, started_at }: StartRow): Pick<DirectRoom, "joined"> => (newcomer_id === null ? {} : { joined: { userId: newcomer_id, at: started_at } });
 
+/** A shared room's posts settings as its row keeps them, which a room of chat leaves out. */
+export const postsOf = (posts: number | null | undefined, byAdmins?: number | null): Pick<SharedRoom, "posts" | "postsByAdmins"> =>
+  posts === 1 ? { posts: true, ...(byAdmins === 1 && { postsByAdmins: true }) } : {};
+
 /** What a shared room says of huddles in it: that they're off while its settings don't allow them, and nothing otherwise. */
 export const allowingHuddles = (allowed: boolean): Pick<SharedRoom, "huddles"> => (allowed ? {} : { huddles: false });
 
@@ -2092,10 +2104,11 @@ export const allowingChannelMentions = (allowed: boolean): Pick<SharedRoom, "cha
 export const listenedBy = (listener: UserId | null | undefined): Pick<SharedRoom, "listener"> => (listener ? { listener } : {});
 
 /** What a shared room says of what its settings allow in it, and of the AI agent in its conversation, as `row` reads them. */
-const roomSwitches = (row: HuddlesAllowedRow & ChannelMentionsAllowedRow & ListenerRow): Pick<SharedRoom, "huddles" | "channelMentions" | "listener"> => ({
+const roomSwitches = (row: HuddlesAllowedRow & ChannelMentionsAllowedRow & ListenerRow & PostsRow): Pick<SharedRoom, "huddles" | "channelMentions" | "listener" | "posts" | "postsByAdmins"> => ({
   ...allowingHuddles(allowsHuddles(row)),
   ...allowingChannelMentions(row.channel_mentions_allowed !== 0),
   ...listenedBy(row.listener),
+  ...postsOf(row.posts, row.posts_by_admins),
 });
 
 /** A DM, `id`, last active at `activeAt`, with the people `members` reads, and who it welcomes, if anyone. */
@@ -2187,7 +2200,8 @@ const ROOM_LISTENER = `SELECT ${LISTENER} FROM rooms WHERE rooms.id = ?`;
 const PICKED_LISTENER = `SELECT users.id, users.name FROM rooms JOIN users ON users.id = rooms.listener_id WHERE rooms.id = ?`;
 
 /** The shared rooms as everyone in them sees them (`SharedRoomRow`). */
-const SHARED_ROOMS = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}
+const SHARED_ROOMS = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER},
+    rooms.posts, rooms.posts_by_admins
   FROM rooms WHERE rooms.kind <> 'direct'`;
 
 /**
@@ -2235,7 +2249,8 @@ function welcomedBy({ id, name }: User, welcomes: Welcome[], started: Array<{ id
  */
 export const ROOMS_FOR_USER = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, ${ACTIVE_AT}, ${START}, memberships.unread_at IS NOT NULL AS unread,
     memberships.unread_at AS unread_since, memberships.unread_count, memberships.mention_count, memberships.involvement, rooms.shared_position, rooms.huddle_started_at,
-    rooms.huddle_user_ids, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.section_id
+    rooms.huddle_user_ids, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.section_id,
+    rooms.posts, rooms.posts_by_admins
   FROM memberships JOIN rooms ON rooms.id = memberships.room_id
   WHERE memberships.user_id = ? ORDER BY memberships.created_at, rooms.created_at, rooms.id`;
 
@@ -2695,8 +2710,10 @@ const BETWEEN = `SELECT 1 FROM rooms WHERE id = ?1 AND kind = 'direct' AND (SELE
  * Whether someone is in a room, and whether a ban blocks the IP address they come from, in one go,
  * asked on every room socket's upgrade.
  */
-export const ROOM_ACCESS = `SELECT EXISTS (SELECT 1 FROM memberships WHERE room_id = ? AND user_id = ?) AS member,
-  EXISTS (SELECT 1 FROM bans WHERE ip_address = ?) AS banned`;
+export const ROOM_ACCESS = `SELECT EXISTS (SELECT 1 FROM memberships WHERE room_id = ?1 AND user_id = ?2) AS member,
+  EXISTS (SELECT 1 FROM bans WHERE ip_address = ?3) AS banned,
+  EXISTS (SELECT 1 FROM rooms, users WHERE rooms.id = ?1 AND users.id = ?2 AND rooms.posts = 1 AND rooms.posts_by_admins = 1
+    AND users.role <> ${ADMINISTRATOR} AND rooms.creator_id IS NOT users.id) AS posts_blocked`;
 
 /**
  * Marks a room unread, as of a message, for its members who were in it when the message was written,
@@ -4256,6 +4273,7 @@ const CAN_CHANGE_CHANNEL_MENTIONS = `users.role = ${ADMINISTRATOR} AS can_change
  * allow @channel, @here and @everyone there or not, and its section.
  */
 export const ROOM_TO_CHANGE = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.listener_id, rooms.section_id,
+    rooms.posts, rooms.posts_by_admins,
     sections.name AS section_name, ${CAN_ADMINISTER}, ${CAN_CHANGE_HUDDLES}, ${CAN_CHANGE_CHANNEL_MENTIONS}
   FROM memberships JOIN rooms ON rooms.id = memberships.room_id JOIN users ON users.id = memberships.user_id
     LEFT JOIN sections ON sections.id = rooms.section_id
@@ -4359,18 +4377,19 @@ const ROOM_RANKED = `SELECT shared_position IS NOT NULL AS ranked FROM rooms WHE
 
 /**
  * Renames a room, changes its kind, sets its icon, says whether it allows huddles, and @channel, @here
- * and @everyone, and picks the AI agent in its conversation, keeping whichever is null as it is, and
- * records when, unless nothing changes. An icon of "" is the default `#`, stored as null, and a listener
- * of "" none.
+ * and @everyone, picks the AI agent in its conversation, and sets whether it's a posts room and whether
+ * only admins start posts there (?9 and ?10, 1 or 0), keeping whichever is null as it is, and records
+ * when, unless nothing changes. An icon of "" is the default `#`, stored as null, and a listener of "" none.
  */
 const UPDATE_ROOM = `UPDATE rooms SET name = coalesce(?1, name), kind = coalesce(?2, kind),
     icon = CASE WHEN ?3 IS NULL THEN icon ELSE nullif(?3, '') END, huddles_allowed = coalesce(?6, huddles_allowed),
     channel_mentions_allowed = coalesce(?7, channel_mentions_allowed), listener_id = CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END,
-    updated_at = ?4
+    posts = coalesce(?9, posts), posts_by_admins = coalesce(?10, posts_by_admins), updated_at = ?4
   WHERE id = ?5 AND (name IS NOT coalesce(?1, name) OR kind IS NOT coalesce(?2, kind)
     OR icon IS NOT CASE WHEN ?3 IS NULL THEN icon ELSE nullif(?3, '') END OR huddles_allowed IS NOT coalesce(?6, huddles_allowed)
     OR channel_mentions_allowed IS NOT coalesce(?7, channel_mentions_allowed)
-    OR listener_id IS NOT CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END) RETURNING id`;
+    OR listener_id IS NOT CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END
+    OR posts IS NOT coalesce(?9, posts) OR posts_by_admins IS NOT coalesce(?10, posts_by_admins)) RETURNING id`;
 
 /** Of the rooms a JSON list names, those that are neither registered nor deleted. */
 const UNREGISTERED_ROOMS = `SELECT DISTINCT value AS id FROM json_each(?)
@@ -6568,16 +6587,17 @@ export class WorkspaceStore {
   }
 
   /**
-   * Whether `userId` is in room `roomId`, and whether a ban blocks `ipAddress`, if there is one. Asked
-   * for their session `sessionId`, it first records that the session comes from the address, if the
-   * room tags what it lets in with it (`taggedAddress`), in the same transaction, so that a ban of the
-   * address saved once this has read finds the session's rooms.
+   * Whether `userId` is in room `roomId`, whether a ban blocks `ipAddress`, if there is one, and whether
+   * it's a posts room where only admins start posts and they can't. Asked for their session `sessionId`,
+   * it first records that the session comes from the address, if the room tags what it lets in with it
+   * (`taggedAddress`), in the same transaction, so that a ban of the address saved once this has read
+   * finds the session's rooms.
    */
-  async roomAccess(roomId: RoomId, userId: UserId, ipAddress: string | null, sessionId: string | null = null): Promise<{ member: boolean; banned: boolean }> {
+  async roomAccess(roomId: RoomId, userId: UserId, ipAddress: string | null, sessionId: string | null = null): Promise<{ member: boolean; banned: boolean; postsBlocked: boolean }> {
     const tagged = taggedAddress(ipAddress);
     const recording = sessionId !== null && tagged !== null ? [statement(RECORD_SESSION_ADDRESS, sessionId, tagged)] : [];
-    const [row] = (await this.db.batch([...recording, statement(ROOM_ACCESS, roomId, userId, ipAddress)])).at(-1) as Array<{ member: number; banned: number }>;
-    return { member: row!.member === 1, banned: row!.banned === 1 };
+    const [row] = (await this.db.batch([...recording, statement(ROOM_ACCESS, roomId, userId, ipAddress)])).at(-1) as Array<{ member: number; banned: number; posts_blocked: number }>;
+    return { member: row!.member === 1, banned: row!.banned === 1, postsBlocked: row!.posts_blocked === 1 };
   }
 
   /** Everyone active who can be put in a room, by name (`ACTIVE_PEOPLE`). */
@@ -7440,6 +7460,8 @@ export class WorkspaceStore {
       changes.channelMentions === undefined ? null : Number(changes.channelMentions),
       // "" for none, as for the icon.
       changes.listener === undefined ? null : (changes.listener ?? ""),
+      changes.posts === undefined ? null : Number(changes.posts),
+      changes.postsByAdmins === undefined ? null : Number(changes.postsByAdmins),
     );
     const members = statement(ROOM_MEMBERS, roomId);
     const ranked = statement(ROOM_RANKED, roomId);
@@ -7597,12 +7619,14 @@ export class WorkspaceStore {
     const answers = (await this.db.batch([
       ...makingSection(section, now),
       statement(
-        `INSERT INTO rooms (id, kind, name, icon, section_id, creator_id, created_at, updated_at) VALUES (?, ?, ?, ?, (SELECT id FROM sections WHERE id = ?), ?, ?, ?)`,
+        `INSERT INTO rooms (id, kind, name, icon, section_id, posts, posts_by_admins, creator_id, created_at, updated_at) VALUES (?, ?, ?, ?, (SELECT id FROM sections WHERE id = ?), ?, ?, ?, ?, ?)`,
         room.id,
         room.kind,
         room.name,
         room.icon,
         section?.section?.id ?? null,
+        room.posts ? 1 : 0,
+        room.postsByAdmins ? 1 : 0,
         creatorId,
         now,
         now,
