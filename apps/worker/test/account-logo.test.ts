@@ -189,7 +189,7 @@ describe("Workspace logo", () => {
     expect(await head.text()).toBe("");
   });
 
-  it("tells every open page of the logo's address, and names it in the manifest's icons", async () => {
+  it("tells every open page of the logo's address, and keeps the deployment's own icons in the manifest", async () => {
     const ada = await setUp();
     const grace = await signIn("Grace Hopper");
     const socket = await openWorkspaceSocket(grace);
@@ -197,7 +197,7 @@ describe("Workspace logo", () => {
     const account = await uploadBlackHole(ada);
     expect(await socket.next()).toEqual({ type: "account.updated", account });
     const manifest = (await (await api("/webmanifest.json")).json()) as { icons: Array<{ src: string }> };
-    expect(manifest.icons.map(({ src }) => src)).toEqual([`${account.logo}&size=small`, account.logo, account.logo]);
+    expect(manifest.icons.map(({ src }) => src)).toEqual(["/logos/app-icon-192.png", "/logos/app-icon.png", "/logos/app-icon-maskable.png"]);
   });
 
   it("gives the logo a new address whenever the account changes, as renaming the workspace does", async () => {

@@ -32,30 +32,15 @@ function expectEmbersIcons() {
 }
 
 describe("Workspace logo", () => {
-  it("makes the workspace's logo each of the page's icons, its small variant, and Apple touch icon", () => {
-    const { unmount } = renderHook(() => useAccountLogo(LOGO));
-    for (const icon of [pngIcon(), svgIcon()]) {
-      expect(icon).toHaveAttribute("href", `${LOGO}&size=small`);
-      expect(icon).toHaveAttribute("type", "image/png");
-      expect(icon).not.toHaveAttribute("sizes");
-    }
-    expect(touchIcon()).toHaveAttribute("href", LOGO);
-    unmount();
-    expectEmbersIcons();
-  });
-
-  it("follows the logo as it changes, keeping Ember's icons while there's none", () => {
+  it("keeps the deployment's own icons whatever the logo", () => {
     const { rerender, unmount } = renderHook(({ logo }) => useAccountLogo(logo), { initialProps: { logo: null as string | null } });
     expectEmbersIcons();
     rerender({ logo: LOGO });
-    expect(pngIcon()).toHaveAttribute("href", `${LOGO}&size=small`);
+    expectEmbersIcons();
     rerender({ logo: "/account/logo?v=20261017130000" });
-    expect(pngIcon()).toHaveAttribute("href", "/account/logo?v=20261017130000&size=small");
-    expect(svgIcon()).toHaveAttribute("href", "/account/logo?v=20261017130000&size=small");
-    expect(touchIcon()).toHaveAttribute("href", "/account/logo?v=20261017130000");
-    rerender({ logo: null });
     expectEmbersIcons();
     unmount();
+    expectEmbersIcons();
   });
 });
 

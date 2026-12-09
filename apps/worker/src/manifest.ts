@@ -11,13 +11,13 @@ import { ACCOUNT_NAME, workspace } from "./workspace";
 const DESCRIPTION = "A real-time chat app that runs entirely on Cloudflare.";
 
 /**
- * The manifest for a workspace named `name` whose logo is at `logo`. Its icons are the logo's variants,
- * or Ember's stock icons while there's no logo, whose maskable one fills its square, for the system to
+ * The manifest for a workspace named `name`. Fountain: its icons are always the deployment's own app
+ * icons in /logos, whatever the workspace's logo, whose maskable one fills its square, for the system to
  * cut to its own shape. Its screenshots have Campfire's sizes and labels, but they're Ember's own, which
  * `pnpm screenshots` makes.
  */
-export function webManifest(name: string, logo: string | null) {
-  const [small, large, maskable] = logo ? [`${logo}&size=small`, logo, logo] : ["/logos/app-icon-192.png", "/logos/app-icon.png", "/logos/app-icon-maskable.png"];
+export function webManifest(name: string, _logo: string | null) {
+  const [small, large, maskable] = ["/logos/app-icon-192.png", "/logos/app-icon.png", "/logos/app-icon-maskable.png"];
   return {
     name,
     icons: [
