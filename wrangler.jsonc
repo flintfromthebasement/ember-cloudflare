@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   // Kept at the root, beside the workspace, so Deploy to Cloudflare finds it: the button renames the
   // Worker and the bucket here for each deployer.
-  "name": "ember",
+  "name": "fountain-chat",
   "main": "apps/worker/src/index.ts",
   "compatibility_date": "2026-10-01",
   // Link previews fetch pages people name: this sends those fetches out over the public Internet even
@@ -66,7 +66,7 @@
 
   // The files people upload to rooms. Deploying binds the account's bucket of this name, and creates
   // it if there's none and the deploy's token may. `wrangler dev` keeps them on this machine.
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "ember" }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "fountain-chat-files" }],
 
   // Cloudflare Images, which makes the preview of a picture whose uploader sent none, as a bot or a
   // browser that couldn't read it doesn't (apps/worker/src/files/previews.ts). There's nothing to make
@@ -82,7 +82,10 @@
   "vars": {
     // "do-sqlite" keeps each room's messages in its Durable Object's SQLite storage.
     // "d1" writes them to the shared D1 database below instead.
-    "STORAGE_BACKEND": "do-sqlite"
+    "STORAGE_BACKEND": "do-sqlite",
+    "EMBER_APP_SHORT_NAME": "Fountain",
+    "EMBER_SETUP_NAME_PLACEHOLDER": "Jason Coleman",
+    "EMBER_SETUP_EMAIL_PLACEHOLDER": "jason@strangerstudios.com"
   },
 
   // The D1 database messages go to when STORAGE_BACKEND is "d1" (docs/self-hosting.md#storage-durable-object-sqlite-or-d1).
@@ -90,5 +93,5 @@
   // `pnpm run deploy` binds it only for "d1", making it first if the account has none of this name, and
   // applying apps/worker/migrations/ to it. `wrangler dev` keeps one on this machine, which
   // `pnpm --filter @ember/worker d1:migrate:local` migrates.
-  "d1_databases": [{ "binding": "DB", "database_name": "ember", "migrations_dir": "apps/worker/migrations" }]
+  "d1_databases": [{ "binding": "DB", "database_name": "fountain-chat", "migrations_dir": "apps/worker/migrations" }]
 }
