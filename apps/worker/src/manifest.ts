@@ -11,7 +11,7 @@ import { ACCOUNT_NAME, workspace } from "./workspace";
 const DESCRIPTION = "A real-time chat app that runs entirely on Cloudflare.";
 
 /**
- * The manifest for a workspace named `name`. Fountain: its icons are always the deployment's own app
+ * The manifest for a workspace named `name`. Relational Capital Group: its icons are always the deployment's own app
  * icons in /logos, whatever the workspace's logo, whose maskable one fills its square, for the system to
  * cut to its own shape. Its screenshots have Campfire's sizes and labels, but they're Ember's own, which
  * `pnpm screenshots` makes.
