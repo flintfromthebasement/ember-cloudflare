@@ -1,13 +1,14 @@
-import { mailboxText, type Mailbox } from "@ember/protocol";
+import { isEmailAddress, mailboxText, type Mailbox } from "@ember/protocol";
 import type { Env } from "./env";
 import { isLoopback } from "./loopback";
+import type { EmailSender } from "./runtime";
 
 // How Ember sends email: with Resend's API while it has an API key, the deployment's secret
-// `RESEND_API_KEY` or the one an administrator gave it in Set up email, or else with Cloudflare Email
+// `RESEND_API_KEY` or the one an administrator gave it under Email in Admin, or else with Cloudflare Email
 // Service's `send_email` binding, `EMAIL`
 // (https://developers.cloudflare.com/email-service/api/send-emails/workers-api/). Each email goes to one
 // address, as plain text with a simple HTML version and no tracking, from the address an administrator
-// gave in Membership. What a provider refuses is said in words an administrator can act on, and logged
+// gave under Email in Admin. What a provider refuses is said in words an administrator can act on, and logged
 // by its code alone, never by the address. Resend's API key never follows a redirect elsewhere.
 
 /** Where Resend's API takes an email (https://resend.com/docs/api-reference/emails/send-email). */
@@ -16,13 +17,16 @@ const RESEND_API = "https://api.resend.com";
 const SEND_TIMEOUT_MS = 10_000;
 /** How much of what Resend says about an email it refused is passed on. */
 const MAX_REFUSAL_LENGTH = 300;
+/** Refusal returned when a recipient isn't a bare, deliverable email address (`isEmailAddress`). */
+export const INVALID_RECIPIENT = "Ember can only send email to a valid email address.";
 
-/** An email Ember sends: to one address, with its subject, and its body as plain text and as HTML. */
+/** An email Ember sends: to one address, with its subject, its body as plain text and as HTML, and any custom headers. */
 export interface Email {
   to: string;
   subject: string;
   text: string;
   html: string;
+  headers?: Record<string, string>;
 }
 
 /** Resend's API, with an API key: the deployment's `secret`, or the one an administrator gave Ember. */
@@ -34,7 +38,7 @@ export interface ResendSender {
 }
 
 /** What sends Ember's email: Resend's API, or Cloudflare Email Service's binding. */
-export type Sender = ResendSender | { provider: "cloudflare"; binding: SendEmail };
+export type Sender = ResendSender | { provider: "cloudflare"; binding: EmailSender };
 
 /**
  * What sends Ember's email: Resend, with the deployment's secret `RESEND_API_KEY`, or else with
@@ -50,6 +54,7 @@ export function senderOf(env: Env, savedKey: string | null): Sender | null {
 
 /** Sends `email` with `sender`, from `from`, answering null once the provider has taken it, or else why it wasn't sent. */
 export async function sendEmail(sender: Sender, from: Mailbox, email: Email): Promise<string | null> {
+  if (!isEmailAddress(email.to)) return INVALID_RECIPIENT;
   if (sender.provider === "resend") return askResend(sender, "/emails", resendEmail(from, email), 1);
   return sendWithCloudflare(sender.binding, from, email);
 }
@@ -64,11 +69,12 @@ export async function sendEmail(sender: Sender, from: Mailbox, email: Email): Pr
 export async function sendEmails(sender: Sender, from: Mailbox, emails: Email[]): Promise<Array<string | null>> {
   if (emails.length === 0) return [];
   if (sender.provider === "resend") {
-    const refusal = await askResend(sender, "/emails/batch", emails.map((email) => resendEmail(from, email)), emails.length);
-    return emails.map(() => refusal);
+    const valid = emails.filter((email) => isEmailAddress(email.to));
+    const refusal = valid.length > 0 ? await askResend(sender, "/emails/batch", valid.map((email) => resendEmail(from, email)), valid.length) : null;
+    return emails.map((email) => (isEmailAddress(email.to) ? refusal : INVALID_RECIPIENT));
   }
   const refusals: Array<string | null> = [];
-  for (const email of emails) refusals.push(await sendWithCloudflare(sender.binding, from, email));
+  for (const email of emails) refusals.push(isEmailAddress(email.to) ? await sendWithCloudflare(sender.binding, from, email) : INVALID_RECIPIENT);
   return refusals;
 }
 
@@ -79,10 +85,10 @@ export interface KeyRefusal {
 }
 
 /**
- * Asks Resend whether it takes `apiKey`, as Set up email gives Ember one, answering null if it does, or
- * else why not. A key with full access lists the account's domains, and one that can only send, as Resend
- * suggests, is refused that as restricted (https://resend.com/docs/api-reference/errors), which says
- * Resend knows it.
+ * Asks Resend whether it takes `apiKey`, as Admin's Email tab gives Ember one, answering null if it
+ * does, or else why not. A key with full access lists the account's domains, and one that can only send,
+ * as Resend suggests, is refused that as restricted (https://resend.com/docs/api-reference/errors),
+ * which says Resend knows it.
  */
 export async function checkResendApiKey(env: Env, apiKey: string): Promise<KeyRefusal | null> {
   try {
@@ -111,12 +117,23 @@ function resendApiOf(env: Env): string {
   return standIn && isLoopback(standIn) ? standIn.origin : RESEND_API;
 }
 
-/** What Cloudflare Email Service's error codes mean, in words an administrator can act on. */
+/**
+ * What Cloudflare Email Service's error codes mean
+ * (https://developers.cloudflare.com/email-service/api/send-emails/workers-api/#error-codes), in words
+ * an administrator can act on.
+ */
 const CLOUDFLARE_REFUSALS: Partial<Record<string, string>> = {
   E_SENDER_DOMAIN_NOT_AVAILABLE:
     "The From address's domain isn't onboarded to Cloudflare Email Service. In the Cloudflare dashboard, open Email Service, Email Sending, and choose Onboard Domain.",
-  E_SENDER_NOT_VERIFIED: "Cloudflare hasn't verified the From address's domain yet. Its page under Email Service, Email Sending in the Cloudflare dashboard says what's left.",
-  E_RECIPIENT_NOT_ALLOWED: "Cloudflare won't send to that address from this account. On the Workers Free plan it sends only to the account's own verified addresses.",
+  E_SENDER_DOMAIN_NOT_CONFIGURED:
+    "Email Sending isn't set up for the From address's domain or its Cloudflare account. In the Cloudflare dashboard, open Email Service, Email Sending, and choose Onboard Domain.",
+  E_EMAIL_SENDING_NOT_READY:
+    "Cloudflare is still setting up the From address's domain for Email Sending. Try again in a few minutes. Its page under Email Service, Email Sending in the Cloudflare dashboard says what's left.",
+  E_SENDER_NOT_VERIFIED: "This Worker's EMAIL binding sends only from the addresses its allowed_sender_addresses lists, and the From address isn't one of them.",
+  E_RECIPIENT_NOT_ALLOWED:
+    "Cloudflare won't send to that address from this account. Until the From address's domain is onboarded to Email Sending, it sends only to the account's own verified addresses, and this Worker's EMAIL binding may allow only the ones it lists.",
+  E_RECIPIENT_PLAN_RESTRICTED:
+    "Cloudflare won't send to that address on this account's plan. On the Workers Free plan it sends only to the account's own verified addresses, and to email anyone else the account needs Workers Paid.",
   E_RECIPIENT_SUPPRESSED: "Cloudflare won't send to that address, since email to it bounced or was marked as spam before.",
   E_ACCOUNT_SUSPENDED: "Cloudflare has paused sending for this account. Email Service in the Cloudflare dashboard says why.",
   E_RATE_LIMIT_EXCEEDED: "Cloudflare is taking too many emails at once. Try again in a moment.",
@@ -125,9 +142,16 @@ const CLOUDFLARE_REFUSALS: Partial<Record<string, string>> = {
   E_INTERNAL_SERVER_ERROR: "Cloudflare Email Service isn't answering as it should. Try again later.",
 };
 
-async function sendWithCloudflare(binding: SendEmail, from: Mailbox, { to, subject, text, html }: Email): Promise<string | null> {
+async function sendWithCloudflare(binding: EmailSender, from: Mailbox, { to, subject, text, html, headers }: Email): Promise<string | null> {
   try {
-    await binding.send({ from: from.name === null ? from.address : { name: from.name, email: from.address }, to, subject, text, html });
+    await binding.send({
+      from: from.name === null ? from.address : { name: from.name, email: from.address },
+      to,
+      subject,
+      text,
+      html,
+      ...(headers && { headers }),
+    });
     return null;
   } catch (error) {
     const code = codeOf(error);
@@ -143,7 +167,14 @@ function codeOf(error: unknown): string | null {
 }
 
 /** `email`, from `from`, as Resend's API takes it. */
-const resendEmail = (from: Mailbox, { to, subject, text, html }: Email) => ({ from: mailboxText(from), to: [to], subject, text, html });
+const resendEmail = (from: Mailbox, { to, subject, text, html, headers }: Email) => ({
+  from: mailboxText(from),
+  to: [to],
+  subject,
+  text,
+  html,
+  ...(headers && { headers }),
+});
 
 /** Asks Resend's API at `path`, with `sender`'s key, to send `count` emails, the body, answering null once it has taken them, or else why it hasn't. */
 async function askResend({ apiKey, secret, api }: ResendSender, path: string, body: unknown, count: number): Promise<string | null> {
@@ -181,7 +212,7 @@ function resendRefusal(status: number, name: string | null, message: string | nu
   if (status === 401 || name === "missing_api_key" || name === "restricted_api_key" || name === "suspended_api_key")
     return secret
       ? "Resend doesn't take the API key in RESEND_API_KEY. Check it under API Keys in Resend, or make one that can send."
-      : "Resend doesn't take Ember's API key anymore. Make another under API Keys in Resend, and give it to Ember under Email in Membership.";
+      : "Resend doesn't take Ember's API key anymore. Make another under API Keys in Resend, and give it to Ember under Email in Admin.";
   if (name === "daily_quota_exceeded") return "Resend's daily sending quota is used up. It starts again at midnight UTC.";
   if (name === "monthly_quota_exceeded") return "Resend's monthly sending quota is used up.";
   if (status === 429) return "Resend is taking too many emails at once. Try again in a moment.";

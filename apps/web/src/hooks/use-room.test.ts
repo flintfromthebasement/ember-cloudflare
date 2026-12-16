@@ -15,7 +15,7 @@ import {
 import { BLOCKED_WORDS_REFUSED } from "@ember/protocol/blocked-words";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { AddPreview } from "@/components/workspace/composer";
-import { StrictMode } from "react";
+import { createElement, StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { takeBack } from "@/lib/outbox";
 import { OFFLINE_AFTER_MS } from "@/lib/reconnecting-socket";
@@ -24,6 +24,7 @@ import { CONNECTION_LOST, UPLOAD_FAILED, UploadError, uploadFile } from "@/lib/u
 import { VISIBILITY_CHANGE_DELAY_MS } from "@/lib/visibility";
 import { NOT_CONNECTED, openRoomSocketAhead, useRoom, type ScheduledReply } from "./use-room";
 import { useThread } from "./use-thread";
+import { ThreadFollowBusContext, threadFollowBus } from "./use-thread-follows";
 
 vi.mock("@/lib/uploads", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/uploads")>()), uploadFile: vi.fn() }));
 
@@ -1543,6 +1544,24 @@ describe("Presence", () => {
     ]);
   });
 
+  it("tells the room the tab was away when a phone froze the page before 5 seconds were up, and shown once it has been for 5, so the room reads what came meanwhile", () => {
+    joinGeneral();
+    visibility("hidden");
+    // The phone puts the app away and freezes the page: the clock moves on, but no timer runs.
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    visibility("visible");
+    // The socket lived through it, as the room answers the check.
+    wait(200);
+    socket().receive({ type: "pong" });
+    expect(socket().sentOfType("presence.visible")).toEqual([{ type: "presence.visible", visible: false }]);
+    wait(VISIBILITY_CHANGE_DELAY_MS - 200);
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(socket().sentOfType("presence.visible")).toEqual([
+      { type: "presence.visible", visible: false },
+      { type: "presence.visible", visible: true },
+    ]);
+  });
+
   it("tells a room it was connecting to once the room lets the socket in, unless the socket's address said so", () => {
     joinGeneral();
     socket().drop();
@@ -1730,6 +1749,32 @@ describe("Threads", () => {
     const [pending] = result.current.thread.state.replies.messages;
     expect(uploadFile).toHaveBeenCalledWith("general", file, pending!.clientMessageId, expect.any(Function), { parentId: "m1", alsoSend: true });
     expect(pending).toMatchObject({ pending: true, parentId: "m1", alsoSent: true, upload: { name: "a.txt", percent: 0 } });
+  });
+
+  it("leaves following to a change heard after the thread closed, once its file's reply is posted", async () => {
+    const bus = threadFollowBus();
+    const heard: boolean[] = [];
+    bus.listen(({ following }) => heard.push(following));
+    let posted!: (message: Message) => void;
+    vi.mocked(uploadFile).mockImplementation(() => new Promise((resolve) => (posted = resolve)));
+    const { result, unmount } = renderHook(
+      () => {
+        const room = useRoom("general", ada, () => {});
+        return useThread("general", room.frames, room.state.status, room.state.offline, ada, "m1");
+      },
+      { wrapper: ({ children }) => createElement(ThreadFollowBusContext, { value: bus }, children) },
+    );
+    socket().open();
+    socket().receive({ type: "welcome", you: ada, messages: [parent], present: [ada], hasMore: false, hasNewer: false, around: null, seq: 0 });
+    socket().receive({ type: "thread.opened", parentId: "m1", parent, messages: [], hasMore: false, following: false });
+
+    act(() => void result.current.postFiles([new File(["a"], "a.txt")], false));
+    unmount();
+    // Followed from the room's menu once the thread had closed, then not.
+    bus.hear({ roomId: "general", threadId: "m1", following: true });
+    bus.hear({ roomId: "general", threadId: "m1", following: false });
+    await act(async () => posted(reply("r-file", { creator: ada })));
+    expect(heard).toEqual([true, false]);
   });
 
   describe("Close a thread with replies waiting", () => {

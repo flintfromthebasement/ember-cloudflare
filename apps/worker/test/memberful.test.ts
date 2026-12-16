@@ -277,6 +277,7 @@ const account = (memberful: Partial<Pick<Account, "memberfulJoin" | "memberfulSi
   restrictChannelMentions: false,
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
+  joinMessages: true,
   logo: null,
   customDomain: null,
   joinLink: true,
@@ -292,6 +293,7 @@ const account = (memberful: Partial<Pick<Account, "memberfulJoin" | "memberfulSi
   huddleCameras: true,
   huddleScreens: true,
   huddleVideo: "hd",
+  theme: "ember",
   ...memberful,
 });
 
@@ -343,7 +345,7 @@ describe("Sign in with Memberful", () => {
     ])("read %s", async (_, stored, memberful) => {
       await setUp();
       await workspaceSql("UPDATE accounts SET settings = ?", stored);
-      // Started afresh, the Workspace has to read the account again.
+      // Started afresh, the Workspace has to read the account again, which, stored before Ember had themes, has Ember's.
       await evictDurableObject(workspaceStub());
       expect((await bootstrap()).account).toEqual(account(memberful));
     });
@@ -542,7 +544,10 @@ describe("Sign in with Memberful", () => {
       await setUpWithMemberful({ membersOnly: false });
       await joinAsGrace();
       fakeMemberful(gracesAccount);
+      const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
       expect(locationOf(await signInWithMemberful())).toBe(backToSignIn("taken"));
+      // Memberful's page doesn't say the address is verified, so nothing tried to link by it.
+      expect(warnings).toHaveBeenCalledWith(expect.stringContaining("as Memberful didn't say the address was verified, so linking by it wasn't tried"));
       expect((await signInWithPassword({ emailAddress: grace.emailAddress, password: grace.password })).status).toBe(201);
       expect(await identities()).toEqual([]);
     });

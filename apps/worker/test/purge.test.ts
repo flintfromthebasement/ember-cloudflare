@@ -6,6 +6,7 @@ import { UNFINISHED_UPLOAD_KEPT_MS, type ChatRoom } from "../src/chat-room";
 import type { Env } from "../src/env";
 import { DELETE_FILES_OF, DELETE_UNFINISHED, DELETED_FILES, FORGET_FILES, objectKey, OLDEST_UNFINISHED, previewKey } from "../src/files/blobs";
 import { UPLOAD_PART_SIZE } from "../src/files/uploads";
+import type { FileStore } from "../src/runtime";
 import { api, apiWith, connect, createRoom, freshDeploy, freshRoom, post, recordedImage, roomSql, roomStub, sendPart, signIn, startUpload, upload, type FileMessage, type Session } from "./support";
 
 // Files leaving R2 with their messages.
@@ -75,20 +76,20 @@ const storedFileOf = async ({ attachment }: FileMessage) => [await stored(object
  */
 const overtakenBy = (room: RoomId, session: Session) =>
   ({
-    put: async (...args: Parameters<R2Bucket["put"]>) => {
+    put: async (...args: Parameters<FileStore["put"]>) => {
       await deleteRoom(room, session);
       await vi.waitFor(async () => expect(await blobsIn(room)).toEqual([]), { timeout: 5_000 });
       return files.put(...args);
     },
     delete: (keys: string | string[]) => files.delete(keys),
-  }) as unknown as R2Bucket;
+  }) as unknown as FileStore;
 
 /** Has `room`'s object find R2 failing to delete anything, until what this answers is called. */
 async function breakDeletes(room: RoomId): Promise<() => Promise<void>> {
   const failing = {
     delete: () => Promise.reject(new Error("R2 is unreachable")),
     resumeMultipartUpload: (key: string, uploadId: string) => files.resumeMultipartUpload(key, uploadId),
-  } as unknown as R2Bucket;
+  } as unknown as FileStore;
   let original: Env | undefined;
   await runInDurableObject(roomStub(room), (instance: ChatRoom) => {
     const object = instance as unknown as { env: Env };
@@ -105,6 +106,7 @@ describe("Files leave with their messages", () => {
     const moon = await picture(ada.session, room);
     const notes = await upload(ada.session, room, "notes.txt", new TextEncoder().encode("Still here"));
     const hello = await post(ada, "Hello");
+    const asAda = { headers: { Cookie: ada.session.cookie } };
     expect(await storedFileOf(moon)).toEqual([true, true]);
     // The room looks for files to delete a moment after its first socket opens, as it has by now, so only
     // the deletion has it look again.
@@ -115,14 +117,14 @@ describe("Files leave with their messages", () => {
     await purged(room);
     expect(await blobOf(room, moon.attachment.id)).toBeUndefined();
     expect(await storedFileOf(moon)).toEqual([false, false]);
-    expect((await api(moon.attachment.url)).status).toBe(404);
-    expect((await api(moon.attachment.previewUrl!)).status).toBe(404);
+    expect((await api(moon.attachment.url, asAda)).status).toBe(404);
+    expect((await api(moon.attachment.previewUrl!, asAda)).status).toBe(404);
 
     // A text message has no file to delete, and every other file stays.
     ada.send({ type: "message.delete", messageId: hello.id });
     await ada.next("message.deleted");
     expect(await blobOf(room, notes.attachment.id)).toMatchObject({ deleted_at: null, message_id: notes.id });
-    expect(await (await api(notes.attachment.url)).text()).toBe("Still here");
+    expect(await (await api(notes.attachment.url, asAda)).text()).toBe("Still here");
   });
 
   it("has R2 delete the files of a banned person's messages as the room removes them, and no one else's", async () => {

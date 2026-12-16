@@ -27,11 +27,13 @@ interface Props {
  * column, the search field across the page's, and Ask @ember at its end while Ember AI is on. It's left
  * out (`no-top-bar:`) at 900px and below, where the drawer starts with the search field, and on a phone
  * in landscape, where the rail keeps Search, and fingers have their own way back, as they do at any
- * width, where Back and Forward are left out.
+ * width, where Back and Forward are left out. In the desktop app's Mac windows it's their title bar too,
+ * with the window's buttons over the rail's column, which drags the window but by its own buttons, and
+ * where it's left out the workspace shows the title bar alone (title-bar.tsx).
  */
 export function TopBar({ me, workspaceName, rooms, field, ember, onAskEmber }: Props) {
   return (
-    <header className="grid h-top-bar shrink-0 grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)] items-center border-b bg-surface no-top-bar:hidden">
+    <header data-on-frame className="grid h-top-bar shrink-0 grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)] items-center border-b bg-surface no-top-bar:hidden [app-region:drag] [&_button]:[app-region:no-drag]">
       <div className="col-start-2 flex justify-end gap-1 pr-3">
         <HistoryButtons className="touch:hidden" />
         <HistoryMenu me={me} rooms={rooms} className={HISTORY_BUTTON} />
@@ -62,7 +64,7 @@ function SearchField({ me, workspaceName, rooms, field }: Pick<Props, "me" | "wo
       type="button"
       aria-label={showing ? `Change search: ${searchLabel(shown.search, names)}` : undefined}
       onClick={(event) => openSearch({ opener: event.currentTarget, ...(shown && { search: shown.search, sort: shown.sort }) })}
-      className="flex h-[30px] min-w-0 flex-1 cursor-text items-center gap-2 rounded-[9px] border bg-background px-2.5 text-start text-[14px] text-muted-foreground hover:border-muted-foreground touch:h-11"
+      className="flex h-7 min-w-0 flex-1 cursor-text items-center gap-2 rounded-sm border bg-field px-2.5 text-start text-[14px] text-muted-foreground hover:border-muted-foreground touch:h-11"
     >
       <NavigationIcon slot="search" size={17} className="size-[17px] shrink-0" />
       {showing ? <SearchLine search={shown.search} names={names} className="text-foreground" /> : <span className="truncate">Search {workspaceName}</span>}
@@ -74,8 +76,8 @@ function SearchField({ me, workspaceName, rooms, field }: Pick<Props, "me" | "wo
 function AskEmberButton({ ember, onClick }: { ember: DirectoryUser; onClick: () => void }) {
   return (
     <ShortcutTooltip label="Ask @ember">
-      <button type="button" aria-label="Ask @ember" onClick={onClick} className="grid size-[34px] shrink-0 place-items-center rounded-[10px] border bg-background hover:bg-hover touch:size-11">
-        <UserAvatar user={ember} className="size-6" />
+      <button type="button" aria-label="Ask @ember" onClick={onClick} className="grid size-7 shrink-0 place-items-center rounded-sm border bg-field hover:bg-hover touch:size-11">
+        <UserAvatar user={ember} className="size-5 touch:size-6" />
       </button>
     </ShortcutTooltip>
   );

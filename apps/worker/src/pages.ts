@@ -1,4 +1,4 @@
-import { EMAIL_ADDRESS_TOO_LONG, isAppPage, NAME_RESERVED, NAME_TOO_LONG, WORKSPACE_PRELOADS, workspacePageOf } from "@ember/protocol";
+import { EMAIL_ADDRESS_NEEDED, EMAIL_ADDRESS_TOO_LONG, isAppPage, NAME_RESERVED, NAME_TOO_LONG, WORKSPACE_PRELOADS, workspacePageOf } from "@ember/protocol";
 import { sessionToken } from "./auth";
 import { contentSecurityPolicy, inlineScriptHashes } from "./csp";
 import type { Env } from "./env";
@@ -19,7 +19,10 @@ export async function appPage(request: Request, env: Env, path: string, { turnst
   const response = new Response(page.body, page);
   response.headers.set("Link", preloadsFor(request));
   response.headers.append("Vary", "Cookie");
-  response.headers.set("Content-Security-Policy", contentSecurityPolicy(request, await appScriptHashes(request, env, page.headers.get("ETag")), turnstile));
+  response.headers.set(
+    "Content-Security-Policy",
+    contentSecurityPolicy(request, await appScriptHashes(request, env, page.headers.get("ETag")), turnstile, env.DIRECT_UPLOADS?.connectOrigins),
+  );
   return response;
 }
 
@@ -96,11 +99,11 @@ export const formAnswer = (data: unknown, status: number, ...cookies: Array<stri
 
 /**
  * The answer to a sign-up form `parseSignUp` refused: a name or email address longer than Ember keeps,
- * or @ember's name, is unprocessable (422) on its field, as a password too long is, and a field missing
- * is a bad request.
+ * an email address Ember can't send to, or @ember's name, is unprocessable (422) on its field, as a
+ * password too long is, and a field missing is a bad request.
  */
 export function signUpRefusal(error: string): Response {
   if (error === NAME_TOO_LONG || error === NAME_RESERVED) return formAnswer({ error, field: "name" }, 422);
-  if (error === EMAIL_ADDRESS_TOO_LONG) return formAnswer({ error, field: "emailAddress" }, 422);
+  if (error === EMAIL_ADDRESS_TOO_LONG || error === EMAIL_ADDRESS_NEEDED) return formAnswer({ error, field: "emailAddress" }, 422);
   return formAnswer({ error }, 400);
 }

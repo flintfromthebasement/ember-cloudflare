@@ -5,6 +5,7 @@ import {
   ANSWER_LENGTHS,
   ANSWER_WORDS,
   API_TOKEN_REFUSED,
+  ASSISTANT_AVATAR_INVERT_DARK_REFUSED,
   ASSISTANT_MODELS,
   DEFAULT_LEVELS,
   formatOf,
@@ -38,6 +39,7 @@ import {
   TOP_LEVELS,
   WEB_TOOLS_IN,
   webToolsOf,
+  WELCOMES_REFUSED,
   withinMost,
   type OfferedModel,
 } from "./assistant";
@@ -366,5 +368,39 @@ describe("What Ember adds around @ember's instructions", () => {
 
   it("is administrators' to change, never part of yours", () => {
     expect(parseYourAssistantChanges({ promptTemplate: "{{instructions}}", thinking: "low" })).toEqual({ thinking: "low" });
+  });
+});
+
+describe("Welcome new members", () => {
+  it("is turned on or off, alone or with the rest", () => {
+    expect(parseAssistantChanges({ welcomes: false })).toEqual({ welcomes: false });
+    expect(parseAssistantChanges({ welcomes: true, instructions: "Be brief." })).toEqual({ welcomes: true, instructions: "Be brief." });
+  });
+
+  it("is refused when it's neither on nor off", () => {
+    for (const welcomes of [null, "false", 0, 1, {}]) expect(parseAssistantChanges({ welcomes }), JSON.stringify(welcomes)).toEqual({ error: WELCOMES_REFUSED });
+  });
+
+  it("is administrators' to change, never part of yours", () => {
+    expect(parseYourAssistantChanges({ welcomes: false, thinking: "low" })).toEqual({ thinking: "low" });
+    expect(parseYourAssistantChanges({ welcomes: false })).toEqual({ error: LEVELS_REFUSED });
+  });
+});
+
+describe("@ember's dark-mode avatar inversion", () => {
+  it("is turned on or off, alone or with the rest", () => {
+    expect(parseAssistantChanges({ avatarInvertDark: true })).toEqual({ avatarInvertDark: true });
+    expect(parseAssistantChanges({ avatarInvertDark: false, welcomes: true })).toEqual({ avatarInvertDark: false, welcomes: true });
+  });
+
+  it("is refused when it's neither true nor false", () => {
+    for (const avatarInvertDark of [null, "true", 0, 1, {}]) {
+      expect(parseAssistantChanges({ avatarInvertDark }), JSON.stringify(avatarInvertDark)).toEqual({ error: ASSISTANT_AVATAR_INVERT_DARK_REFUSED });
+    }
+  });
+
+  it("is administrators' to change, never part of yours", () => {
+    expect(parseYourAssistantChanges({ avatarInvertDark: true, thinking: "low" })).toEqual({ thinking: "low" });
+    expect(parseYourAssistantChanges({ avatarInvertDark: true })).toEqual({ error: LEVELS_REFUSED });
   });
 });

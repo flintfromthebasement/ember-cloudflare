@@ -128,7 +128,7 @@ describe("@ember's avatar", () => {
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     const { assistant } = (await response.json()) as AssistantChanged;
     const ember = await listedEmber(grace);
-    expect(assistant).toEqual({ ...(await assistantSettings(ada))!, avatarUrl: ember.avatarUrl, avatar: true });
+    expect(assistant).toEqual({ ...(await assistantSettings(ada))!, avatarUrl: ember.avatarUrl, avatar: true, avatarResized: true });
     expect(ember.avatarUrl).not.toBe(flame.avatarUrl);
     expect(await socket.next()).toEqual({ type: "user.updated", user: ember });
 
@@ -159,7 +159,7 @@ describe("@ember's avatar", () => {
     expect(response.status).toBe(200);
     const { assistant } = (await response.json()) as AssistantChanged;
     const ember = await listedEmber(ada);
-    expect(assistant).toEqual({ ...replaced, avatarUrl: ember.avatarUrl, avatar: false });
+    expect(assistant).toEqual({ ...replaced, avatarUrl: ember.avatarUrl, avatar: false, avatarResized: false });
     expect(ember.avatarUrl).not.toBe(pictured.avatarUrl);
     expect(await socket.next()).toEqual({ type: "user.updated", user: ember });
     const flame = await served(ember.avatarUrl, ada);
@@ -259,5 +259,59 @@ describe("@ember's avatar", () => {
     expect(await refusal(tooLarge)).toEqual([413, AVATAR_TOO_LARGE]);
     expect(await storedAvatars()).toEqual([]);
     expect(await storedAvatar()).toEqual(unchanged);
+  });
+
+  it("stores and broadcasts dark-mode inversion for an uploaded avatar, clears it with Use Ember's flame, and never inverts the flame", async () => {
+    const ada = await setUp();
+    await turnOn(ada);
+
+    // While on Ember's flame, avatarInvertDark: true is ignored.
+    const flamePatch = await api("/api/account/assistant", { method: "PATCH", headers: as(ada), body: JSON.stringify({ avatarInvertDark: true }) });
+    expect(flamePatch.status).toBe(200);
+    expect(((await flamePatch.json()) as AssistantChanged).assistant.avatarInvertDark).toBeUndefined();
+    expect((await listedEmber(ada)).avatarInvertDark).toBeUndefined();
+
+    // Uploading an avatar with invertDark=true sets it on settings and the directory.
+    const socket = await openWorkspaceSocket(ada);
+    const form = moonForm();
+    form.append("invertDark", "true");
+    const uploaded = ((await (await upload(ada, form)).json()) as AssistantChanged).assistant;
+    expect(uploaded).toMatchObject({ avatar: true, avatarInvertDark: true });
+    expect((await listedEmber(ada)).avatarInvertDark).toBe(true);
+    expect(await socket.next()).toMatchObject({ type: "user.updated", user: { id: ASSISTANT_ID, avatarInvertDark: true } });
+
+    // Toggling off via PATCH broadcasts user.updated without avatarInvertDark.
+    const off = await api("/api/account/assistant", { method: "PATCH", headers: as(ada), body: JSON.stringify({ avatarInvertDark: false }) });
+    expect(((await off.json()) as AssistantChanged).assistant.avatarInvertDark).toBeUndefined();
+    const cleared = await socket.next();
+    expect(cleared).toMatchObject({ type: "user.updated", user: { id: ASSISTANT_ID } });
+    expect((cleared as { user: { avatarInvertDark?: true } }).user.avatarInvertDark).toBeUndefined();
+
+    // Toggling back on, then Use Ember's flame clears dark-mode inversion.
+    await api("/api/account/assistant", { method: "PATCH", headers: as(ada), body: JSON.stringify({ avatarInvertDark: true }) });
+    await socket.next();
+    const backToFlame = ((await (await useTheFlame(ada)).json()) as AssistantChanged).assistant;
+    expect(backToFlame.avatar).toBe(false);
+    expect(backToFlame.avatarInvertDark).toBeUndefined();
+    expect((await listedEmber(ada)).avatarInvertDark).toBeUndefined();
+  });
+
+  it("says an uploaded picture it can't resize, such as an SVG, wasn't resized, which shows the flame, and never inverts it in dark mode", async () => {
+    const ada = await setUp();
+    await turnOn(ada);
+    const form = new FormData();
+    const mark = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>';
+    form.append("avatar", new File([mark], "mark.svg", { type: "image/svg+xml" }));
+    form.append("invertDark", "true");
+    const uploaded = ((await (await upload(ada, form)).json()) as AssistantChanged).assistant;
+    expect(uploaded).toMatchObject({ avatar: true, avatarResized: false });
+    expect(uploaded.avatarInvertDark).toBeUndefined();
+    expect(await (await served(uploaded.avatarUrl, ada)).text()).toBe(FLAME);
+
+    const patched = await api("/api/account/assistant", { method: "PATCH", headers: as(ada), body: JSON.stringify({ avatarInvertDark: true }) });
+    const { assistant } = (await patched.json()) as AssistantChanged;
+    expect(assistant).toMatchObject({ avatar: true, avatarResized: false });
+    expect(assistant.avatarInvertDark).toBeUndefined();
+    expect((await listedEmber(ada)).avatarInvertDark).toBeUndefined();
   });
 });

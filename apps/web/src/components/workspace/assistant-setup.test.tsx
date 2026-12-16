@@ -42,8 +42,10 @@ const savedOf = ({ accountId, model }: Pick<Setup, "accountId" | "model">): Assi
   webTools: [],
   instructions: "",
   promptTemplate: null,
+  welcomes: true,
   avatarUrl: "/users/ember.abc/avatar?v=20261101120000",
   avatar: false,
+  avatarResized: false,
 });
 
 /** Where the dialog asks for the models Ember offers. */

@@ -2,6 +2,7 @@ import { useContext, useState } from "react";
 import { avatarSvg, type DirectoryUser, type User } from "@ember/protocol";
 import { PageLink } from "@/components/page-link";
 import { PeopleContext, type People } from "@/hooks/use-directory";
+import { usePersonCard } from "@/hooks/use-person-card";
 import { personPath } from "@/hooks/use-route";
 import { cn } from "@/lib/utils";
 import { isAgent } from "./agent-badge";
@@ -40,7 +41,7 @@ export const isBot = (user: User, listed: DirectoryUser | undefined) => listed?.
 
 interface Props {
   /** Someone, with their avatar's address where it's known, as the directory lists it. */
-  user: User & Partial<Pick<DirectoryUser, "avatarUrl">>;
+  user: User & Partial<Pick<DirectoryUser, "avatarUrl" | "avatarInvertDark">>;
   className?: string;
   /** Whether a person's avatar is a square with rounded corners, as messages show people. A bot's is a circle all the same. */
   square?: boolean;
@@ -67,9 +68,11 @@ export function UserAvatar({ user, className, square = false, lazy = false, labe
   const [loaded, setLoaded] = useState(false);
   // The initials of the name they have now, which may be newer than the one copied into `user`.
   const placeholder = drawn(listed ?? user);
+  const showingServed = Boolean(served && served !== failed);
+  const invertDark = showingServed && (listed ? listed.avatarInvertDark : user.avatarInvertDark) === true;
   return (
     <img
-      src={served && served !== failed ? served : placeholder}
+      src={showingServed ? served : placeholder}
       alt={label ?? ""}
       aria-hidden={label === undefined || undefined}
       loading={lazy ? "lazy" : undefined}
@@ -78,6 +81,7 @@ export function UserAvatar({ user, className, square = false, lazy = false, labe
       className={cn(
         "inline-block size-9 shrink-0 select-none bg-cover object-cover",
         square ? "rounded-[6px]" : "rounded-full",
+        invertDark && "dark:invert",
         className,
         // Last, so a bot's stays a circle whatever corners the place gives people's.
         isBot(user, listed) && "rounded-full",
@@ -106,19 +110,24 @@ const TOUCH_REACH = {
 interface LinkProps extends Props {
   /** How far around it takes taps on touch screens. */
   reach?: keyof typeof TOUCH_REACH;
+  /** Whether it opens the person's card, where the workspace has them, as the avatars in messages do (`usePersonCard`). */
+  card?: boolean;
 }
 
 /**
  * Someone's avatar as a link to their page, titled with their name and bio as the people directory lists
- * them now. It's Campfire's `.btn.avatar` (buttons.css): no border or padding, the avatar's corners,
- * a bot's round, white behind the image, which fills it, and darker under a mouse.
+ * them now, or named with them where it opens their card, which shows their bio where a title's tooltip
+ * would cover it. It's Campfire's `.btn.avatar` (buttons.css): no border or padding, the avatar's
+ * corners, a bot's round, white behind the image, which fills it, and darker under a mouse.
  */
-export function AvatarLink({ user, className, square = false, lazy, label, reach = "finger" }: LinkProps) {
+export function AvatarLink({ user, className, square = false, lazy, label, reach = "finger", card = false }: LinkProps) {
   const listed = useContext(PeopleContext).get(user.id);
+  const opensCard = usePersonCard(card ? user : undefined);
+  const title = userTitle(listed ?? user);
   return (
     <PageLink
       href={personPath(user.id)}
-      title={userTitle(listed ?? user)}
+      {...(opensCard ? { ...opensCard, "aria-label": label === undefined ? title : undefined } : { title })}
       className={cn(
         // One row and column the link's size: a row sized by its content would grow to a portrait photo's
         // height, past the link.
