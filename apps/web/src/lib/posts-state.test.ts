@@ -55,6 +55,19 @@ describe("postsReducer", () => {
     expect(state.posts.find((p) => p.message.id === "01")!.replies.map((r) => r.id)).toEqual(["03", "04"]);
   });
 
+  it("never shows a join line or a huddle card as a post, however it arrives", () => {
+    const state = loaded([post("p1")]);
+    const joined: Message = { ...message("p2"), body: "<p>joined the room</p>", joined: true };
+    const huddle: Message = { ...message("p3"), huddle: { startedAt: "2026-11-10T12:00:00.000Z" } };
+    for (const system of [joined, huddle]) {
+      const next = postsReducer(state, { type: "frame", frame: { type: "message.created", message: system, seq: 1 } });
+      // Untouched, not even marked stale or moved, so nothing asks the room again.
+      expect(next).toBe(state);
+    }
+    // A message that's neither still shows.
+    expect(ids(postsReducer(state, { type: "frame", frame: { type: "message.created", message: message("p4"), seq: 2 } }))).toEqual(["p4", "p1"]);
+  });
+
   it("asks again when a reply comes to a post it doesn't have", () => {
     const state = postsReducer(loaded([post("p2")]), { type: "frame", frame: { type: "message.created", message: message("r9", "p0"), seq: 1 } });
     expect(state.stale).toBe(true);
