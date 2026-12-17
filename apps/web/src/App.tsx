@@ -23,6 +23,7 @@ import { OutsideConnectPage } from "@/components/outside-connect-page";
 import { PasswordResetPage } from "@/components/password-reset-page";
 import { SetupPage } from "@/components/setup-page";
 import { SignInPage } from "@/components/sign-in-page";
+import { TitleBar } from "@/components/title-bar";
 import { TransferPage } from "@/components/transfer-page";
 import { WelcomePage } from "@/components/welcome-page";
 import { ACCOUNT_DELETED } from "@/components/workspace/delete-account";
@@ -60,6 +61,8 @@ const isSameAccount = (a: Account, b: Account) =>
   a.restrictEveryoneMention === b.restrictEveryoneMention &&
   a.warnBeforeNotifying === b.warnBeforeNotifying &&
   a.joinMessages === b.joinMessages &&
+  a.collapseLongMessages === b.collapseLongMessages &&
+  a.collapseLongMessagesLines === b.collapseLongMessagesLines &&
   a.logo === b.logo &&
   a.customDomain === b.customDomain &&
   a.joinLink === b.joinLink &&
@@ -218,6 +221,13 @@ export function App() {
     setMe(user);
     setWorkspace((workspace) => workspace && { ...workspace, setup: "complete" });
   }, []);
+  const emailConfiguredChanged = useCallback(
+    (emailConfigured: boolean) =>
+      setWorkspace((workspace) =>
+        workspace && workspace.passwordResetCodes !== emailConfigured ? { ...workspace, passwordResetCodes: emailConfigured } : workspace,
+      ),
+    [],
+  );
   // Every page shows the workspace as its settings last loaded or saved it, or the workspace socket last
   // said it is, which it says again each time it connects.
   const accountChanged = useCallback(
@@ -225,12 +235,27 @@ export function App() {
     [],
   );
 
-  // Not flashing yet, so a flash the last page left shows on this one once it's known.
-  if (workspace === undefined) return <main aria-busy="true" data-frame className="relative min-h-dvh bg-surface" />;
+  // Not flashing yet, so a flash the last page left shows on this one once it's known. Its title bar
+  // moves the desktop app's window while Ember can't yet be reached.
+  if (workspace === undefined)
+    return (
+      <>
+        <TitleBar />
+        <main aria-busy="true" data-frame className="relative min-h-dvh bg-surface" />
+      </>
+    );
   // A sign-in link signs in whoever opens it, even someone signed in as someone else.
   const showsWorkspace = workspace.setup === "complete" && me !== null && !atSignIn && !atPasswordReset && !atTransfer && !atOutsideConnect && !atWelcome;
   const page = () => {
-    if (workspace.setup === "pending") return <SetupPage placeholders={workspace.setupPlaceholders} access={workspace.setupAccess} onSetUp={setUp} />;
+    if (workspace.setup === "pending")
+      return (
+        <SetupPage
+          placeholders={workspace.setupPlaceholders}
+          access={workspace.setupAccess}
+          onSetUp={setUp}
+          onEmailConfigured={() => emailConfiguredChanged(true)}
+        />
+      );
     if (atTransfer) return <TransferPage />;
     // An AI app's request to connect is answered on a page of its own, by someone signed in: anyone else signs in first, and comes back to it.
     if (atOutsideConnect && me !== null) return <OutsideConnectPage me={me} workspace={workspace} />;
@@ -243,6 +268,8 @@ export function App() {
           <Workspace
             me={me}
             workspaceName={workspace.account.name}
+            emailConfigured={workspace.passwordResetCodes}
+            onEmailConfiguredChanged={emailConfiguredChanged}
             onAccountChanged={accountChanged}
             onSignOut={signOutHere}
             onDeleteAccount={deleteAccountHere}

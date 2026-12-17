@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PeopleContext, type People } from "@/hooks/use-directory";
 import { RoomsContext, type Rooms } from "@/hooks/use-rooms";
 import { marksFor } from "@/lib/search";
-import { MessageBody } from "./message-body";
+import { MessageBody, previewsApart } from "./message-body";
 import { SearchMarks } from "./search-marks";
 
 afterEach(() => history.replaceState(null, "", "/"));
@@ -429,5 +429,30 @@ describe("Search results mark what a search matched", () => {
     const content = showMarked("<p>Deploy <mark>soon</mark></p>", []);
     expect(content.querySelectorAll("mark")).toHaveLength(1);
     expect(content.querySelector("mark[data-search-match]")).toBeNull();
+  });
+});
+
+describe("A message's text apart from its link previews", () => {
+  const basecamp = { href: "https://basecamp.com/", filename: "Basecamp" };
+  const hey = { href: "https://hey.com/", filename: "HEY" };
+  const titles = (html: string) => previewsApart(shown(html)).previews.map(({ href }) => href);
+
+  it("takes previews out from wherever they are, in order, keeping the text around them", () => {
+    const { text, previews } = previewsApart(shown(`<p>Look at <strong>both</strong></p>${preview(basecamp)}<div>Also ${preview(hey)}</div>`));
+    expect(previews.map(({ href }) => href)).toEqual(["https://basecamp.com/", "https://hey.com/"]);
+    const { container } = render(<MessageBody nodes={text} mentions={[]} />);
+    expect(container).toHaveTextContent("Look at bothAlso");
+    expect(container.querySelector("[href='https://basecamp.com/'], [href='https://hey.com/']")).toBeNull();
+  });
+
+  it("leaves out an element that held nothing but previews, as each of a Trix body's divs may, but not an empty one it had already", () => {
+    const { text } = previewsApart(shown(`<div>${preview(basecamp)}<br></div><p>Hello</p><p><br></p>`));
+    expect(text).toEqual(shown("<p>Hello</p><p><br></p>"));
+    expect(titles(`<div>${preview(basecamp)}</div>`)).toEqual(["https://basecamp.com/"]);
+  });
+
+  it("leaves a body without previews as it is", () => {
+    const nodes = shown("<p>Hello <em>there</em></p><ul><li>One</li></ul>");
+    expect(previewsApart(nodes)).toEqual({ text: nodes, previews: [] });
   });
 });

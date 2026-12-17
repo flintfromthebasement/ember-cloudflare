@@ -1,6 +1,6 @@
 import { COMMENT_REPLIES_PAGE_SIZE, POST_REPLIES_SHOWN, type Message, type RoomId, type RoomSettings, type SharedRoom, type Sidebar } from "@ember/protocol";
 import { beforeEach, describe, expect, it } from "vitest";
-import { api, connect, createRoom, freshDeploy, freshRoom, post, post as post_, roomSql, signIn, startUpload, workspaceSql, type Session, type Socket } from "./support";
+import { api, connect, createRoom, freshDeploy, freshRoom, post, post as post_, signIn, startUpload, workspaceSql, type Session, type Socket } from "./support";
 
 // Posts rooms, as a community's forum has them: every message is a post, answered in its thread, and the
 // room lists its posts newest activity first, each with its newest replies.
@@ -138,15 +138,6 @@ describe("Posts rooms", () => {
     const last = await postsOf(ada, next.posts.at(-1)!.activeId, 2);
     expect(last).toMatchObject({ hasMore: false });
     expect(last.posts.map(({ message }) => message.id)).toEqual([made[1]!.id]);
-  });
-
-  it("leaves join lines out of its posts", async () => {
-    const room = await freshRoom("posts-join-lines");
-    const ada = await connect(room, "Ada");
-    const hello = await post(ada, "<p>Hello</p>");
-    const line = await post(ada, "<p>joined the room</p>");
-    await roomSql(room, "UPDATE messages SET joined = 1 WHERE id = ?", line.id);
-    expect((await postsOf(ada)).posts.map(({ message }) => message.id)).toEqual([hello.id]);
   });
 
   it("answers an empty room with no posts", async () => {

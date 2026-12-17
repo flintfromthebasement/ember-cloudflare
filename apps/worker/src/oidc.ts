@@ -1,4 +1,6 @@
+import { EMBER_REPOSITORY } from "@ember/protocol";
 import { toBase64url, urlsafeDecode64 } from "./encoding";
+import { VERSION } from "./version";
 import { isLoopback } from "./loopback";
 
 // An OpenID Connect relying party, as single sign-on (sso.ts) and the Workspace's checks of the accounts
@@ -94,8 +96,15 @@ function failed(endpoint: string, error: unknown): null {
   return null;
 }
 
+/** What the Worker says it is to the provider: some firewalls, like Wordfence, block a POST with no User-Agent. */
+const USER_AGENT = `Ember/${VERSION} (+${EMBER_REPOSITORY})`;
+
 /** `init`, sent without following a redirect, for as long as the provider has to answer. */
-const sent = (init: RequestInit = {}): RequestInit => ({ ...init, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
+const sent = (init: RequestInit = {}): RequestInit => {
+  const headers = new Headers(init.headers);
+  if (!headers.has("User-Agent")) headers.set("User-Agent", USER_AGENT);
+  return { ...init, headers, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) };
+};
 
 /** The JSON object `response` holds, if it's a successful answer that does. */
 const objectOf = async (response: Response) => (response.ok ? jsonObjectOf(response) : null);

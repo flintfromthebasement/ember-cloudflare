@@ -12,7 +12,7 @@ import { encryptPush, InvalidPushKeyError, PushArgumentError, vapidAuthorization
 // forgotten, and any other failure is logged.
 
 /** Whom push services may contact about this deployment's pushes when VAPID_SUBJECT doesn't say: the project. */
-export const DEFAULT_VAPID_SUBJECT = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare";
+export const DEFAULT_VAPID_SUBJECT = "https://github.com/NYLLON-SOFTWARE/ember";
 
 /** How long a push service keeps a message's push for a browser that's away: four weeks, as the gem's `ttl` has it. */
 const TTL_SECONDS = 4 * 7 * 24 * 60 * 60;
@@ -34,8 +34,10 @@ export async function sendPushes(env: Env, pushes: Array<MessagePush | Invitatio
   const push = await webPush(env);
   if (!push.on) return [];
   const deliveries = pushes.flatMap((pushed) => {
-    const ttl = "ttl" in pushed ? pushed.ttl : TTL_SECONDS;
-    return pushed.deliveries.map((delivery) => ({ message: encodedPush(pushed.payload, delivery.badge), delivery, ttl }));
+    // Only an invitation's push has a time to live of its own.
+    const invitation = "ttl" in pushed;
+    const ttl = invitation ? pushed.ttl : TTL_SECONDS;
+    return pushed.deliveries.map((delivery) => ({ message: encodedPush(pushed.payload, delivery.badge, invitation), delivery, ttl }));
   });
   const gone: number[] = [];
   await eachAtMost(deliveries, PUSHES_AT_ONCE, async ({ message, delivery, ttl }) => {

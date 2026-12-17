@@ -121,7 +121,7 @@ import {
 } from "@ember/protocol";
 import { agentsName } from "@ember/protocol/agents";
 import { BLOCKED_WORDS_REFUSED } from "@ember/protocol/blocked-words";
-import { parseHuddleSoundChanges, type HuddleSoundsChanged, type PastHuddles } from "@ember/protocol/huddles";
+import { parseHangSoundChanges, type HangSoundsChanged, type PastHangs } from "@ember/protocol/hangs";
 import { OUTSIDE_AUTHORIZE_PATH } from "@ember/protocol/outside";
 import { parseNewReport, parseReportHandling, type HandledReports, type Reports } from "@ember/protocol/reports";
 import {
@@ -145,6 +145,7 @@ import {
 } from "@ember/protocol/sso";
 import { mentionPromptItem, specialMentionPromptItem, type SpecialMention } from "@ember/richtext";
 import { isAccountLogoPath, showAccountLogo, storeLogo } from "./account-logo";
+import { isAppIconPath, showAppIcon } from "./app-icon";
 import {
   clientOf,
   credentialsFor,
@@ -199,8 +200,8 @@ import { avatarTokenOf, showAvatar, storeAvatar } from "./avatars";
 import type { BanProblem } from "./bans";
 import { BodyTooLarge, jsonBodyOf } from "./bodies";
 import { botPage, changeBot, createBot, deleteBot, listBots, resetBotKey, showBot } from "./bots/accounts";
-import { botAction, exception, isBotPath, withoutBotKeys } from "./bots/api";
-import { ADDRESS_HEADER, AUTHORIZED_AT_HEADER, BANNED_HEADER, HUDDLE_HEADER, MESSAGE_GONE, POSTS_BLOCKED_HEADER, ROOM_HEADER, SESSION_HEADER, USER_HEADER } from "./chat-room";
+import { botAction, exception, isBotFilePath, isBotPath, withoutBotKeys } from "./bots/api";
+import { ADDRESS_HEADER, AUTHORIZED_AT_HEADER, BANNED_HEADER, HANG_HEADER, MESSAGE_GONE, POSTS_BLOCKED_HEADER, ROOM_HEADER, SESSION_HEADER, USER_HEADER } from "./chat-room";
 import { sharedDb } from "./db";
 import { guestSignIn, type Env } from "./env";
 import { failed, notFound } from "./error-pages";
@@ -212,7 +213,7 @@ import { CSP_REPORT_PATH, cspReport } from "./csp";
 import { addressRefusal, answerProbe, deployedAddressOf, lookUpDns, originFor, probeOf, reachOf } from "./custom-domain";
 import { redirectToHttps, requiresHttps, withHeaders } from "./headers";
 import { health, isUpPath, up } from "./health";
-import { forgetHuddleRelay, forgetHuddles, saveHuddleRelay, saveHuddles } from "./huddles/settings";
+import { forgetHangRelay, forgetHangs, saveHangRelay, saveHangs } from "./hangs/settings";
 import { finishSsoSignIn, forgetSso, saveSso, ssoBackchannelLogout, ssoConnectionFor, ssoRefusal, startSsoSignIn } from "./sso";
 import { invite, lookUpEmailLink, resendInvitation, revokeInvitation } from "./invitations";
 import { askForEmailLink, emailSignUpPage, invitationPage, join, joinCodeOf, joinPage, joinWithEmailLink, signUp, signUpPage } from "./join";
@@ -275,6 +276,11 @@ export { Unfurler } from "./unfurl";
 export { Workspace } from "./workspace";
 
 const MAX_NAME_LENGTH = 48;
+
+/** The icons the unsupported-browser page and every other page point at, which it must still answer as images. */
+const isIconPath = (pathname: string) =>
+  isAccountLogoPath(pathname) || isAppIconPath(pathname) || pathname === "/favicon.ico" || pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png";
+
 /** The alert for a room someone can't open, whether it's missing or they aren't in it. */
 const ROOM_NOT_FOUND = "Room not found or inaccessible";
 const INVOLVEMENT_REFUSED = "Notification level must be mentions, everything, nothing or invisible";
@@ -876,7 +882,7 @@ async function changeProfile(request: Request, env: Env): Promise<Response> {
     if (isPasswordTooLong(currentPassword) || !(await passwordHasher(env).verify(currentPassword, checked)).matches) return problem(422, CURRENT_PASSWORD_WRONG);
   }
   const passwordDigest = password ? await passwordHasher(env).hash(password) : null;
-  const yours = await workspace(env).changeProfile(credentials, rest, passwordDigest, checked, pushSubscriptionEndpoint || null, memberfulSite);
+  const yours = await workspace(env).changeProfile(credentials, rest, passwordDigest, checked, pushSubscriptionEndpoint || null, memberfulSite, urlOf(request).origin);
   if (!yours) return problem(401, "Not signed in");
   if (yours === "memberful") return problem(422, PASSWORD_WITH_MEMBERFUL);
   if (yours === "sso") return problem(422, PASSWORD_WITH_SSO);
@@ -1202,7 +1208,7 @@ async function dismissInvitation(request: Request, env: Env): Promise<Response> 
 }
 
 /**
- * Stops an invitation into room `roomId`'s huddle ringing in every tab of the signed-in person's, as
+ * Stops an invitation into room `roomId`'s hang ringing in every tab of the signed-in person's, as
  * joining from it or declining it in one of them does, answering 204. Nothing is kept of an invitation,
  * so it answers the same for a room with none.
  */
@@ -1213,18 +1219,18 @@ async function answerHuddleInvitation(request: Request, env: Env, roomId: RoomId
 }
 
 /**
- * `PATCH /api/users/me/huddle-sounds`, `{ music?, chimes?, ring? }`: turns a huddle's music, its sounds
+ * `PATCH /api/users/me/huddle-sounds`, `{ music?, chimes?, ring? }`: turns a hang's music, its sounds
  * of someone joining and leaving, or an invitation's ring on or off for the signed-in person, as the
  * switches on their profile do, one it leaves out staying as it is, answering which they hear then:
  * 422 for one that's neither true nor false.
  */
-async function changeHuddleSounds(request: Request, env: Env): Promise<Response> {
+async function changeHangSounds(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
   if (!credentials) return problem(401, "Not signed in");
-  const changes = parseHuddleSoundChanges(await jsonBodyOf(request));
+  const changes = parseHangSoundChanges(await jsonBodyOf(request));
   if (typeof changes === "string") return problem(422, changes);
   const sounds = await workspace(env).setHuddleSounds(credentials, changes);
-  return sounds ? json({ sounds } satisfies HuddleSoundsChanged) : problem(401, "Not signed in");
+  return sounds ? json({ sounds } satisfies HangSoundsChanged) : problem(401, "Not signed in");
 }
 
 /**
@@ -1256,13 +1262,13 @@ async function pauseNotifications(request: Request, env: Env): Promise<Response>
 }
 
 /**
- * `GET /api/huddles`: the huddles that are over in the rooms the signed-in person is in and hasn't
- * hidden, the latest to have started first, which the Huddles page lists.
+ * `GET /api/huddles`: the hangs that are over in the rooms the signed-in person is in and hasn't
+ * hidden, the latest to have started first, which the Hangs page lists.
  */
 async function pastHuddles(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
-  const huddles = credentials && (await workspace(env).pastHuddles(credentials));
-  return huddles ? json({ huddles } satisfies PastHuddles) : problem(401, "Not signed in");
+  const hangs = credentials && (await workspace(env).pastHuddles(credentials));
+  return hangs ? json({ huddles: hangs } satisfies PastHangs) : problem(401, "Not signed in");
 }
 
 /** How many replies a `/threads` card loads initially: at least `THREAD_PREVIEW_REPLIES`, up to `MAX_THREAD_CARD_REPLIES`. */
@@ -1646,7 +1652,7 @@ async function roomSettings(request: Request, env: Env, roomId: RoomId): Promise
 
 /**
  * Changes a room, as its settings page saves it. Someone who can't change it hears so before anything
- * they sent is checked, and whoever would turn huddles, or @channel, @here and @everyone, on or off in it,
+ * they sent is checked, and whoever would turn hangs, or @channel, @here and @everyone, on or off in it,
  * or pick the AI agent in its conversation, hears that only an administrator can, unless they're one.
  */
 async function changeRoom(request: Request, env: Env, roomId: RoomId): Promise<Response> {
@@ -1658,7 +1664,7 @@ async function changeRoom(request: Request, env: Env, roomId: RoomId): Promise<R
   if (!room) return problem(401, "Not signed in");
   if (room === "not found") return problem(404, ROOM_NOT_FOUND);
   if (room === "forbidden") return problem(403, "Only administrators and the room's creator can change it");
-  if (room === "administrators only") return problem(403, "Only administrators can turn huddles on or off in a room");
+  if (room === "administrators only") return problem(403, "Only administrators can turn hangs on or off in a room");
   if (room === "mentions administrators only") return problem(403, "Only administrators can turn @channel, @here and @everyone on or off in a room");
   if (room === "listener administrators only") return problem(403, "Only administrators can pick the agent in a room's conversation");
   if (room === "not a listener") return problem(422, NOT_A_LISTENER);
@@ -1798,11 +1804,11 @@ async function connectToWorkspace(request: Request, env: Env): Promise<Response>
 }
 
 /**
- * Connects a tab to room `roomId`, or with `huddle` to the room's huddle, which has a socket of its own
+ * Connects a tab to room `roomId`, or with `hang` to the room's hang, which has a socket of its own
  * beside the one a tab shows the room on. Either is for the room's members. An address a ban blocks can
- * read the room, as it can the rest of Ember, but can't join its huddle, where it would be heard.
+ * read the room, as it can the rest of Ember, but can't join its hang, where it would be heard.
  */
-async function connectToRoom(request: Request, env: Env, roomId: RoomId, huddle = false): Promise<Response> {
+async function connectToRoom(request: Request, env: Env, roomId: RoomId, hang = false): Promise<Response> {
   // As with Action Cable, the address is only there for upgrades from the app's own pages.
   if (request.headers.get("Upgrade") !== "websocket" || !isSameOriginUpgrade(request)) return problem(404, "Not found");
   const credentials = await credentialsOf(request, env);
@@ -1810,7 +1816,7 @@ async function connectToRoom(request: Request, env: Env, roomId: RoomId, huddle 
   if (!access) return problem(401, "Sign in first");
   // Without waking the room's object, so a room nobody may open is never created. The app hears
   // that the room is gone for this person, deleted or theirs no longer, and stops connecting.
-  if (!access.member || (huddle && access.banned)) return closedAtOnce(CloseCode.NotFound);
+  if (!access.member || (hang && access.banned)) return closedAtOnce(CloseCode.NotFound);
 
   const headers = new Headers(request.headers);
   headers.set(USER_HEADER, JSON.stringify(access.user));
@@ -1820,7 +1826,7 @@ async function connectToRoom(request: Request, env: Env, roomId: RoomId, huddle 
   headers.set(BANNED_HEADER, String(access.banned));
   headers.set(POSTS_BLOCKED_HEADER, String(access.postsBlocked));
   // Set either way, so that only the address a socket asks at says which it is.
-  headers.set(HUDDLE_HEADER, String(huddle));
+  headers.set(HANG_HEADER, String(hang));
   const address = taggedAddress(clientOf(request, env).ip);
   if (address !== null) headers.set(ADDRESS_HEADER, address);
   else headers.delete(ADDRESS_HEADER);
@@ -1883,10 +1889,10 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   const appTools = pathname.match(/^\/api\/account\/apps\/([^/]+)\/tools$/);
   if (appTools && request.method === "POST") return () => readAppTools(request, env, appTools[1]!);
   if (pathname === "/api/account/outside_ai" && request.method === "PUT") return () => changeOutsideAi(request, env);
-  if (pathname === "/api/account/huddles" && request.method === "PUT") return () => saveHuddles(request, env);
-  if (pathname === "/api/account/huddles" && request.method === "DELETE") return () => forgetHuddles(request, env);
-  if (pathname === "/api/account/huddles/relay" && request.method === "PUT") return () => saveHuddleRelay(request, env);
-  if (pathname === "/api/account/huddles/relay" && request.method === "DELETE") return () => forgetHuddleRelay(request, env);
+  if (pathname === "/api/account/huddles" && request.method === "PUT") return () => saveHangs(request, env);
+  if (pathname === "/api/account/huddles" && request.method === "DELETE") return () => forgetHangs(request, env);
+  if (pathname === "/api/account/huddles/relay" && request.method === "PUT") return () => saveHangRelay(request, env);
+  if (pathname === "/api/account/huddles/relay" && request.method === "DELETE") return () => forgetHangRelay(request, env);
   if (pathname === SSO_SETTINGS_PATH && request.method === "PUT") return () => saveSso(request, env);
   if (pathname === SSO_SETTINGS_PATH && request.method === "DELETE") return () => forgetSso(request, env);
   if (pathname === "/api/account/custom_domain_checks" && request.method === "POST") return () => checkCustomDomain(request, env);
@@ -1926,7 +1932,7 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (pathname === "/api/users/me/profile" && request.method === "PATCH") return () => changeProfile(request, env);
   if (pathname === "/api/users/me" && request.method === "DELETE") return () => deleteAccount(request, env);
   if (pathname === "/api/users/me/assistant" && request.method === "PATCH") return () => changeYourAssistant(request, env);
-  if (pathname === "/api/users/me/huddle-sounds" && request.method === "PATCH") return () => changeHuddleSounds(request, env);
+  if (pathname === "/api/users/me/huddle-sounds" && request.method === "PATCH") return () => changeHangSounds(request, env);
   if (pathname === "/api/users/me/theme" && request.method === "PUT") return () => chooseTheme(request, env);
   if (pathname === "/api/users/me/notifications-pause" && request.method === "PUT") return () => pauseNotifications(request, env);
   if (pathname === "/api/huddles" && request.method === "GET") return () => pastHuddles(request, env);
@@ -1998,11 +2004,11 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
     const roomId = socket[1]!;
     return () => (isRoomId(roomId) ? connectToRoom(request, env, roomId) : problem(404, ROOM_NOT_FOUND));
   }
-  const huddle = pathname.match(/^\/api\/rooms\/([^/]+)\/huddle$/);
-  if (huddle) return () => (isRoomId(huddle[1]!) ? connectToRoom(request, env, huddle[1]!, true) : problem(404, ROOM_NOT_FOUND));
-  const huddleInvitation = pathname.match(/^\/api\/rooms\/([^/]+)\/huddle\/invitation$/);
-  if (huddleInvitation && request.method === "DELETE")
-    return () => (isRoomId(huddleInvitation[1]!) ? answerHuddleInvitation(request, env, huddleInvitation[1]!) : problem(404, ROOM_NOT_FOUND));
+  const hang = pathname.match(/^\/api\/rooms\/([^/]+)\/huddle$/);
+  if (hang) return () => (isRoomId(hang[1]!) ? connectToRoom(request, env, hang[1]!, true) : problem(404, ROOM_NOT_FOUND));
+  const hangInvitation = pathname.match(/^\/api\/rooms\/([^/]+)\/huddle\/invitation$/);
+  if (hangInvitation && request.method === "DELETE")
+    return () => (isRoomId(hangInvitation[1]!) ? answerHuddleInvitation(request, env, hangInvitation[1]!) : problem(404, ROOM_NOT_FOUND));
   const notifiedBy = pathname.match(/^\/api\/rooms\/([^/]+)\/notified$/);
   if (notifiedBy && request.method === "GET") return () => (isRoomId(notifiedBy[1]!) ? notified(request, env, notifiedBy[1]!) : problem(404, ROOM_NOT_FOUND));
   const settings = pathname.match(/^\/api\/rooms\/([^/]+)\/settings$/);
@@ -2082,7 +2088,7 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   const write = request.method !== "GET" && request.method !== "HEAD";
   // Nor is an app's authorization server, reading who Ember is.
   if (pathname === CLIENT_DOCUMENT_PATH && !write) return clientDocument(request);
-  // Nor are a room's files, to whoever has the address, whatever their browser.
+  // Nor are a room's files, to the people in the room, whatever their browser.
   // Nor are the AI apps that connect to Ember, whose requests carry a token of their own, or nothing.
   const outside = outsideAction(request, env, pathname);
   if (outside) return write && isOutsideRegistration(pathname) && (await isFromBannedAddress(request, env)) ? tooManyRequests() : outside();
@@ -2093,7 +2099,7 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   // change anything, sign in or join.
   if (write && action && (await isFromBannedAddress(request, env))) return tooManyRequests();
   // Then: a browser too old for the app has nothing to sign in to.
-  if (isFromUnsupportedBrowser(request)) return unsupportedBrowserPage(request, env);
+  if (isFromUnsupportedBrowser(request) && !isIconPath(pathname)) return unsupportedBrowserPage(request, env);
   if (write && pathname.startsWith("/api/") && isCrossSite(request)) return problem(422, "Requests from other sites are refused");
   // Nor can another site's page read the API, but for a socket's upgrade, which is checked where it's answered.
   const upgrading = request.headers.get("Upgrade") === "websocket";
@@ -2120,6 +2126,10 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   const avatarToken = avatarTokenOf(pathname);
   if (avatarToken !== null) return showAvatar(request, env, avatarToken);
   if (isAccountLogoPath(pathname)) return showAccountLogo(request, env);
+  if (isAppIconPath(pathname)) return showAppIcon(request, env);
+  // The icons browsers ask for by their well-known addresses, before or without a page: the app's icon.
+  if (pathname === "/favicon.ico") return showAppIcon(request, env, "small");
+  if (pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png") return showAppIcon(request, env, "touch");
   const page = write ? null : workspacePageOf(pathname);
   if (page?.page === "person") return personPage(request, env, pathname, page.userId);
   if (page?.page === "bot-settings") return botPage(request, env, pathname, page.userId);
@@ -2152,10 +2162,12 @@ export default {
     if (!isHttps(request) && requiresHttps(request, env)) return redirectToHttps(request);
     const { pathname } = urlOf(request);
     // /up skips Campfire's before-actions, being Rails' health check, so it's never checked and carries
-    // no version, and Active Storage's files, which Campfire's controllers don't serve, carry none either.
+    // no version, and Active Storage's files, which Campfire's controllers don't serve, carry none either,
+    // whether a browser or a bot opens them.
     const isUp = isUpPath(pathname) && (request.method === "GET" || request.method === "HEAD");
-    const isFile = fileAddressOf(pathname) !== null;
+    const isFile = fileAddressOf(pathname) !== null || isBotFilePath(pathname);
     const response = isUp ? up(request) : await route(request, env, pathname).catch((error: unknown) => failure(request, pathname, error));
     return withHeaders(response, request, env, { version: !isUp && !isFile, policy: !isFile });
   },
 } satisfies ExportedHandler<Env>;
+

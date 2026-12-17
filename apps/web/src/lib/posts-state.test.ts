@@ -36,12 +36,6 @@ describe("postsReducer", () => {
     expect(ids(postsReducer(older, { type: "frame", frame: { type: "posts", before: null, posts: [post("p4")], hasMore: true } }))).toEqual(["p4"]);
   });
 
-  it("leaves a join line out of the feed", () => {
-    const state = loaded([post("p1")]);
-    const joined = { ...message("p2"), joined: true as const };
-    expect(ids(postsReducer(state, { type: "frame", frame: { type: "message.created", message: joined, seq: 1 } }))).toEqual(["p1"]);
-  });
-
   it("puts a new post on top, and moves a post up with a reply only once the reader asks", () => {
     // Ids sort by when they were made, as the room's do.
     let state = loaded([post("02"), post("01", ["03", "04"])].sort((a, b) => (a.activeId < b.activeId ? 1 : -1)));

@@ -71,51 +71,51 @@ export function PostFeed({ roomId, roomName, frames, state, me, actions, editing
           </button>
         </div>
       )}
-      <div className="mx-auto flex max-w-[760px] flex-col gap-4">
-        {alone && (
-          <PageLink href={roomPath(roomId)} className="flex items-center gap-1.5 self-start text-sm font-semibold text-link no-underline hover:underline">
-            <ArrowLeft aria-hidden className="size-4" />
-            All posts in #{roomName}
-          </PageLink>
-        )}
-
-        {sending.map((message) => (
-          <article key={`${message.creator.id}:${message.clientMessageId}`} className="overflow-hidden rounded-[10px] border bg-surface py-2">
-            <MessageItem message={message} me={me} threaded={false} editing={false} actions={actions} editors={editors} post />
-          </article>
-        ))}
-
-        {posts.map((post) => (
-          <PostCard
-            key={post.message.id}
-            post={post}
-            roomName={roomName}
-            frames={frames}
-            me={me}
-            actions={actions}
-            editing={editing}
-            editors={editors}
-            alone={alone}
-            focusId={alone ? commentId : undefined}
-            closed={closed}
-          />
-        ))}
-
-        {feed.loaded && posts.length === 0 && sending.length === 0 && (
-          <div className="p-6 text-center text-muted-foreground">
-            {alone ? (
-              <p>This post was deleted, or isn't here.</p>
-            ) : (
-              <>
-                <h2 className="mb-1.5 text-xl text-foreground">Welcome to #{roomName}</h2>
-                <p>Nobody has posted yet. Start the first post above.</p>
-              </>
+          <div className="mx-auto flex max-w-[760px] flex-col gap-4">
+            {alone && (
+              <PageLink href={roomPath(roomId)} className="flex items-center gap-1.5 self-start text-sm font-semibold text-link no-underline hover:underline">
+                <ArrowLeft aria-hidden className="size-4" />
+                All posts in #{roomName}
+              </PageLink>
             )}
+
+            {sending.map((message) => (
+              <article key={`${message.creator.id}:${message.clientMessageId}`} className="overflow-hidden rounded-[10px] border bg-surface py-2">
+                <MessageItem message={message} me={me} threaded={false} editing={false} actions={actions} editors={editors} post />
+              </article>
+            ))}
+
+            {posts.map((post) => (
+              <PostCard
+                key={post.message.id}
+                post={post}
+                roomName={roomName}
+                frames={frames}
+                me={me}
+                actions={actions}
+                editing={editing}
+                editors={editors}
+                alone={alone}
+                focusId={alone ? commentId : undefined}
+                closed={closed}
+              />
+            ))}
+
+            {feed.loaded && posts.length === 0 && sending.length === 0 && (
+              <div className="p-6 text-center text-muted-foreground">
+                {alone ? (
+                  <p>This post was deleted, or isn't here.</p>
+                ) : (
+                  <>
+                    <h2 className="mb-1.5 text-xl text-foreground">Welcome to #{roomName}</h2>
+                    <p>Nobody has posted yet. Start the first post above.</p>
+                  </>
+                )}
+              </div>
+            )}
+            {feed.loading && <p className="py-2 text-center text-xs text-muted-foreground">Loading posts…</p>}
           </div>
-        )}
-        {feed.loading && <p className="py-2 text-center text-xs text-muted-foreground">Loading posts…</p>}
-      </div>
-      <div ref={end} aria-hidden className="h-px" />
+          <div ref={end} aria-hidden className="h-px" />
     </div>
   );
 }

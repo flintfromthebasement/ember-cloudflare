@@ -189,15 +189,16 @@ describe("Workspace logo", () => {
     expect(await head.text()).toBe("");
   });
 
-  it("tells every open page of the logo's address, and keeps the deployment's own icons in the manifest", async () => {
+  it("tells every open page of the logo's address, and names it in the manifest's icons, none of them maskable", async () => {
     const ada = await setUp();
     const grace = await signIn("Grace Hopper");
     const socket = await openWorkspaceSocket(grace);
 
     const account = await uploadBlackHole(ada);
     expect(await socket.next()).toEqual({ type: "account.updated", account });
-    const manifest = (await (await api("/webmanifest.json")).json()) as { icons: Array<{ src: string }> };
-    expect(manifest.icons.map(({ src }) => src)).toEqual(["/logos/app-icon-192.png", "/logos/app-icon.png", "/logos/app-icon-maskable.png"]);
+    const manifest = (await (await api("/webmanifest.json")).json()) as { icons: Array<{ src: string; purpose?: string }> };
+    expect(manifest.icons.map(({ src }) => src)).toEqual([`${account.logo}&size=small`, account.logo]);
+    expect(manifest.icons.some(({ purpose }) => purpose === "maskable")).toBe(false);
   });
 
   it("gives the logo a new address whenever the account changes, as renaming the workspace does", async () => {
@@ -265,7 +266,7 @@ describe("Workspace logo", () => {
     const response = await removeLogo(ada);
     expect(response.status).toBe(200);
     const { account } = (await response.json()) as { account: Account };
-    expect(account).toEqual({ name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" });
+    expect(account).toEqual({ name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, collapseLongMessages: false, collapseLongMessagesLines: 16, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" });
     expect(await socket.next()).toEqual({ type: "account.updated", account });
     expect(await bytesOf(await logo("/account/logo"))).toEqual(icons["/logos/app-icon.png"]);
     expect(await logoColumns()).toMatchObject({ logo_key: null, logo_variant: null });

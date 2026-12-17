@@ -58,7 +58,7 @@ async function showComposer({
 } = {}) {
   // Hears a link's preview that comes once the message has gone.
   const addPreview = vi.fn((_preview: LinkPreview) => {});
-  const onSend = vi.fn((_body: string, _alsoSend: boolean): AddPreview | null => addPreview);
+  const onSend = vi.fn((_body: string, _alsoSend: boolean, _unpreviewed?: string[]): AddPreview | null => addPreview);
   const onSendFiles = vi.fn((_files: File[], _alsoSend: boolean) => {});
   const onTyping = vi.fn();
   const composer = createRef<ComposerHandle>();
@@ -898,20 +898,114 @@ describe("The buttons under the text", () => {
     expect(sendButton()).not.toHaveAttribute("data-empty");
   });
 
-  it("offers Text snippet and Upload from your computer from +, an × while they show, which opens the file picker", async () => {
+  it("offers Text snippet and Upload from your computer from +, an × while they show, which opens the file picker without stealing focus until it closes", async () => {
     const { input, user } = await showComposer();
-    const picking = vi.spyOn(fileField(), "click").mockImplementation(() => {});
+    const picking = vi.fn();
+    fileField().addEventListener("click", picking);
     expect(attach().querySelector("svg")).toHaveClass("iconoir-plus");
     await user.click(attach());
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Text snippetCtrl+Shift+Enter", "Upload from your computerCtrl+O"]);
-    expect(screen.getByRole("menuitem", { name: /Upload/ })).toHaveAttribute("aria-keyshortcuts", "Control+O");
+    const uploadItem = screen.getByRole("menuitem", { name: /Upload from your computer/ });
+    expect(uploadItem).toHaveAttribute("aria-keyshortcuts", "Control+O");
+    expect(uploadItem.tagName).toBe("LABEL");
+    expect(uploadItem).toHaveAttribute("for", fileField().id);
     expect(attach().querySelector("svg")).toHaveClass("iconoir-xmark");
 
-    await user.click(screen.getByRole("menuitem", { name: /Upload from your computer/ }));
+    await user.click(uploadItem);
     expect(picking).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     expect(attach().querySelector("svg")).toHaveClass("iconoir-plus");
+    // Focus stays away from the editor while the OS file picker opens, then returns once a file is picked or the picker is cancelled.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(input).not.toHaveFocus();
+
+    fireEvent(fileField(), new Event("cancel"));
     await waitFor(() => expect(input).toHaveFocus());
+  });
+
+  it("keeps the Upload label connected through click dispatch and its microtask checkpoint without relying on exit animations", async () => {
+    const { user } = await showComposer();
+    const picking = vi.fn();
+    fileField().addEventListener("click", picking);
+
+    // Mouse click (pointerdown -> pointerup -> click): label must remain connected through React's click handler
+    // and its post-listener microtask checkpoint so Blink's default label activation still fires with animation: none.
+    await user.click(attach());
+    const uploadItem = screen.getByRole("menuitem", { name: /Upload from your computer/ });
+    fireEvent.pointerDown(uploadItem);
+    fireEvent.pointerUp(uploadItem);
+    fireEvent.click(uploadItem);
+    expect(uploadItem.isConnected).toBe(true);
+    await Promise.resolve();
+    expect(uploadItem.isConnected).toBe(true);
+    expect(picking).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+
+    // Pointerup without prior pointerdown on the item (press on + then drag to item) fires a synthetic click on the label.
+    picking.mockClear();
+    await user.click(attach());
+    const draggedItem = screen.getByRole("menuitem", { name: /Upload from your computer/ });
+    fireEvent.pointerUp(draggedItem);
+    expect(draggedItem.isConnected).toBe(true);
+    await Promise.resolve();
+    expect(draggedItem.isConnected).toBe(true);
+    expect(picking).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+  });
+
+  it("activates the file picker once from the keyboard (Enter and Space) and returns focus after choosing files, except on touch screens", async () => {
+    const { input, user } = await showComposer();
+    const picking = vi.fn();
+    fileField().addEventListener("click", picking);
+    await user.click(attach());
+    screen.getByRole("menuitem", { name: /Upload from your computer/ }).focus();
+    await user.keyboard("{Enter}");
+    expect(picking).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(input).not.toHaveFocus();
+
+    await user.upload(fileField(), fileOf("agenda.txt"));
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(chips()).toEqual(["Remove agenda.txt"]);
+
+    // Space also activates the file picker once without double-opening.
+    picking.mockClear();
+    await user.click(attach());
+    screen.getByRole("menuitem", { name: /Upload from your computer/ }).focus();
+    await user.keyboard(" ");
+    expect(picking).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(input).not.toHaveFocus();
+
+    // On touch screens, picking or cancelling doesn't pop the on-screen keyboard back up.
+    touchScreen();
+    input.blur();
+    fireEvent(fileField(), new Event("cancel"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(input).not.toHaveFocus();
+  });
+
+  it("returns focus to the editor on Escape from +, and doesn't steal it when clicking outside", async () => {
+    const { input, user } = await showComposer();
+    await user.click(attach());
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    await waitFor(() => expect(input).toHaveFocus());
+
+    const outside = document.createElement("button");
+    outside.textContent = "Outside";
+    document.body.append(outside);
+    try {
+      await user.click(attach());
+      await user.click(outside);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(input).not.toHaveFocus();
+    } finally {
+      outside.remove();
+    }
   });
 
   it("opens the file picker on Cmd or Ctrl+O, and Text snippet on Cmd or Ctrl+Shift+Enter, which doesn't send", async () => {
@@ -1391,7 +1485,7 @@ describe("Schedule for later", () => {
     expect(scheduling.schedule).not.toHaveBeenCalled();
   });
 
-  it("isn't there where the room doesn't schedule, as in a huddle's thread", async () => {
+  it("isn't there where the room doesn't schedule, as in a hang's thread", async () => {
     await showComposer({ threadId: "m1" });
     expect(screen.queryByRole("button", { name: "Schedule for later" })).not.toBeInTheDocument();
   });
@@ -1777,17 +1871,17 @@ describe("Manage drafts", () => {
     expect(manageDrafts()).toBeInTheDocument();
   });
 
-  it("lists beside the room what a thread's composer in the huddle over it put aside, once that's gone", async () => {
+  it("lists beside the room what a thread's composer in the hang over it put aside, once that's gone", async () => {
     const beside = await showComposer({ threadId: "m1" });
-    const huddle = await showComposer({ threadId: "m1", autoFocus: false });
-    await huddle.user.type(huddle.input, "From the huddle");
-    await huddle.user.click(within(huddle.view.container).getByRole("button", { name: "Manage drafts" }));
-    await huddle.user.click(screen.getByRole("menuitem", { name: "Save as draft" }));
-    huddle.view.unmount();
+    const hang = await showComposer({ threadId: "m1", autoFocus: false });
+    await hang.user.type(hang.input, "From the hang");
+    await hang.user.click(within(hang.view.container).getByRole("button", { name: "Manage drafts" }));
+    await hang.user.click(screen.getByRole("menuitem", { name: "Save as draft" }));
+    hang.view.unmount();
 
     expect(beside.input).toHaveValue("");
     await beside.user.click(manageDrafts()!);
-    expect(ticked("thread")).toEqual([["From the huddle", "false"]]);
+    expect(ticked("thread")).toEqual([["From the hang", "false"]]);
   });
 });
 
@@ -1841,7 +1935,7 @@ describe("Reply in a thread", () => {
   });
 });
 
-describe("A thread's draft, beside its room and in the room's huddle over it", () => {
+describe("A thread's draft, beside its room and in the room's hang over it", () => {
   const draft = () => localStorage.getItem("composer-draft-u1-r1/threads/m1");
 
   /** The thread's composer beside its room, with its text box as it is now: another, once the editor has opened again. */
@@ -1851,23 +1945,23 @@ describe("A thread's draft, beside its room and in the room's huddle over it", (
     return { ...shown, box: () => own.getByRole("textbox", { name: "Write a reply" }), send: () => own.getByRole("button", { name: "Send Message" }) };
   }
 
-  /** The same thread's composer in its room's huddle, which opens over the one beside the room and leaves focus where it is. */
-  const showInHuddle = () => showComposer({ threadId: "m1", autoFocus: false });
+  /** The same thread's composer in its room's hang, which opens over the one beside the room and leaves focus where it is. */
+  const showInHang = () => showComposer({ threadId: "m1", autoFocus: false });
 
-  it("opens the huddle's with what was begun beside the room, which shows what the huddle's left of it once that's gone, leaving focus where it is", async () => {
+  it("opens the hang's with what was begun beside the room, which shows what the hang's left of it once that's gone, leaving focus where it is", async () => {
     const beside = await showBeside();
     await beside.user.upload(fileField(), new File(["hi"], "notes.txt", { type: "text/plain" }));
     await beside.user.click(screen.getByRole("checkbox", { name: "Also send to #general" }));
     await beside.user.type(beside.input, "Shipping on");
-    const huddle = await showInHuddle();
-    expect(huddle.input).toHaveValue("Shipping on");
+    const hang = await showInHang();
+    expect(hang.input).toHaveValue("Shipping on");
 
     // Only the one in front can be written in, so the other has it once it's in front again.
-    await huddle.user.type(huddle.input, " Friday");
+    await hang.user.type(hang.input, " Friday");
     expect(beside.box()).toBe(beside.input);
     expect(beside.box()).toHaveValue("Shipping on");
     beside.onTyping.mockClear();
-    huddle.view.unmount();
+    hang.view.unmount();
     expect(beside.box()).toHaveValue("Shipping on Friday");
     expect(beside.box()).not.toHaveFocus();
     expect(draft()).toBe("<p>Shipping on Friday</p>");
@@ -1876,21 +1970,21 @@ describe("A thread's draft, beside its room and in the room's huddle over it", (
     expect(screen.getByRole("button", { name: "Remove notes.txt" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Also send to #general" })).toBeChecked();
 
-    // A huddle's that leaves it as it found it leaves the editor as it is.
+    // A hang's that leaves it as it found it leaves the editor as it is.
     const reopened = beside.box();
-    (await showInHuddle()).view.unmount();
+    (await showInHang()).view.unmount();
     expect(beside.box()).toBe(reopened);
     await beside.user.type(beside.box(), "{Enter}");
     expect(beside.onSend).toHaveBeenCalledExactlyOnceWith("<p>Shipping on Friday</p>", true);
   });
 
-  it("has nothing left written beside the room once the reply's been sent from the huddle, so it can't be sent twice", async () => {
+  it("has nothing left written beside the room once the reply's been sent from the hang, so it can't be sent twice", async () => {
     const beside = await showBeside();
     await beside.user.type(beside.input, "Shipping on Friday");
-    const huddle = await showInHuddle();
-    await huddle.user.type(huddle.input, "{Enter}");
-    expect(huddle.onSend).toHaveBeenCalledExactlyOnceWith("<p>Shipping on Friday</p>", false);
-    huddle.view.unmount();
+    const hang = await showInHang();
+    await hang.user.type(hang.input, "{Enter}");
+    expect(hang.onSend).toHaveBeenCalledExactlyOnceWith("<p>Shipping on Friday</p>", false);
+    hang.view.unmount();
 
     expect(beside.box()).toHaveValue("");
     expect(beside.send()).toHaveAttribute("data-empty");
@@ -1898,11 +1992,11 @@ describe("A thread's draft, beside its room and in the room's huddle over it", (
     expect(beside.onSend).not.toHaveBeenCalled();
   });
 
-  it("takes up what was begun in the huddle as a draft it opens with: Send lights, and emptying it tells the room its writer has stopped", async () => {
+  it("takes up what was begun in the hang as a draft it opens with: Send lights, and emptying it tells the room its writer has stopped", async () => {
     const beside = await showBeside();
-    const huddle = await showInHuddle();
-    await huddle.user.type(huddle.input, "Hello");
-    huddle.view.unmount();
+    const hang = await showInHang();
+    await hang.user.type(hang.input, "Hello");
+    hang.view.unmount();
 
     expect(beside.box()).toHaveValue("Hello");
     expect(beside.send()).not.toHaveAttribute("data-empty");
@@ -1912,30 +2006,30 @@ describe("A thread's draft, beside its room and in the room's huddle over it", (
     expect(draft()).toBeNull();
   });
 
-  it("leaves what's written, and focus, as they are where the huddle's left the draft as it found it", async () => {
+  it("leaves what's written, and focus, as they are where the hang's left the draft as it found it", async () => {
     const beside = await showBeside();
     await beside.user.type(beside.input, "Hello");
-    (await showInHuddle()).view.unmount();
+    (await showInHang()).view.unmount();
     expect(beside.box()).toBe(beside.input);
     expect(beside.input).toHaveValue("Hello");
     expect(beside.input).toHaveFocus();
   });
 
-  it("leaves the huddle's as it is when the one under it goes, which was written in before it, whether the huddle's has been written in or not", async () => {
-    const huddlesBox = () => within(huddle.view.container).getByRole("textbox", { name: "Write a reply" });
+  it("leaves the hang's as it is when the one under it goes, which was written in before it, whether the hang's has been written in or not", async () => {
+    const hangsBox = () => within(hang.view.container).getByRole("textbox", { name: "Write a reply" });
     const beside = await showBeside();
     await beside.user.type(beside.input, "Hello");
-    const huddle = await showInHuddle();
+    const hang = await showInHang();
     beside.view.unmount();
-    expect(huddlesBox()).toBe(huddle.input);
-    expect(huddle.input).toHaveValue("Hello");
+    expect(hangsBox()).toBe(hang.input);
+    expect(hang.input).toHaveValue("Hello");
 
     const besideAgain = await showBeside();
-    await huddle.user.type(huddle.input, " there");
+    await hang.user.type(hang.input, " there");
     besideAgain.view.unmount();
-    expect(huddlesBox()).toBe(huddle.input);
-    expect(huddle.input).toHaveValue("Hello there");
-    expect(huddle.input).toHaveFocus();
+    expect(hangsBox()).toBe(hang.input);
+    expect(hang.input).toHaveValue("Hello there");
+    expect(hang.input).toHaveFocus();
   });
 
   it("leaves each with what's written in it where this browser keeps no drafts, so neither has the other's to show", async () => {
@@ -1945,10 +2039,10 @@ describe("A thread's draft, beside its room and in the room's huddle over it", (
     vi.stubGlobal("localStorage", { getItem: refuse, setItem: refuse, removeItem: refuse });
     const beside = await showBeside();
     await beside.user.type(beside.input, "Hello");
-    const huddle = await showInHuddle();
-    expect(huddle.input).toHaveValue("");
-    await huddle.user.type(huddle.input, "Hi{Enter}");
-    huddle.view.unmount();
+    const hang = await showInHang();
+    expect(hang.input).toHaveValue("");
+    await hang.user.type(hang.input, "Hi{Enter}");
+    hang.view.unmount();
     expect(beside.box()).toBe(beside.input);
     expect(beside.input).toHaveValue("Hello");
   });
@@ -2217,11 +2311,47 @@ describe("Link previews while writing", () => {
       await user.click(screen.getByRole("button", { name: "Remove" }));
       expect(shownPreviews(view)).toHaveLength(0);
       await user.type(input, " is calm{Enter}");
-      expect(onSend).toHaveBeenLastCalledWith("<p>https://basecamp.com is calm</p>", false);
+      // The room is told, so that it doesn't preview the link either.
+      expect(onSend).toHaveBeenLastCalledWith("<p>https://basecamp.com is calm</p>", false, ["https://basecamp.com", "https://basecamp.com/"]);
 
       await act(async () => {});
       expect(fetch).toHaveBeenCalledTimes(2);
       expect(addPreview).not.toHaveBeenCalled();
+    });
+
+    it("doesn't bring back a preview taken out as its link is pasted again, but adds the next link's, as Slack does", async () => {
+      const hey: LinkPreview = { title: "HEY", url: "https://hey.com/", image: null, description: "Email" };
+      const fetch = previews((url) => Response.json(url.includes("hey") ? hey : basecamp));
+      const { onSend, input, user, view } = await showComposer();
+      await user.paste("https://basecamp.com");
+      await screen.findByRole("link", { name: "Basecamp" });
+      await user.click(screen.getByRole("button", { name: "Remove" }));
+      expect(shownPreviews(view)).toHaveLength(0);
+
+      await user.type(input, " again ");
+      await user.paste("https://basecamp.com");
+      await act(async () => {});
+      expect(shownPreviews(view)).toHaveLength(0);
+
+      await user.type(input, " and ");
+      await user.paste("https://hey.com");
+      expect(await screen.findByRole("link", { name: "HEY" })).toHaveAttribute("href", "https://hey.com/");
+      expect(fetch).toHaveBeenCalledTimes(2);
+
+      await user.keyboard("{Enter}");
+      const [body, alsoSend, unpreviewed] = onSend.mock.calls[0]!;
+      expect(body).toContain("https://hey.com/");
+      expect(alsoSend).toBe(false);
+      expect(unpreviewed).toEqual(["https://basecamp.com", "https://basecamp.com/"]);
+    });
+
+    it("tells the room of nothing taken out when every preview added is still there", async () => {
+      previews(() => Response.json(basecamp));
+      const { onSend, user } = await showComposer();
+      await user.paste("https://basecamp.com");
+      await screen.findByRole("link", { name: "Basecamp" });
+      await user.keyboard("{Enter}");
+      expect(onSend.mock.calls[0]).toHaveLength(2);
     });
 
     it("asks for a pasted link changed before the message went as it went, rather than add the pasted one's preview", async () => {

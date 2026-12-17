@@ -68,7 +68,8 @@ afterEach(() => vi.restoreAllMocks());
 describe("What a push says", () => {
   it("writes a push's JSON as Rails does, which the service worker shows as it is", () => {
     const payload = { title: 'Designers <&> "quotes" é 😀', body: "Kevin: line\nbreak\ttab \u2028 \u001f / \\ ", path: "/rooms/1" };
-    expect(encodedPush(payload, 3)).toBe(recorded.message);
+    // The gem recorded the push when its icon was the logo's address; it's the app icon's now.
+    expect(encodedPush(payload, 3)).toBe(recorded.message.replace('"icon":"/account/logo"', '"icon":"/app-icon"'));
   });
 
   it("reads the gem's own push as the browser it's for does, a record of its ciphertext's length padded with a delimiter and a zero", async () => {
@@ -130,13 +131,13 @@ describe("What a push says", () => {
     expect(messagePayload("dm", { kind: "direct", name: null }, "David", "Hi")).toEqual({ title: "David", body: "Hi", path: "/rooms/dm" });
   });
 
-  it("titles an invitation's push with whoever invites, and says which room's huddle it's into unless it's a DM's, opening the room", () => {
-    expect(invitationPayload("launch", { kind: "closed", name: "Launch" }, "David")).toEqual({ title: "David", body: "Invites you to a huddle in Launch", path: "/rooms/launch" });
-    expect(invitationPayload("designers", { kind: "open", name: "Designers" }, "David")).toEqual({ title: "David", body: "Invites you to a huddle in Designers", path: "/rooms/designers" });
-    expect(invitationPayload("dm", { kind: "direct", name: null }, "David")).toEqual({ title: "David", body: "Invites you to a huddle", path: "/rooms/dm" });
+  it("titles an invitation's push with whoever invites, and says which room's hang it's into unless it's a DM's, opening the room", () => {
+    expect(invitationPayload("launch", { kind: "closed", name: "Launch" }, "David")).toEqual({ title: "David", body: "Invites you to a hang in Launch", path: "/rooms/launch" });
+    expect(invitationPayload("designers", { kind: "open", name: "Designers" }, "David")).toEqual({ title: "David", body: "Invites you to a hang in Designers", path: "/rooms/designers" });
+    expect(invitationPayload("dm", { kind: "direct", name: null }, "David")).toEqual({ title: "David", body: "Invites you to a hang", path: "/rooms/dm" });
     // Cut short as a message's push is, should a name be too long for it.
     expect(invitationPayload("dm", { kind: "direct", name: null }, "x".repeat(MAX_TITLE_BYTES + 1)).title).toBe(`${"x".repeat(MAX_TITLE_BYTES - 3)}…`);
-    expect(invitationPayload("launch", { kind: "closed", name: "é".repeat(2000) }, "David").body).toBe(`Invites you to a huddle in ${"é".repeat(1521)}…`);
+    expect(invitationPayload("launch", { kind: "closed", name: "é".repeat(2000) }, "David").body).toBe(`Invites you to a hang in ${"é".repeat(1522)}…`);
   });
 
   it("cuts a long title at 256 bytes and text at 3,072, as escaped JSON, between characters, with an ellipsis that fits", () => {
@@ -203,7 +204,7 @@ describe("Who gets a push", () => {
     const { Authorization: authorization, ...headers } = init.headers as Record<string, string>;
     expect(headers).toEqual({ "Content-Type": "application/octet-stream", TTL: "2419200", Urgency: "high", "Content-Encoding": "aes128gcm" });
     const { plaintext } = await receiver.read(init.body as Uint8Array);
-    expect(JSON.parse(gemMessage(plaintext))).toEqual({ title: "Designers", options: { body: "David: Hi", icon: "/account/logo", data: { path: "/rooms/designers", badge: 4 } } });
+    expect(JSON.parse(gemMessage(plaintext))).toEqual({ title: "Designers", options: { body: "David: Hi", icon: "/app-icon", data: { path: "/rooms/designers", badge: 4 } } });
 
     const { signed, k, claims } = await claimsOf(authorization!);
     expect(signed).toBe(true);
@@ -212,7 +213,7 @@ describe("Who gets a push", () => {
     expect(claims.exp - Date.now() / 1000).toBeGreaterThan(12 * 60 * 60 - 60);
   });
 
-  it("has a push service keep an invitation's push as long as the invitation says, a minute, beside a message's four weeks, and as urgent", async () => {
+  it("has a push service keep an invitation's push as long as the invitation says, a minute, beside a message's four weeks, and as urgent, saying it's a hang's", async () => {
     const receiver = await pushBrowser();
     const { send, sent } = pushService();
     const invitation: InvitationPush = { ...messagePush(invitationPayload("dm", { kind: "direct", name: null }, "David"), ["https://fcm.googleapis.com/fcm/send/invitation", receiver, 2]), ttl: INVITATION_TTL_SECONDS };
@@ -225,7 +226,7 @@ describe("Who gets a push", () => {
     expect(headersTo("message")).toEqual({ "Content-Type": "application/octet-stream", TTL: "2419200", Urgency: "high", "Content-Encoding": "aes128gcm" });
     expect(headersTo("invitation")).toEqual({ "Content-Type": "application/octet-stream", TTL: "60", Urgency: "high", "Content-Encoding": "aes128gcm" });
     const { plaintext } = await receiver.read(sent.find(([endpoint]) => endpoint.endsWith("/invitation"))![1].body as Uint8Array);
-    expect(JSON.parse(gemMessage(plaintext))).toEqual({ title: "David", options: { body: "Invites you to a huddle", icon: "/account/logo", data: { path: "/rooms/dm", badge: 2 } } });
+    expect(JSON.parse(gemMessage(plaintext))).toEqual({ title: "David", options: { body: "Invites you to a hang", icon: "/app-icon", data: { path: "/rooms/dm", badge: 2, hang: true } } });
   });
 
   it("names VAPID_SUBJECT as whom the push service may contact, when it's set", async () => {

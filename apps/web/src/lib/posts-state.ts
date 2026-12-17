@@ -40,8 +40,6 @@ function changed(posts: Post[], id: string, change: (message: Message) => Messag
 /** The feed with `message` in it: a new post, or a reply under its post, which it brings to the top. */
 function received(state: PostsState, message: Message): PostsState {
   const { parentId } = message;
-  // A join line is no post.
-  if (message.joined) return state;
   if (parentId === undefined) {
     if (state.posts.some((post) => post.message.id === message.id)) return state;
     return { ...state, posts: byActivity([{ message, replies: [], activeId: message.id }, ...state.posts]) };

@@ -5,6 +5,7 @@ import {
   ASSISTANT_NAME,
   canBeCustomDomain,
   CUSTOM_DOMAIN_NOT_A_HOST,
+  DEFAULT_COLLAPSED_LINES,
   DEFAULT_NAVIGATION_ICONS,
   domainOfEmailAddress,
   domainsInWords,
@@ -20,6 +21,7 @@ import {
   invitationLink,
   INVITATIONS_AT_ONCE,
   INVOLVEMENTS,
+  isCollapsedLines,
   isEmailAddress,
   isReservedName,
   isInvolvement,
@@ -37,12 +39,14 @@ import {
   LISTENER_REFUSED,
   MAX_ACCOUNT_NAME_LENGTH,
   MAX_BIO_LENGTH,
+  MAX_COLLAPSED_LINES,
   MAX_BOOST_LENGTH,
   MAX_CHECKED_MESSAGES,
   MAX_CUSTOM_STYLES_LENGTH,
   MAX_EMAIL_ADDRESS_LENGTH,
   MAX_LISTED_USERS,
   MAX_MESSAGE_HTML_LENGTH,
+  MAX_UNPREVIEWED_LINKS,
   MAX_MESSAGE_LENGTH,
   MAX_PASSWORD_LENGTH,
   MAX_PUSH_ENDPOINT_LENGTH,
@@ -57,6 +61,7 @@ import {
   MESSAGE_TOO_LONG,
   memberfulProblemOf,
   memberfulSignInPath,
+  MIN_COLLAPSED_LINES,
   MIN_PASSWORD_LENGTH,
   NAVIGATION_ICONS_REFUSED,
   NAVIGATION_SLOTS,
@@ -202,6 +207,38 @@ describe("Link previews after sending", () => {
       expect(parse({ type: "message.preview", clientMessageId: "c1", preview: bad }), JSON.stringify(bad)).toBeNull();
     }
     expect(parse({ type: "message.preview", clientMessageId: "", preview })).toBeNull();
+  });
+});
+
+describe("Previews taken out", () => {
+  it("sends the links whose previews were taken out of the composer with a message, in a thread too", () => {
+    const unpreviewed = ["http://example.com/", "https://example.com/"];
+    expect(parse({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>", unpreviewed })).toEqual({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>", unpreviewed });
+    expect(parse({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>", parentId: "m1", unpreviewed })).toEqual({
+      type: "message.create",
+      clientMessageId: "c1",
+      body: "<p>hi</p>",
+      parentId: "m1",
+      alsoSend: false,
+      unpreviewed,
+    });
+    expect(parse({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>", unpreviewed: [] })).toEqual({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>" });
+  });
+
+  it("refuses links that aren't a list of addresses, or too many", () => {
+    for (const bad of ["http://example.com/", [7], [""], ["javascript:alert(1)"], ["not a link"], ["ftp://example.com/"], [`https://example.com/${"x".repeat(2049)}`], ["x".repeat(2049)], Array.from({ length: MAX_UNPREVIEWED_LINKS + 1 }, (_, i) => `https://example.com/${i}`)]) {
+      expect(parse({ type: "message.create", clientMessageId: "c1", body: "<p>hi</p>", unpreviewed: bad }), JSON.stringify(bad).slice(0, 40)).toBeNull();
+    }
+  });
+
+  it("takes a preview out of a message by the address of its page", () => {
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: "https://example.com/" })).toEqual({ type: "message.unpreview", messageId: "m1", url: "https://example.com/" });
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: "" })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: "javascript:alert(1)" })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: "example.com" })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "m1", url: `https://example.com/${"x".repeat(2049)}` })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "m1" })).toBeNull();
+    expect(parse({ type: "message.unpreview", messageId: "", url: "https://example.com/" })).toBeNull();
   });
 });
 
@@ -519,7 +556,7 @@ describe("One live connection per tab outside the open room", () => {
     const welcome: WorkspaceServerFrame = {
       type: "welcome",
       you: { id: "u1", name: "Ada", administrator: true, theme: "dusk" },
-      account: { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
+      account: { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, collapseLongMessages: false, collapseLongMessagesLines: 16, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
     };
     expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(welcome))).toEqual(welcome);
     expect(parseServerFrame<WorkspaceServerFrame>('{"type":7}')).toBeNull();
@@ -621,8 +658,8 @@ describe("Room settings page", () => {
   });
 });
 
-describe("Allow huddles in a room", () => {
-  it("takes whether huddles are allowed in the room, alone or with its other changes, or nothing to change", () => {
+describe("Allow hangs in a room", () => {
+  it("takes whether hangs are allowed in the room, alone or with its other changes, or nothing to change", () => {
     expect(parseRoomChanges({ huddles: false })).toEqual({ huddles: false });
     expect(parseRoomChanges({ kind: "open", huddles: true })).toEqual({ kind: "open", huddles: true });
     expect(parseRoomChanges({ name: "Leads", kind: "closed", memberIds: ["u1"], huddles: false })).toEqual({ name: "Leads", kind: "closed", memberIds: ["u1"], huddles: false });
@@ -630,12 +667,12 @@ describe("Allow huddles in a room", () => {
   });
 
   it("refuses anything but true or false", () => {
-    for (const huddles of [null, 0, 1, "", "false", "off", [], {}]) {
-      expect(parseRoomChanges({ name: "Design", huddles }), JSON.stringify(huddles)).toBe("Huddles must be true or false");
+    for (const hangs of [null, 0, 1, "", "false", "off", [], {}]) {
+      expect(parseRoomChanges({ name: "Design", huddles: hangs }), JSON.stringify(hangs)).toBe("Hangs must be true or false");
     }
   });
 
-  it("takes nothing of huddles for a new room, which starts with them allowed", () => {
+  it("takes nothing of hangs for a new room, which starts with them allowed", () => {
     expect(parseNewRoom({ kind: "open", name: "Design", huddles: false })).not.toHaveProperty("huddles");
   });
 });
@@ -978,7 +1015,24 @@ describe("Warn before notifying a room of six or more (setting)", () => {
   });
 });
 
-describe("Cameras in huddles (setting)", () => {
+describe("Collapse long messages (setting)", () => {
+  it("takes the switch as true or false, beside the other settings, and the lines shown as a whole number from 6 to 60", () => {
+    expect(parseAccountChanges({ settings: { collapseLongMessages: true } })).toEqual({ settings: { collapseLongMessages: true } });
+    expect(parseAccountChanges({ settings: { collapseLongMessages: "yes" } })).toBe("Collapse long messages must be true or false");
+    expect(parseAccountChanges({ collapseLongMessagesLines: 6, settings: { collapseLongMessages: true } })).toEqual({ collapseLongMessagesLines: 6, settings: { collapseLongMessages: true } });
+    expect(parseAccountChanges({ collapseLongMessagesLines: 60 })).toEqual({ collapseLongMessagesLines: 60 });
+    for (const lines of [5, 61, 16.5, "16", null, Number.NaN]) {
+      expect(parseAccountChanges({ collapseLongMessagesLines: lines })).toBe("Lines shown must be a whole number from 6 to 60");
+    }
+  });
+
+  it("knows a number of lines a folded message can show", () => {
+    expect([MIN_COLLAPSED_LINES, DEFAULT_COLLAPSED_LINES, MAX_COLLAPSED_LINES]).toEqual([6, 16, 60]);
+    expect([5, 6, 16, 60, 61, 7.5, "7"].map(isCollapsedLines)).toEqual([false, true, true, true, false, false, false]);
+  });
+});
+
+describe("Cameras in hangs (setting)", () => {
   it("takes Cameras as true or false, beside the other settings", () => {
     expect(parseAccountChanges({ settings: { huddleCameras: false } })).toEqual({ settings: { huddleCameras: false } });
     expect(parseAccountChanges({ settings: { huddleCameras: true, restrictRoomCreation: true } })).toEqual({ settings: { huddleCameras: true, restrictRoomCreation: true } });
@@ -986,7 +1040,7 @@ describe("Cameras in huddles (setting)", () => {
   });
 });
 
-describe("Screen sharing in huddles (setting)", () => {
+describe("Screen sharing in hangs (setting)", () => {
   it("takes Screen sharing as true or false, beside the other settings", () => {
     expect(parseAccountChanges({ settings: { huddleScreens: false } })).toEqual({ settings: { huddleScreens: false } });
     expect(parseAccountChanges({ settings: { huddleScreens: true, huddleCameras: false } })).toEqual({ settings: { huddleScreens: true, huddleCameras: false } });
@@ -994,7 +1048,7 @@ describe("Screen sharing in huddles (setting)", () => {
   });
 });
 
-describe("Video quality in huddles (setting)", () => {
+describe("Video quality in hangs (setting)", () => {
   it("takes Standard, HD or Full HD, beside the settings and the rest", () => {
     for (const huddleVideo of ["standard", "hd", "full-hd"]) expect(parseAccountChanges({ huddleVideo })).toEqual({ huddleVideo });
     expect(parseAccountChanges({ huddleVideo: "full-hd", settings: { huddleCameras: true }, name: "Fernwood" })).toEqual({ huddleVideo: "full-hd", settings: { huddleCameras: true }, name: "Fernwood" });
@@ -1376,6 +1430,11 @@ describe("Edit your profile", () => {
     ["a bio that isn't text", { bio: false }, "Bio must be text"],
     ["a name longer than Ember keeps", { name: "x".repeat(MAX_USER_NAME_LENGTH + 1) }, "Name must be at most 100 characters"],
     ["an email address longer than any deliverable one", { emailAddress: `${"x".repeat(MAX_EMAIL_ADDRESS_LENGTH)}@example.com` }, "Email address must be at most 254 characters"],
+    ["an email address with a display name", { emailAddress: '"Your account is locked" <victim@example.net>' }, EMAIL_ADDRESS_NEEDED],
+    ["an email address with surrounding spaces", { emailAddress: " ada@example.com " }, EMAIL_ADDRESS_NEEDED],
+    ["an email address with a non-ASCII domain", { emailAddress: "ada@bücher.example" }, EMAIL_ADDRESS_NEEDED],
+    ["a word for an email address", { emailAddress: "ada" }, EMAIL_ADDRESS_NEEDED],
+    ["an email address without a domain dot", { emailAddress: "ada@localhost" }, EMAIL_ADDRESS_NEEDED],
     ["a password shorter than first run takes", { password: "1234567" }, PASSWORD_TOO_SHORT],
     ["four emoji, which the field's minlength counts as eight", { password: "🔐🔐🔐🔐" }, PASSWORD_TOO_SHORT],
     ["a password longer than sign-in takes", { password: "x".repeat(MAX_PASSWORD_LENGTH + 1) }, "Password must be at most 72 characters."],
@@ -1661,6 +1720,12 @@ describe("Set up the workspace", () => {
       { name: "Ada", emailAddress: `${"x".repeat(MAX_EMAIL_ADDRESS_LENGTH)}@example.com`, password: "secret words" },
       "Email address must be at most 254 characters",
     ],
+    ["a blank email address", { name: "Ada", emailAddress: "  ", password: "secret words" }, EMAIL_ADDRESS_NEEDED],
+    ["an email address with surrounding spaces", { name: "Ada", emailAddress: " ada@example.com ", password: "secret words" }, EMAIL_ADDRESS_NEEDED],
+    ["an email address with a non-ASCII domain", { name: "Ada", emailAddress: "ada@bücher.example", password: "secret words" }, EMAIL_ADDRESS_NEEDED],
+    ["an email address with a display name", { name: "Ada", emailAddress: '"Your account is locked" <victim@example.net>', password: "secret words" }, EMAIL_ADDRESS_NEEDED],
+    ["a word for an email address", { name: "Ada", emailAddress: "ada", password: "secret words" }, EMAIL_ADDRESS_NEEDED],
+    ["an email address without a domain dot", { name: "Ada", emailAddress: "ada@localhost", password: "secret words" }, EMAIL_ADDRESS_NEEDED],
     ["the AI assistant's name", { name: "Ember", emailAddress: "ada@example.com", password: "secret words" }, NAME_RESERVED],
   ])("refuses %s and says why", (_, body, error) => {
     expect(parseSignUp(body)).toBe(error);

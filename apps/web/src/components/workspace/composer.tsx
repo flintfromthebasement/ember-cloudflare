@@ -1,7 +1,7 @@
-import { lazy, Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { lazy, Suspense, useContext, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { flushSync } from "react-dom";
-import { MAX_FILE_SIZE, THREAD_DELETED, type LinkPreview, type ScheduledMessage } from "@ember/protocol";
-import { hasPreview, linkedUrls, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, writtenBody } from "@ember/richtext/dom";
+import { MAX_FILE_SIZE, MAX_UNPREVIEWED_LINKS, THREAD_DELETED, type LinkPreview, type ScheduledMessage } from "@ember/protocol";
+import { hasPreview, linkedUrls, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, previewedLinks, sameLink, writtenBody } from "@ember/richtext/dom";
 import { AtSign, Microphone, Page, Send, SlashSquare, TextSquare, VideoCamera, XmarkCircle } from "@/components/icons/iconoir";
 import { useNameOf } from "@/hooks/use-directory";
 import type { Scheduling } from "@/hooks/use-room";
@@ -29,7 +29,7 @@ import { ScheduledDialog, ScheduledLine } from "./scheduled-messages";
 import { ShortcutTooltip } from "./shortcut-tooltip";
 import { SnippetDialog } from "./snippet-dialog";
 
-// The clips' recorders, which load with the pages few visits need (pages.ts), whose huddles' cameras they share.
+// The clips' recorders, which load with the pages few visits need (pages.ts), whose hangs' cameras they share.
 const VideoClipDialog = lazy(() => import("./pages").then((pages) => ({ default: pages.VideoClipDialog })));
 const AudioClipRecorder = lazy(() => import("./pages").then((pages) => ({ default: pages.AudioClipRecorder })));
 
@@ -76,7 +76,7 @@ const TOOL = cn(BUTTON, "rounded-[7px] hover:not-active:brightness-85 [@media(ho
 /**
  * Record video clip and Record audio clip, and the line before them, which give way on touch screens, and in a
  * card narrower than the row's eight buttons and its two lines, 292px, or where there's no Run shortcut, as in
- * a huddle's thread, seven buttons and a line: 247px. A line, as the formatting row's, takes 11px, and isn't
+ * a hang's thread, seven buttons and a line: 247px. A line, as the formatting row's, takes 11px, and isn't
  * drawn for fingers, whose row keeps to its buttons, as Slack's apps' does.
  */
 const CLIP_BUTTON = "touch:hidden @max-[18.25rem]:hidden";
@@ -143,8 +143,8 @@ function keepDraft(key: string, body: string | null): boolean {
 
 /**
  * The composers showing each draft, by its key, as what has each look again at what's kept of it. A
- * thread's draft shows twice where its room's huddle is opened over the thread: beside the room, and in
- * the huddle, which alone can be written in while it covers the other.
+ * thread's draft shows twice where its room's hang is opened over the thread: beside the room, and in
+ * the hang, which alone can be written in while it covers the other.
  */
 const showing = new Map<string, Set<() => void>>();
 
@@ -270,11 +270,15 @@ interface DraftPreviews {
   asking: Asking | null;
   /** The links whose previews it has asked for, as `linkedUrls` finds them. */
   asked: Set<string>;
-  /** Whether it has added a preview, so that one taken out of what's written stays out. */
-  added: boolean;
+  /**
+   * The previews it has added, each pasted link's own address, as `linkedUrls` finds it, to that of the page
+   * its preview is of, as `sameLink` writes it: a preview taken out of what's written stays out, and pasting
+   * its link again doesn't bring it back, as in Slack.
+   */
+  added: Map<string, string>;
 }
 
-const noPreviews = (): DraftPreviews => ({ asking: null, asked: new Set(), added: false });
+const noPreviews = (): DraftPreviews => ({ asking: null, asked: new Set(), added: new Map() });
 
 /**
  * A link pasted in the composer gets the preview of the page it goes to below its paragraph, when the
@@ -296,14 +300,17 @@ function useLinkPreviews(opening: number) {
 
   const pasted = async ({ url, insertBelowLink }: PastedLink) => {
     const previews = draft.current;
+    const link = linkedUrls(url)[0] ?? url;
+    // A link whose preview is below it already, or was taken out, gets no other.
+    if (previews.added.has(link)) return;
     previews.asking?.request.abort();
     const request = new AbortController();
-    const asking: Asking = { url: linkedUrls(url)[0] ?? url, request, preview: fetchLinkPreview(url, request.signal).catch(() => null) };
+    const asking: Asking = { url: link, request, preview: fetchLinkPreview(url, request.signal).catch(() => null) };
     previews.asking = asking;
     previews.asked.add(asking.url);
     const preview = await asking.preview;
     if (!preview || request.signal.aborted || asking.sent) return;
-    previews.added = true;
+    previews.added.set(asking.url, sameLink(preview.url));
     const content = previewContent({ href: preview.url, url: preview.image ?? undefined, filename: preview.title, description: preview.description });
     insertBelowLink(content, { attachment: { contentType: OPENGRAPH_EMBED_CONTENT_TYPE } });
   };
@@ -313,7 +320,7 @@ function useLinkPreviews(opening: number) {
     const { asking, asked, added } = draft.current;
     draft.current = noPreviews();
     // Whole addresses, so that a link changed after it was pasted doesn't take the preview of the one pasted.
-    const links = added || hasPreview(body) ? null : linkedUrls(writtenBody(body).plainText);
+    const links = added.size > 0 || hasPreview(body) ? null : linkedUrls(writtenBody(body).plainText);
     if (asking && links?.includes(asking.url)) asking.sent = true;
     else asking?.request.abort();
     if (!links) return;
@@ -321,7 +328,17 @@ function useLinkPreviews(opening: number) {
     void pastedPreview.then((found) => found ?? typedLinkPreview(links, asked)).then((found) => found && addPreview(found));
   };
 
-  return { pasted, sent, dropped };
+  /**
+   * The links whose previews were taken out of `body`, which is about to go: each pasted link's own address
+   * and that of the page its preview was of, for the room not to preview them in it.
+   */
+  const unpreviewedIn = (body: string): string[] => {
+    const shown = new Set(previewedLinks(body));
+    const out = [...draft.current.added].filter(([, page]) => !shown.has(page)).flatMap(([link, page]) => [link, page]);
+    return [...new Set(out)].slice(0, MAX_UNPREVIEWED_LINKS);
+  };
+
+  return { pasted, sent, dropped, unpreviewedIn };
 }
 
 /** The preview of the first of a message's `links` to a web page whose preview wasn't `asked` for as it was pasted. */
@@ -481,9 +498,10 @@ interface Props {
    * Sends a message, its body markup, answering how to add the preview of a link in it that comes once
    * it has gone, `true` when sent without post-send preview updates, null when it didn't go, or a
    * Promise settling to `true` once stored, a refusal reason to show above the card, or `false` when
-   * failed (keeping what's written and its draft intact until stored).
+   * failed (keeping what's written and its draft intact until stored). `unpreviewed`, when there are
+   * some, are the links whose previews were taken out of it, which the room isn't to preview in it.
    */
-  onSend: (body: string, alsoSend: boolean) => AddPreview | true | null | Promise<boolean | string>;
+  onSend: (body: string, alsoSend: boolean, unpreviewed?: string[]) => AddPreview | true | null | Promise<boolean | string>;
   /** Sends files, each as a message of its own, before the message written with them. */
   onSendFiles: (files: File[], alsoSend: boolean) => void;
   onTyping?: (active: boolean) => void;
@@ -560,10 +578,10 @@ export function Composer({
   disabled,
   deferEditor = false,
   threadId,
-  defaultAlsoSend = false,
   posts = false,
   placeholder: givenPlaceholder,
   files = true,
+  defaultAlsoSend = false,
   onSend,
   onSendFiles,
   onTyping = ignoreTyping,
@@ -627,7 +645,20 @@ export function Composer({
   // Whether the editor can be written in, which Emoji and Mention someone wait for, since what they wrote before
   // would be lost.
   const [editorReady, setEditorReady] = useState(false);
+  const fileInputId = useId();
   const fileField = useRef<HTMLInputElement>(null);
+  // Runs after the event so browser/user-event post-dialog focus on the input doesn't overwrite it.
+  const returnFocusAfterPicker = () => {
+    if (!hasTouchKeyboard()) queueMicrotask(() => editor.current?.focus());
+  };
+  useEffect(() => {
+    const field = fileField.current;
+    if (!field) return;
+    // Native cancel fires when the file picker is dismissed; React doesn't wire onCancel on <input>.
+    const onCancel = () => returnFocusAfterPicker();
+    field.addEventListener("cancel", onCancel);
+    return () => field.removeEventListener("cancel", onCancel);
+  }, []);
   const videoClipButton = useRef<HTMLButtonElement>(null);
   // Whether the editor was blank when it last changed, so emptying it tells the room you've stopped once.
   const wasBlank = useRef(!draft);
@@ -661,7 +692,7 @@ export function Composer({
     keep(body);
   };
 
-  // Another composer of this draft has gone, as a thread's in its huddle goes from over the thread's own,
+  // Another composer of this draft has gone, as a thread's in its hang goes from over the thread's own,
   // beside its room. Where it left the draft other than this one has it, what it left is what's written
   // here: the editor opens again with it, as it opened with the draft it found. It may have put drafts
   // aside, or opened them, too.
@@ -761,7 +792,9 @@ export function Composer({
     if (!written) return;
     if (body !== null) {
       // One the room won't take, as when it's too long, stays to be cut down.
-      const sent = onSend(body, sendAlso);
+      // With the links whose previews were taken out of it, when there are some.
+      const unpreviewed = linkPreviews.unpreviewedIn(body);
+      const sent = unpreviewed.length > 0 ? onSend(body, sendAlso, unpreviewed) : onSend(body, sendAlso);
       if (!sent) return;
       if (sent instanceof Promise) {
         // Cancel any in-flight link preview for this message so a late embed cannot alter editor markup before send resolves.
@@ -1130,23 +1163,28 @@ export function Composer({
             </Suspense>
           </div>
           <div className="flex flex-none items-center gap-0.5 @max-[34.625rem]:flex-wrap">
-            {/* Upload from your computer's, and Cmd or Ctrl+O's, file picker. */}
+            {/* Upload from your computer's, and Cmd or Ctrl+O's, file picker (kept in layout rather than display:none for standalone PWAs). */}
             <input
+              id={fileInputId}
               ref={fileField}
               type="file"
               multiple
-              hidden
               disabled={disabled}
+              tabIndex={-1}
+              aria-hidden="true"
+              className="sr-only"
+              style={{ opacity: 0 }}
               onChange={(event) => {
                 picked.add(event.target.files ?? []);
                 // So picking the same file again is a change.
                 event.target.value = "";
+                returnFocusAfterPicker();
               }}
             />
             {files && (
             <AttachMenu
               disabled={disabled}
-              onUpload={() => fileField.current?.click()}
+              fileInputId={fileInputId}
               onSnippet={() => setWritingSnippet(true)}
               onRecordClip={clips ? setRecordingClip : undefined}
               clipsInRow={() => shownInRow(videoClipButton.current)}
@@ -1237,7 +1275,7 @@ export function Composer({
             {/* For fingers, the box sits far enough into its label for a fingertip on it to land on the label. Where
                 the buttons would leave the label too little room, it takes a line of its own above them, with its
                 box over the middle of +: under 34.625rem, with the clips' two more, the lines and Schedule for
-                later's chevron, as in a thread beside its room, and a huddle's, which leaves room for fingers'
+                later's chevron, as in a thread beside its room, and a hang's, which leaves room for fingers'
                 bigger buttons too, as on a phone held upright. A button added to the row takes room from the
                 label, so this grows with it, as for Manage drafts, whose room is kept while it isn't there, so the
                 label doesn't move as it comes. */}

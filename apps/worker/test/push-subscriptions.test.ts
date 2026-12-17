@@ -322,7 +322,7 @@ describe("Push subscriptions page", () => {
       const { title, options } = JSON.parse(await browser.open(pushed[i]!.body)) as { title: string; options: { body: string } };
       expect({ title, options }).toEqual({
         title: "Ember Test",
-        options: { body: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/), icon: "/account/logo", data: { path: `${origin}${PUSH_SUBSCRIPTIONS_PATH}`, badge: 2 } },
+        options: { body: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/), icon: "/app-icon", data: { path: `${origin}${PUSH_SUBSCRIPTIONS_PATH}`, badge: 2 } },
       });
       bodies.push(options.body);
     }

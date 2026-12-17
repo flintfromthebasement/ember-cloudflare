@@ -16,6 +16,15 @@ const recordedImages = Object.fromEntries(
 // does, each a quarter of a second of scrypt, and a runner can take twice as long as it usually does.
 const TEST_TIMEOUT_MS = 15_000;
 
+const TEST_MEMBER_BADGES = JSON.stringify({
+  issuer: "https://id.example.com",
+  team: { label: "Crew", tone: "blue", subjects: ["4999"] },
+  badges: [
+    { label: "Gold", tone: "amber", groups: ["badge-gold"] },
+    { label: "Silver", tone: "gray", groups: ["badge-silver"] },
+  ],
+});
+
 const backend = (name: "do-sqlite" | "d1") => ({
   extends: true as const,
   test: { name, include: ["test/**/*.test.ts"], setupFiles: ["./test/waits.ts", ...(name === "d1" ? ["./test/apply-migrations.ts"] : [])], testTimeout: TEST_TIMEOUT_MS },
@@ -29,6 +38,11 @@ const backend = (name: "do-sqlite" | "d1") => ({
           EMBER_GUEST_SIGN_IN: "true",
           // No models file but the one Ember shipped with, unless a test serves one (assistant/offered.ts).
           EMBER_MODELS_URL: "",
+          // The workspace's logo as the app's icon, unless a test names a deployment's own (app-icon.test.ts).
+          EMBER_APP_ICONS: "",
+          // Badges for groups no other test's people are in, so only the badge tests' people have one
+          // (sso.test.ts), whatever the deployment's wrangler.jsonc gives.
+          EMBER_MEMBER_BADGES: TEST_MEMBER_BADGES,
           // The deploy's setup token, which test/support.ts's `api` sends to set Ember up.
           EMBER_SETUP_TOKEN: "fedcba9876543210".repeat(4),
           // The test keys the recorded push was signed with (test/fixtures/README.md), so push is on
@@ -57,6 +71,8 @@ const nodeHost = {
         STORAGE_BACKEND: "d1",
         EMBER_GUEST_SIGN_IN: "true",
         EMBER_MODELS_URL: "",
+        EMBER_APP_ICONS: "",
+        EMBER_MEMBER_BADGES: TEST_MEMBER_BADGES,
         EMBER_SETUP_TOKEN: "fedcba9876543210".repeat(4),
         VAPID_PUBLIC_KEY: "BEYXTBB5_jNhNzXDmx5KEU55Vbbd-u--Lk9rM5OFQvUkPIBwZJ9QzAq0zdEzFw6yTV8cTriz_qYBVicY02_VxTQ=",
         VAPID_PRIVATE_KEY: "qfXLHghuG1rSHZUVo9SscNRI-0EIHRbIrfeGCqbAwak=",

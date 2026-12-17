@@ -35,6 +35,8 @@ export interface MemberElsewhere {
   emailVerified?: boolean;
   subscribed: boolean;
   letInBy?: SignInRules;
+  /** The groups a single sign-on provider's groups claim lists them in, which their badge goes by, or null when it doesn't say. */
+  groups?: string[] | null;
 }
 
 /** Whether `a` and `b` let in the same people: those the same app signs in, and everyone, or those in the same groups at the same claim. */
@@ -170,5 +172,6 @@ export function memberOf(provider: SsoProvider, claims: Claims): MemberElsewhere
     emailVerified: emailAddress !== null && (claims.email_verified === true || claims.email_verified === "true"),
     subscribed: isAllowed(provider, claims),
     letInBy: { clientId: provider.clientId, allowedGroups: provider.allowedGroups, groupsClaim: provider.groupsClaim },
+    groups: claims[provider.groupsClaim] === undefined ? null : groupsOf(claims, provider.groupsClaim),
   };
 }

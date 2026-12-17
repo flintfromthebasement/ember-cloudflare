@@ -20,7 +20,7 @@ import {
   type MentionCard,
 } from "./mentions";
 import { plainParagraphLines } from "./plain-paragraph";
-import { hasPreview } from "./previews";
+import { hasPreview, previewedLinks, withoutPreview } from "./previews";
 import { canonicalize } from "./render";
 import { writtenRooms } from "./room-mentions";
 import { chompNewlines, isBlank } from "./ruby";
@@ -137,5 +137,7 @@ export function withParser(parse: HtmlParser) {
     autoLink: (html: string) => autoLink(parse, html),
     displayBody: (html: string, plainText: string, host: string) => displayBody(parse, html, plainText, host),
     hasPreview: (markup: string) => hasPreview(parse, markup),
+    previewedLinks: (markup: string) => previewedLinks(parse, markup),
+    withoutPreview: (markup: string, url: string) => withoutPreview(parse, markup, url),
   };
 }

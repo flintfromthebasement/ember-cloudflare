@@ -278,6 +278,8 @@ const account = (memberful: Partial<Pick<Account, "memberfulJoin" | "memberfulSi
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
   joinMessages: true,
+  collapseLongMessages: false,
+  collapseLongMessagesLines: 16,
   logo: null,
   customDomain: null,
   joinLink: true,
@@ -544,7 +546,10 @@ describe("Sign in with Memberful", () => {
       await setUpWithMemberful({ membersOnly: false });
       await joinAsGrace();
       fakeMemberful(gracesAccount);
+      const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
       expect(locationOf(await signInWithMemberful())).toBe(backToSignIn("taken"));
+      // Memberful's page doesn't say the address is verified, so nothing tried to link by it.
+      expect(warnings).toHaveBeenCalledWith(expect.stringContaining("as Memberful didn't say the address was verified, so linking by it wasn't tried"));
       expect((await signInWithPassword({ emailAddress: grace.emailAddress, password: grace.password })).status).toBe(201);
       expect(await identities()).toEqual([]);
     });

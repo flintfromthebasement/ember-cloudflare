@@ -32,15 +32,45 @@ function expectEmbersIcons() {
 }
 
 describe("Workspace logo", () => {
-  it("keeps the deployment's own icons whatever the logo", () => {
+  it("makes the workspace's logo each of the page's icons, its small variant, and Apple touch icon", () => {
+    const { unmount } = renderHook(() => useAccountLogo(LOGO));
+    for (const icon of [pngIcon(), svgIcon()]) {
+      expect(icon).toHaveAttribute("href", `${LOGO}&size=small`);
+      expect(icon).toHaveAttribute("type", "image/png");
+      expect(icon).not.toHaveAttribute("sizes");
+    }
+    expect(touchIcon()).toHaveAttribute("href", LOGO);
+    unmount();
+    expectEmbersIcons();
+  });
+
+  it("follows the logo as it changes, keeping Ember's icons while there's none", () => {
     const { rerender, unmount } = renderHook(({ logo }) => useAccountLogo(logo), { initialProps: { logo: null as string | null } });
     expectEmbersIcons();
     rerender({ logo: LOGO });
-    expectEmbersIcons();
+    expect(pngIcon()).toHaveAttribute("href", `${LOGO}&size=small`);
     rerender({ logo: "/account/logo?v=20261017130000" });
+    expect(pngIcon()).toHaveAttribute("href", "/account/logo?v=20261017130000&size=small");
+    expect(svgIcon()).toHaveAttribute("href", "/account/logo?v=20261017130000&size=small");
+    expect(touchIcon()).toHaveAttribute("href", "/account/logo?v=20261017130000");
+    rerender({ logo: null });
     expectEmbersIcons();
     unmount();
-    expectEmbersIcons();
+  });
+});
+
+describe("App icon", () => {
+  it("leaves the icons marked as the app's own alone, following the logo with the rest", () => {
+    document.head.insertAdjacentHTML("beforeend", '<link rel="icon" type="image/png" href="/app-icon?size=small" data-app-icon><link rel="apple-touch-icon" href="/app-icon?size=touch" data-app-icon>');
+    const appIcon = () => document.head.querySelector('link[rel="icon"][data-app-icon]')!;
+    const appTouchIcon = () => document.head.querySelector('link[rel="apple-touch-icon"][data-app-icon]')!;
+    const { unmount } = renderHook(() => useAccountLogo(LOGO));
+    expect(appIcon()).toHaveAttribute("href", "/app-icon?size=small");
+    expect(appTouchIcon()).toHaveAttribute("href", "/app-icon?size=touch");
+    expect(pngIcon()).toHaveAttribute("href", `${LOGO}&size=small`);
+    expect(touchIcon()).toHaveAttribute("href", LOGO);
+    unmount();
+    expect(appIcon()).toHaveAttribute("href", "/app-icon?size=small");
   });
 });
 

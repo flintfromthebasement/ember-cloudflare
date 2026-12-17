@@ -456,6 +456,29 @@ export function parsePublicOrigin(raw: string): string {
   return parsed.origin;
 }
 
+/**
+ * localhost, its subdomains and the loopback addresses, as a URL gives its hostname: where the Worker
+ * counts itself on this computer (apps/worker/src/loopback.ts), which nobody else can reach.
+ */
+const LOOPBACK_HOSTNAME_RE = /^(?:(?:.+\.)?localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
+
+/** Whether `url` is at localhost or a loopback address; null, for an address that doesn't parse, isn't. */
+function isLoopbackUrl(url: URL | null): boolean {
+  return url !== null && LOOPBACK_HOSTNAME_RE.test(url.hostname);
+}
+
+/**
+ * Whether Ember answers a request for `url`. Without a public origin, its address is the host each
+ * request names: where the links in its emails point and, at localhost, what it counts as this computer.
+ * So it answers then only at localhost, as `wrangler dev` does, and no request can name it another host.
+ */
+function isAnsweredAt(url: URL, urlContext: RequestUrlContext): boolean {
+  return urlContext.publicOrigin !== undefined || isLoopbackUrl(url);
+}
+
+/** What a request for any other host is told, with 421 Misdirected Request. */
+const MISDIRECTED = "Ember answers only at localhost until PUBLIC_ORIGIN gives the address it's reached at.\n";
+
 function joinedHeaderValue(value: string | string[] | undefined): string | null {
   if (value === undefined) {
     return null;
@@ -721,6 +744,26 @@ function selectTrustedForwardedIp(
   return leftmostTrusted;
 }
 
+/**
+ * The hops listed in the header CLIENT_IP_HEADER names, nearest the client first: a list such as
+ * X-Forwarded-For's, or Forwarded's `for` nodes. Null for Forwarded that doesn't parse.
+ */
+function configuredClientIpHops(headers: Headers, clientIpHeaderName: string): string[] | null {
+  let raw: string | null;
+  try {
+    raw = headers.get(clientIpHeaderName);
+  } catch {
+    return [];
+  }
+  if (raw === null || raw.trim().length === 0) {
+    return [];
+  }
+  if (clientIpHeaderName.toLowerCase() !== "forwarded") {
+    return raw.split(",");
+  }
+  return parseForwardedElements(raw)?.map((elem) => elem.get("for") ?? "") ?? null;
+}
+
 function resolveClientIpHeaderName(env: Record<string, unknown>): string {
   const raw = env["CLIENT_IP_HEADER"];
   if (typeof raw === "string") {
@@ -951,18 +994,24 @@ function buildHeadersFromIncoming(
   }
 
   if (hasExplicitClientIpHeader) {
-    let existing: string | null = null;
-    try {
-      existing = headers.get(clientIpHeaderName);
-    } catch {
-      existing = null;
+    // The Worker reads the header's first address, which in a list a proxy appends to, such as
+    // X-Forwarded-For, is the client's own: pass on only the one found right-to-left past trusted
+    // hops. Malformed Forwarded is refused, as below, rather than read as the proxy's address.
+    const hops = configuredClientIpHops(headers, clientIpHeaderName);
+    if (hops === null) {
+      return { ok: false };
     }
-    const first = existing?.split(",")[0]?.trim() ?? "";
-    if (first.length === 0 && peerIp !== null) {
+    const clientIp = selectTrustedForwardedIp(hops, proxyMatcher) ?? peerIp;
+    try {
+      headers.delete(clientIpHeaderName);
+    } catch {
+      // Ignore malformed custom header name.
+    }
+    if (clientIp !== null) {
       try {
-        headers.set(clientIpHeaderName, peerIp);
+        headers.set(clientIpHeaderName, clientIp);
       } catch {
-        headers.set("CF-Connecting-IP", peerIp);
+        headers.set("CF-Connecting-IP", clientIp);
       }
     }
     return { ok: true, headers };
@@ -1660,6 +1709,13 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
   const ownsHost = options?.host === undefined;
   const publicOrigin =
     options?.publicOrigin !== undefined ? parsePublicOrigin(options.publicOrigin) : undefined;
+  // Without one, Ember answers only requests naming localhost (`isAnsweredAt`), and counts them as
+  // from this computer: listening where other computers reach it, it would count theirs so too.
+  if (publicOrigin === undefined && !isLoopbackUrl(URL.parse(`http://${formatHostForUrl(hostname)}`))) {
+    throw new TypeError(
+      `Ember needs a publicOrigin (PUBLIC_ORIGIN), the address it's reached at, to listen on ${hostname}: without one it answers only at localhost.`,
+    );
+  }
   const proxyMatcher = createTrustedProxyMatcher(options?.trustProxy);
 
   const assetsDir = options?.assetsDir;
@@ -1705,10 +1761,17 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
 
   const pendingUpgradeSockets = new Set<Duplex>();
   const upgradeExtraHeaders = new WeakMap<IncomingMessage, string[]>();
+  // The subprotocol each upgrade's Worker answered with. Left to itself, ws would pick the first the
+  // client offered, which the Worker never agreed to speak.
+  const upgradeProtocols = new WeakMap<IncomingMessage, string>();
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: WS_MAX_PAYLOAD_BYTES,
     perMessageDeflate: false,
+    handleProtocols: (offered: Set<string>, upgradeReq: IncomingMessage) => {
+      const picked = upgradeProtocols.get(upgradeReq);
+      return picked !== undefined && offered.has(picked) ? picked : false;
+    },
   });
 
   wss.on("headers", (headers: string[], upgradeReq: IncomingMessage) => {
@@ -1793,6 +1856,14 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
           res.setHeader("content-length", "11");
           res.setHeader("connection", "close");
           res.end(method === "HEAD" ? undefined : "Bad Request");
+          return;
+        }
+        if (!isAnsweredAt(parsed.url, incoming.urlContext)) {
+          res.statusCode = 421;
+          res.setHeader("content-type", "text/plain; charset=utf-8");
+          res.setHeader("content-length", String(Buffer.byteLength(MISDIRECTED)));
+          res.setHeader("connection", "close");
+          res.end(method === "HEAD" ? undefined : MISDIRECTED);
           return;
         }
 
@@ -1899,6 +1970,10 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
           writeRawStatusToSocket(socket, 400, "Bad Request");
           return;
         }
+        if (!isAnsweredAt(parsed.url, incoming.urlContext)) {
+          writeRawStatusToSocket(socket, 421, MISDIRECTED);
+          return;
+        }
 
         const builtHeaders = buildHeadersFromIncoming(
           req,
@@ -1974,8 +2049,10 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
         }
 
         let extraLines: string[];
+        let pickedProtocol: string | undefined;
         try {
           extraLines = extractExtraUpgradeHeaders(response);
+          pickedProtocol = response.headers.get("sec-websocket-protocol")?.trim();
         } catch {
           if (getNodeWebSocketAcceptMode(clientWs) !== "bridge") {
             abortOrphanedNodeWebSocket(clientWs);
@@ -2003,6 +2080,9 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
 
         if (extraLines.length > 0) {
           upgradeExtraHeaders.set(req, extraLines);
+        }
+        if (pickedProtocol) {
+          upgradeProtocols.set(req, pickedProtocol);
         }
 
         pendingUpgradeSockets.delete(socket);

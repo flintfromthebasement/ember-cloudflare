@@ -1,7 +1,7 @@
-import { createElement, useContext, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, createElement, useContext, useState, type ComponentProps, type ReactNode } from "react";
 import { isAppPage, type RoomId, type User, type UserId } from "@ember/protocol";
 import { displayBody, PRIVATE_ROOM_NAME, type DisplayElement, type DisplayNode, type DisplayPreview } from "@ember/richtext/dom";
-import { Lock } from "@/components/icons/iconoir";
+import { Lock, Xmark } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
 import { mentionedPerson, PeopleContext } from "@/hooks/use-directory";
 import { usePersonCard } from "@/hooks/use-person-card";
@@ -17,6 +17,12 @@ const PROP_NAMES: Record<string, string> = { datetime: "dateTime", "xml:lang": "
 
 /** Elements whose whitespace the browser doesn't show, which React won't put in them. */
 const TABLE_PARTS = new Set(["table", "thead", "tbody", "tfoot", "tr"]);
+
+/**
+ * Takes a message's preview of a page out, given its address, as Slack's x on a preview does, for whoever
+ * can edit the message: null where nobody here can, as for a message not yet sent, or shown elsewhere.
+ */
+export const PreviewRemoval = createContext<((href: string) => void) | null>(null);
 
 /** What a mention of someone no one knows shows. */
 export const UNKNOWN_PERSON = "☒";
@@ -59,6 +65,32 @@ export function MessageBody({ nodes, mentions, emoji = false, trailing, classNam
   if (trailing !== undefined && !inLastParagraph) children.push(trailing);
   return createElement("div", { dir: "auto", className: cn("message-content", emoji && "text-[2.4em] leading-[1.4]", className) }, ...children);
 }
+
+/**
+ * `nodes` apart from their link previews, wherever they are in it, as a long message folds its text but
+ * not its previews (`LongMessage`): what's left of the text, without an element that held nothing but
+ * previews, then the previews, in order.
+ */
+export function previewsApart(nodes: readonly DisplayNode[]): { text: DisplayNode[]; previews: DisplayPreview[] } {
+  const previews: DisplayPreview[] = [];
+  const textOf = (nodes: readonly DisplayNode[]): DisplayNode[] =>
+    nodes.flatMap((node): DisplayNode[] => {
+      if (node.kind === "preview") {
+        previews.push(node);
+        return [];
+      }
+      if (node.kind !== "element") return [node];
+      const before = previews.length;
+      const children = textOf(node.children);
+      // An element left holding only spaces and line breaks held only the previews taken out of it.
+      if (previews.length > before && children.every(isBlank)) return [];
+      return [{ ...node, children }];
+    });
+  return { text: textOf(nodes), previews };
+}
+
+/** Whether a node shows nothing: spaces, or a line break. */
+const isBlank = (node: DisplayNode) => (node.kind === "text" && node.value.trim() === "") || (node.kind === "element" && node.name === "br");
 
 /** `node` as React draws it, with `trailing` after its text, inside a link if `inLink`, and the `matches` in its text marked. */
 function nodeOf(node: DisplayNode, mentions: User[], trailing?: ReactNode, inLink = false, matches: Matches | null = null): ReactNode {
@@ -145,17 +177,32 @@ function RoomMention({ roomId, inLink }: { roomId: RoomId; inLink: boolean }) {
 function LinkPreview({ preview, mentions, inLink }: { preview: DisplayPreview; mentions: User[]; inLink: boolean }) {
   const linked = preview.href !== undefined && !inLink;
   const title = preview.title.map((node) => nodeOf(node, mentions, undefined, inLink || linked));
+  const remove = useContext(PreviewRemoval);
+  const removable = remove !== null && preview.href !== undefined && !inLink;
   const described = preview.description.length > 0;
   const page = preview.href === undefined ? undefined : pageOf(preview.href);
   return (
     <div
+      data-link-preview
       className={cn(
-        "@container relative mt-1 mb-1.5 flex w-[716px] max-w-full overflow-clip rounded-[12px] border bg-background whitespace-normal",
+        "group/preview @container relative mt-1 mb-1.5 flex w-[716px] max-w-full overflow-clip rounded-[12px] border bg-background whitespace-normal",
         described ? "h-[108px]" : "h-[82px]",
         linked && "transition-[border-color,box-shadow] duration-75 hover:border-message-muted/45 hover:shadow-xs",
       )}
     >
-      <div className={cn("flex min-w-0 grow flex-col justify-center p-3", preview.image !== undefined && "border-e")}>
+      {/* Shown on hover with a mouse, and always on touch screens, which have none. */}
+      {removable && (
+        <button
+          type="button"
+          aria-label="Remove preview"
+          title="Remove preview"
+          onClick={() => remove(preview.href!)}
+          className="absolute end-1 top-1 z-10 grid size-8 cursor-pointer place-items-center rounded-[9px] bg-background/80 text-muted-foreground opacity-0 group-hover/preview:opacity-100 hover:bg-hover hover:text-foreground focus-visible:opacity-100 touch:size-11 touch:opacity-100"
+        >
+          <Xmark className="size-4" />
+        </button>
+      )}
+      <div className={cn("flex min-w-0 grow flex-col justify-center p-3", preview.image !== undefined ? "border-e" : removable && "pe-10 touch:pe-12")}>
         <div className="mb-1 truncate text-[15px] leading-[1.25] font-bold text-message-ink @max-[475px]:line-clamp-2 @max-[475px]:whitespace-normal">
           {linked
             ? createElement(MessageLink, { href: preview.href, className: "text-message-ink no-underline filter-none after:absolute after:inset-0" }, ...title)
