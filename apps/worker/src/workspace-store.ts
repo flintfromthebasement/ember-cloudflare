@@ -2386,9 +2386,10 @@ export const ORIGINAL_ROOM = `SELECT id FROM rooms ORDER BY created_at, id LIMIT
 
 /**
  * The room @ember welcomes the people who join in: the workspace's first room (`ORIGINAL_ROOM`), while
- * it's open to everyone, as joining puts them in it, and @ember is in it.
+ * it's open to everyone, as joining puts them in it, it isn't a posts room, whose feed has no place for a
+ * welcome, and @ember is in it.
  */
-const WELCOME_ROOM = `SELECT id FROM rooms WHERE id = (${ORIGINAL_ROOM}) AND kind = 'open'
+const WELCOME_ROOM = `SELECT id FROM rooms WHERE id = (${ORIGINAL_ROOM}) AND kind = 'open' AND posts = 0
   AND EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = rooms.id AND memberships.user_id = '${ASSISTANT_ID}')`;
 
 /**
@@ -2802,11 +2803,12 @@ const RETRY_DOUBLINGS = 10;
 /**
  * Which of the join lines a JSON array ?2 lists, each `[user id, when they joined]`, room ?1 is still to
  * show: whoever joined is still in the room by the membership the line was queued with, and still active,
- * as they aren't once they're banned. Read through the memberships' primary key.
+ * as they aren't once they're banned, and the room isn't a posts room now, as it may have become one
+ * since the line was queued. Read through the memberships' primary key.
  */
 const STANDING_JOIN_LINES = `SELECT memberships.user_id AS userId, memberships.created_at AS joinedAt
   FROM memberships JOIN users ON users.id = memberships.user_id
-  WHERE memberships.room_id = ?1 AND users.status = ${ACTIVE}
+  WHERE memberships.room_id = ?1 AND users.status = ${ACTIVE} AND EXISTS (SELECT 1 FROM rooms WHERE rooms.id = ?1 AND rooms.posts = 0)
     AND (memberships.user_id, memberships.created_at) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?2))`;
 
 /** The join lines due by ?1, those due longest first, up to ?2, each with its joiner's name as it is now. */
@@ -4469,9 +4471,10 @@ const GRANT_ROOM_TO_USERS = `INSERT INTO memberships (room_id, user_id, created_
  * Whether someone just put in a room is to have a join line there (`Message.joined`), as Slack says who
  * joins a channel: an active person, not a bot, an AI agent or a guest, in a room that isn't a DM, while
  * ?4 says every room shows them, as Show a message when people join rooms does, or else in a private
- * room, or an open one of `JOIN_LINE_ROOM_SIZE` people or fewer, which counts no further.
+ * room, or an open one of `JOIN_LINE_ROOM_SIZE` people or fewer, which counts no further. A posts room
+ * shows none, as every message there is a post.
  */
-const SHOWS_JOIN_LINE = `users.status = ${ACTIVE} AND users.role <> ${BOT} AND users.guest = 0 AND rooms.kind <> 'direct'
+const SHOWS_JOIN_LINE = `users.status = ${ACTIVE} AND users.role <> ${BOT} AND users.guest = 0 AND rooms.kind <> 'direct' AND rooms.posts = 0
   AND (?4 OR rooms.kind = 'closed' OR (SELECT 1 FROM memberships AS everyone WHERE everyone.room_id = rooms.id LIMIT 1 OFFSET ${JOIN_LINE_ROOM_SIZE}) IS NULL)`;
 
 /** Queues the join lines, due at ?3, of newcomer ?1 in the rooms they were put in at ?2 (`SHOWS_JOIN_LINE`). */
