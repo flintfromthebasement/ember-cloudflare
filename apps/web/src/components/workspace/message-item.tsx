@@ -19,7 +19,7 @@ import { BotCards } from "./bot-card";
 import { HangShown, HangSummary, HangTile, HangTitle, isLive } from "./hang-message";
 import { LongMessage } from "./long-message";
 import { MessageActionsMenu, type MessageActionsHandle } from "./message-actions-menu";
-import { MessageBody, shownBody } from "./message-body";
+import { MessageBody, previewsApart, shownBody } from "./message-body";
 import { MessageBoosts } from "./message-boosts";
 import { FixedMessageEditor, MessageEditor, type MessageEditorHandle } from "./message-editor";
 import { matchesIn, SearchMarks } from "./search-marks";
@@ -366,7 +366,10 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   const collapsedLines = useCollapsedLines();
   const marks = useContext(SearchMarks);
   const marked = useMemo(() => marks !== null && shown !== null && matchesIn(shown, marks).size > 0, [marks, shown]);
-  const foldsAfter = allEmoji || marked ? null : collapsedLines;
+  // Its link previews show whole under the folded text, and don't count toward its length. A message
+  // that's only previews has nothing to fold.
+  const apart = useMemo(() => previewsApart(shown ?? []), [shown]);
+  const foldsAfter = allEmoji || marked || apart.text.length === 0 ? null : collapsedLines;
   // A reply says where it's from, or where else it went, under its author's name, so it never follows on
   // without one.
   const context = message.parentId !== undefined && (!thread || message.alsoSent) && <ReplyContext message={message} thread={thread} />;
@@ -481,7 +484,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
               shows its file in place of its text, and its upload's
               card until the room has it, a hang's message what it says of its hang, and a join line
               that its author joined. Long text folds behind Show more where the workspace has it fold
-              (`LongMessage`), its cards, reactions and thread's summary showing under it as ever. A bot's
+              (`LongMessage`), its link previews, cards, reactions and thread's summary showing under it. A bot's
               cards follow, with no text before them where it sent none. */}
           {upload ? (
             <div className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}>
@@ -507,9 +510,12 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
                 className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}
               />
             ) : (
-              <LongMessage lines={foldsAfter} opened={focused} className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}>
-                <MessageBody nodes={shown} mentions={message.mentions} trailing={(threaded && edited) || undefined} />
-              </LongMessage>
+              <>
+                <LongMessage lines={foldsAfter} opened={focused} className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}>
+                  <MessageBody nodes={apart.text} mentions={message.mentions} trailing={(threaded && edited) || undefined} />
+                </LongMessage>
+                {apart.previews.length > 0 && <MessageBody nodes={apart.previews} mentions={message.mentions} className={threaded ? "col-start-1" : "touch:pr-8"} />}
+              </>
             ))
           )}
 

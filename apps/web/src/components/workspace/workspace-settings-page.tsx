@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  DEFAULT_COLLAPSED_LINES,
   JOIN_LINE_ROOM_SIZE,
   LOGO_TOO_LARGE,
   MAX_ACCOUNT_NAME_LENGTH,
@@ -7,6 +8,7 @@ import {
   MAX_LOGO_SIZE,
   MAX_TAGLINE_LENGTH,
   MIN_COLLAPSED_LINES,
+  isCollapsedLines,
   type Account,
   type AccountChanges,
   type AccountSettings,
@@ -213,6 +215,10 @@ export function WorkspaceSettingsPage({
   const account = useAccount();
   const name = typedName ?? account.name;
   const tagline = typedTagline ?? account.tagline;
+  // Whether long messages fold, as the switch is now, and how many lines they show, as the workspace has
+  // it, which an older Worker, as while Ember updates, tells of neither.
+  const collapseOn = collapsing ?? account.collapseLongMessages === true;
+  const collapsedLines = isCollapsedLines(account.collapseLongMessagesLines) ? account.collapseLongMessagesLines : DEFAULT_COLLAPSED_LINES;
   const people = useContext(PeopleContext);
   // The people as they are now, for answers that come later.
   const peopleNow = useRef(people);
@@ -313,7 +319,8 @@ export function WorkspaceSettingsPage({
     };
     changeAccount({
       ...sent,
-      ...(lines !== null && { collapseLongMessagesLines: Number(lines) }),
+      // Lines shown goes only while it shows, with the switch on.
+      ...(lines !== null && collapseOn && { collapseLongMessagesLines: Number(lines) }),
       ...(Object.keys(moved).length > 0 && { settings: moved }),
     }).then(
       (account) => {
@@ -624,14 +631,18 @@ export function WorkspaceSettingsPage({
                         </p>
                       </div>
                       <Switch
-                        checked={collapsing ?? account.collapseLongMessages}
-                        onCheckedChange={setCollapsing}
+                        checked={collapseOn}
+                        onCheckedChange={(on) => {
+                          setCollapsing(on);
+                          // Turned off, what's typed in Lines shown goes with the field.
+                          if (!on) setTypedLines(null);
+                        }}
                         aria-label={COLLAPSE_LONG_MESSAGES}
                         aria-describedby="long-message-description"
                       />
                     </div>
                     {/* How many lines show, while long messages fold. */}
-                    {(collapsing ?? account.collapseLongMessages) && (
+                    {collapseOn && (
                       <div className="flex items-center gap-x-[1ch]">
                         <div className="min-w-0 flex-1 text-start">
                           <label htmlFor="collapsed_lines">{COLLAPSED_LINES}</label>
@@ -648,7 +659,7 @@ export function WorkspaceSettingsPage({
                           max={MAX_COLLAPSED_LINES}
                           step={1}
                           aria-describedby="collapsed-lines-description"
-                          value={typedLines ?? account.collapseLongMessagesLines}
+                          value={typedLines ?? collapsedLines}
                           onChange={(event) => setTypedLines(event.target.value)}
                           className={cn(FIELD_INPUT, "w-[5.5rem] flex-none")}
                         />

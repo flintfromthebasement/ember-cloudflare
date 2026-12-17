@@ -39,7 +39,7 @@ interface Props {
  * reach the message itself, as a tap on it may do something of its own, and the timeline lets it grow
  * and shrink from its top, as it does an editor. Folding it again brings its top back into view, where
  * it had scrolled away. Folded, its text is all there to select, copy and find, and a link the keyboard
- * reaches in what's folded away opens it.
+ * reaches in what's folded away, or a match the browser's Find scrolls to there, opens it.
  */
 export function LongMessage({ lines, opened, className, children }: Props) {
   const clip = useRef<HTMLDivElement>(null);
@@ -76,6 +76,8 @@ export function LongMessage({ lines, opened, className, children }: Props) {
   useEffect(() => {
     if (open || !folding.current) return;
     folding.current = false;
+    // Folded, it starts at its top, wherever it was scrolled to while it was open.
+    clip.current!.scrollTop = 0;
     const frame = requestAnimationFrame(() => clip.current?.closest("article")?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
     return () => cancelAnimationFrame(frame);
   }, [open]);
@@ -99,6 +101,8 @@ export function LongMessage({ lines, opened, className, children }: Props) {
         // Something focused where it's folded away, as a link the keyboard reaches, which the browser may
         // have scrolled the fold to show, opens it, so it shows where it is.
         onFocus={(event) => folded && foldsAway(event.target, event.currentTarget) && show(true)}
+        // As does the browser scrolling the fold itself, as finding text in the page does to show a match.
+        onScroll={(event) => folded && event.currentTarget.scrollTop > 0 && show(true)}
         className={cn(folded && FADED)}
         style={folded ? { maxHeight: lines * lineHeight } : undefined}
       >

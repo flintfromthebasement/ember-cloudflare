@@ -1224,6 +1224,32 @@ describe("Collapse long messages", () => {
     expect(screen.getByRole("spinbutton", { name: "Lines shown" })).toHaveValue(24);
   });
 
+  it("forgets what was typed in Lines shown as the switch goes off, so Save changes saves the rest", async () => {
+    const { onAccountChanged, user } = showPage();
+    const collapse = await screen.findByRole("switch", { name: "Collapse long messages" });
+    await user.click(collapse);
+    await user.clear(screen.getByRole("spinbutton", { name: "Lines shown" }));
+    await user.type(screen.getByRole("spinbutton", { name: "Lines shown" }), "3");
+    await user.click(collapse);
+    await user.click(screen.getByRole("switch", { name: "Hide translation buttons" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, hideTranslationButtons: false }));
+    expect(saved()).toEqual([{ name: "Analytical Engines", tagline: "", settings: { hideTranslationButtons: false, collapseLongMessages: false } }]);
+    // On again, Lines shown is as the workspace has it.
+    await user.click(collapse);
+    expect(screen.getByRole("spinbutton", { name: "Lines shown" })).toHaveValue(16);
+  });
+
+  it("shows the switch off and 16 lines where an older Worker, as while Ember updates, tells of neither", async () => {
+    const { collapseLongMessages: _, collapseLongMessagesLines: __, ...older } = asAdministrator.account;
+    showPage();
+    const collapse = await screen.findByRole("switch", { name: "Collapse long messages" });
+    act(() => workspaceSays(older as Account));
+    expect(collapse).not.toBeChecked();
+    await userEvent.setup().click(collapse);
+    expect(screen.getByRole("spinbutton", { name: "Lines shown" })).toHaveValue(16);
+  });
+
   it("shows the switch and the lines as the workspace socket says another tab changed them", async () => {
     showPage();
     const collapse = await screen.findByRole("switch", { name: "Collapse long messages" });

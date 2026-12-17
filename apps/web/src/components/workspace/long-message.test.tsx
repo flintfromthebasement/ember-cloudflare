@@ -1,5 +1,5 @@
 import type { Account, Card, Me, Message } from "@ember/protocol";
-import { bodyFromPlainText } from "@ember/richtext/dom";
+import { bodyFromPlainText, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent } from "@ember/richtext/dom";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
@@ -82,6 +82,27 @@ function show(m: Message, options: Shown = {}) {
   }
   render(<Row />);
   return { tapped, change: (next: Shown) => act(() => change(next)), user: userEvent.setup() };
+}
+
+/** A link preview of Basecamp's page, as the composer adds one. */
+function basecampPreview(): string {
+  const attachment = document.createElement("action-text-attachment");
+  attachment.setAttribute("content-type", OPENGRAPH_EMBED_CONTENT_TYPE);
+  attachment.setAttribute("content", previewContent({ href: "https://basecamp.com/", filename: "Basecamp", description: "Calm" }));
+  return attachment.outerHTML;
+}
+
+/**
+ * Lays a message's text out as a browser would, roughly: 22px a line, by its paragraphs and line breaks, and
+ * 120px a link preview's card in it.
+ */
+function layOutText() {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    if (!this.classList.contains("message-content")) return 0;
+    const cards = this.querySelectorAll("a[href='https://basecamp.com/']").length;
+    const lines = [...this.querySelectorAll("p, br")].filter((line) => !line.closest(".\\@container")).length;
+    return lines * 22 + cards * 120;
+  });
 }
 
 const showMore = () => screen.queryByRole("button", { name: "Show more" });
@@ -239,6 +260,46 @@ describe("Collapse long messages", () => {
     expect(within(part).queryByText("web is live")).toBeNull();
     expect(screen.getByText("web is live")).toBeInTheDocument();
     expect(part.contains(screen.getByRole("link", { name: /2 replies/ }))).toBe(false);
+  });
+
+  it("shows a long message's link previews whole under its folded text", () => {
+    show(message(linesOf(30), { body: `${bodyFromPlainText(linesOf(30))}${basecampPreview()}<div>${basecampPreview()}</div>` }));
+    const part = foldedPart(showMore()!);
+    const cards = screen.getAllByRole("link", { name: "Basecamp" });
+    expect(cards).toHaveLength(2);
+    for (const card of cards) expect(part.contains(card)).toBe(false);
+    // Under the text and its Show more.
+    expect(showMore()!.compareDocumentPosition(cards[0]!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it("doesn't count a message's link previews toward how long it is", () => {
+    layOutText();
+    // 18 lines of text, within the 16 shown and 4 more, though with its two cards it's taller than 20 lines.
+    show(message(linesOf(18), { body: `${bodyFromPlainText(linesOf(18))}${basecampPreview()}${basecampPreview()}` }));
+    expect(screen.getAllByRole("link", { name: "Basecamp" })).toHaveLength(2);
+    expect(showMore()).toBeNull();
+  });
+
+  it("shows a message that's only a link as its preview, with nothing to fold", () => {
+    layOutText();
+    show(message("https://basecamp.com/", { body: `<p><a href="https://basecamp.com/">https://basecamp.com/</a></p>${basecampPreview()}` }));
+    const article = screen.getByRole("article");
+    expect(within(article).getByRole("link", { name: "Basecamp" })).toBeInTheDocument();
+    expect(article.querySelectorAll(".message-content")).toHaveLength(1);
+    expect(showMore()).toBeNull();
+  });
+
+  it("opens as the browser scrolls what's folded into view, as its Find does to show a match, and starts at its top folded again", async () => {
+    const { user } = show(message(linesOf(30)));
+    const part = foldedPart(showMore()!);
+    act(() => {
+      part.scrollTop = 120;
+      part.dispatchEvent(new Event("scroll"));
+    });
+    expect(showLess()).not.toBeNull();
+    await user.click(showLess()!);
+    expect(isFolded(showMore()!)).toBe(true);
+    expect(part.scrollTop).toBe(0);
   });
 
   it("has the timeline leave the message to open and fold from its top, until the change has settled", async () => {
