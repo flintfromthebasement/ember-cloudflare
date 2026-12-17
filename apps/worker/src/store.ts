@@ -445,8 +445,15 @@ const MESSAGES_WITH_IDS = `${SELECT_MESSAGES} WHERE room_id = ? AND id IN (SELEC
  * newest reply, or its own without one, newest first, the newest and the page before an activity as the
  * timeline's pages are. Each groups the room's messages by post, every one of them, which suits a posts
  * room's few, slow conversations rather than a busy room of chat.
+ *
+ * System messages, join lines and huddle cards, aren't posts, nor are the replies of a huddle card from
+ * before the room became a posts room. They're left out before the groups are made, rather than after
+ * the page is cut, so that a page is as long as it was asked for and `hasMore` is true only when there
+ * are older posts.
  */
-const POSTS_ACTIVITY = `SELECT coalesce(parent_id, id) AS post_id, max(id) AS active_id FROM messages WHERE room_id = ? GROUP BY post_id`;
+const POSTS_ACTIVITY = `SELECT coalesce(parent_id, id) AS post_id, max(id) AS active_id FROM messages
+  WHERE room_id = ? AND NOT EXISTS (SELECT 1 FROM messages AS parent WHERE parent.id = coalesce(messages.parent_id, messages.id) AND (parent.joined = 1 OR parent.huddle IS NOT NULL))
+  GROUP BY post_id`;
 export const NEWEST_POSTS = `${POSTS_ACTIVITY} ORDER BY active_id DESC LIMIT ?`;
 export const POSTS_BEFORE = `${POSTS_ACTIVITY} HAVING max(id) < ? ORDER BY active_id DESC LIMIT ?`;
 
@@ -691,10 +698,11 @@ export class MessageStore {
     return { replies: await this.messagesOf(rows.slice(0, limit)), hasMore: rows.length > limit };
   }
 
-  /** Post `postId` as a posts room shows it, or null when the room has no such post or it's a reply. */
+  /** Post `postId` as a posts room shows it, or null when the room has no such post, or it's a reply, a join line or a huddle card. */
   async post(postId: string): Promise<Post | null> {
     const message = await this.find(postId);
-    if (!message || message.parentId !== undefined) return null;
+    // A join line or a huddle card is no post, as `POSTS_ACTIVITY` has it.
+    if (!message || message.parentId !== undefined || message.joined || message.huddle !== undefined) return null;
     const ids = JSON.stringify([postId]);
     const [activity, replies] = await Promise.all([
       this.db.all<{ active_id: string | null }>(`SELECT max(id) AS active_id FROM messages WHERE room_id = ? AND parent_id = ?`, this.roomId, postId),
