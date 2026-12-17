@@ -1,6 +1,7 @@
 import {
   ASSISTANT_ID,
   ASSISTANT_NAME,
+  DEFAULT_COLLAPSED_LINES,
   DEFAULT_THEME,
   DELETED_PERSON_NAME,
   JOIN_LINE_ROOM_SIZE,
@@ -15,6 +16,7 @@ import {
   RECENT_SEARCHES,
   THREADS_PAGE_SIZE,
   emailDomainOf,
+  isCollapsedLines,
   isHost,
   isRoomIcon,
   isThemeName,
@@ -122,7 +124,7 @@ const NEW_ACCOUNT_SETTINGS = JSON.stringify({ restrict_room_creation_to_administ
 /**
  * What a new account's settings and custom CSS read as: no tagline, translation buttons hidden, no CSS,
  * anyone may create rooms and use @channel, @here and @everyone, which ask first in a room of six or
- * more, every room shows who joins it, no custom domain, people join with the join link but can't sign up without it, nor join with
+ * more, every room shows who joins it, long messages show whole, no custom domain, people join with the join link but can't sign up without it, nor join with
  * Memberful or an email domain, members sign in with passwords, the rail has its own icons, in
  * hangs cameras may go on and screens be shared, at hangs' own video quality, and pages have Ember's
  * theme.
@@ -136,6 +138,8 @@ export const NEW_ACCOUNT_LOOKS = {
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
   joinMessages: true,
+  collapseLongMessages: false,
+  collapseLongMessagesLines: DEFAULT_COLLAPSED_LINES,
   huddleCameras: true,
   huddleScreens: true,
   huddleVideo: DEFAULT_HANG_VIDEO as HangVideoQuality,
@@ -307,6 +311,8 @@ export type AccountChange = Partial<
     | "restrictEveryoneMention"
     | "warnBeforeNotifying"
     | "joinMessages"
+    | "collapseLongMessages"
+    | "collapseLongMessagesLines"
     | "huddleCameras"
     | "huddleScreens"
     | "huddleVideo"
@@ -1765,6 +1771,13 @@ function showsJoinMessages(settings: Record<string, unknown> | null): boolean {
   const show = settings ? settings.join_messages : true;
   return show === undefined || isPresent(show);
 }
+
+/** Whether the account's settings fold long messages: only while the setting is present, as for creating rooms. */
+const collapsesLongMessages = (settings: Record<string, unknown> | null) => isPresent(settings?.collapse_long_messages);
+
+/** How many lines a folded long message shows, which the account's settings keep as `collapse_long_messages_lines`: 16 until one's stored. */
+const collapsedLinesIn = (settings: Record<string, unknown> | null): number =>
+  isCollapsedLines(settings?.collapse_long_messages_lines) ? settings.collapse_long_messages_lines : DEFAULT_COLLAPSED_LINES;
 
 /** The account's tagline, which its settings keep as `tagline`, or empty while it has none. */
 const taglineIn = (settings: Record<string, unknown> | null) => (typeof settings?.tagline === "string" ? settings.tagline : "");
@@ -3526,6 +3539,8 @@ const SET_RESTRICT_CHANNEL_MENTIONS = setSetting("restrict_channel_mentions_to_a
 const SET_RESTRICT_EVERYONE_MENTION = setSetting("restrict_everyone_mention_to_administrators");
 const SET_WARN_BEFORE_NOTIFYING = setSetting("warn_before_notifying");
 const SET_JOIN_MESSAGES = setSetting("join_messages");
+const SET_COLLAPSE_LONG_MESSAGES = setSetting("collapse_long_messages");
+const SET_COLLAPSED_LINES = setSetting("collapse_long_messages_lines");
 const SET_HANG_CAMERAS = setSetting("huddle_cameras");
 const SET_HANG_SCREENS = setSetting("huddle_screens");
 const SET_HANG_VIDEO = setSetting("huddle_video");
@@ -4746,6 +4761,8 @@ export class WorkspaceStore {
       restrictEveryoneMention: restrictsEveryoneMention(settings),
       warnBeforeNotifying: warnsBeforeNotifying(settings),
       joinMessages: showsJoinMessages(settings),
+      collapseLongMessages: collapsesLongMessages(settings),
+      collapseLongMessagesLines: collapsedLinesIn(settings),
       huddleCameras: showsHangCameras(settings),
       huddleScreens: sharesHangScreens(settings),
       huddleVideo: hangVideoIn(settings),
@@ -4798,6 +4815,8 @@ export class WorkspaceStore {
       restrictEveryoneMention,
       warnBeforeNotifying,
       joinMessages,
+      collapseLongMessages,
+      collapseLongMessagesLines,
       huddleCameras,
       huddleScreens,
       huddleVideo,
@@ -4830,6 +4849,8 @@ export class WorkspaceStore {
       ...(restrictEveryoneMention === undefined ? [] : [statement(SET_RESTRICT_EVERYONE_MENTION, JSON.stringify(restrictEveryoneMention), now)]),
       ...(warnBeforeNotifying === undefined ? [] : [statement(SET_WARN_BEFORE_NOTIFYING, JSON.stringify(warnBeforeNotifying), now)]),
       ...(joinMessages === undefined ? [] : [statement(SET_JOIN_MESSAGES, JSON.stringify(joinMessages), now)]),
+      ...(collapseLongMessages === undefined ? [] : [statement(SET_COLLAPSE_LONG_MESSAGES, JSON.stringify(collapseLongMessages), now)]),
+      ...(collapseLongMessagesLines === undefined ? [] : [statement(SET_COLLAPSED_LINES, JSON.stringify(collapseLongMessagesLines), now)]),
       ...(huddleCameras === undefined ? [] : [statement(SET_HANG_CAMERAS, JSON.stringify(huddleCameras), now)]),
       ...(huddleScreens === undefined ? [] : [statement(SET_HANG_SCREENS, JSON.stringify(huddleScreens), now)]),
       ...(huddleVideo === undefined ? [] : [statement(SET_HANG_VIDEO, JSON.stringify(huddleVideo), now)]),

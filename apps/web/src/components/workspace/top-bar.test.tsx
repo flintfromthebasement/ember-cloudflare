@@ -20,6 +20,8 @@ const account: Account = {
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
   joinMessages: true,
+  collapseLongMessages: false,
+  collapseLongMessagesLines: 16,
   logo: null,
   customDomain: null,
   joinLink: true,

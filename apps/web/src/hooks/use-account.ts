@@ -1,12 +1,12 @@
 import { createContext, useContext } from "react";
-import { DEFAULT_THEME, type Account } from "@ember/protocol";
+import { DEFAULT_COLLAPSED_LINES, DEFAULT_THEME, isCollapsedLines, type Account } from "@ember/protocol";
 import { DEFAULT_HANG_VIDEO, isHangVideoQuality, type HangVideoQuality } from "@ember/protocol/hangs";
 
 /**
  * The workspace as every page shows it: as the app loaded it, or as the workspace socket or a change
  * made here last said it is. Until it's known, it's as a workspace is before first run.
  */
-export const AccountContext = createContext<Account>({ name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: DEFAULT_HANG_VIDEO, theme: DEFAULT_THEME });
+export const AccountContext = createContext<Account>({ name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, collapseLongMessages: false, collapseLongMessagesLines: DEFAULT_COLLAPSED_LINES, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: DEFAULT_HANG_VIDEO, theme: DEFAULT_THEME });
 
 export const useAccount = () => useContext(AccountContext);
 
@@ -26,4 +26,14 @@ export const useScreensAllowed = () => useAccount().huddleScreens !== false;
 export function useHangVideo(): HangVideoQuality {
   const { huddleVideo } = useAccount();
   return isHangVideoQuality(huddleVideo) ? huddleVideo : DEFAULT_HANG_VIDEO;
+}
+
+/**
+ * How many lines a long message shows folded behind Show more, or null where the workspace shows long
+ * messages whole, as one an older Worker tells of does, as while Ember updates.
+ */
+export function useCollapsedLines(): number | null {
+  const { collapseLongMessages, collapseLongMessagesLines } = useAccount();
+  if (!collapseLongMessages) return null;
+  return isCollapsedLines(collapseLongMessagesLines) ? collapseLongMessagesLines : DEFAULT_COLLAPSED_LINES;
 }
