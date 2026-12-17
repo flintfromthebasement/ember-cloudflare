@@ -1743,7 +1743,7 @@ describe("Membership badges from the groups claim", () => {
     const told = JSON.stringify(answers);
     for (const secret of ["badge-gold", "badge-silver", "staff", katherine.sub, "4999", ISSUER, "groups", "signInAccounts", "sign_in_accounts"]) expect(told).not.toContain(secret);
     expect(answers.directory!.find(({ id }) => id === gold.user.id)?.badge).toEqual({ label: "Gold", tone: "amber" });
-    // pmpro's directoryOf before badges, which spreads whatever else an entry has, lists the badge and nothing more.
+    // directoryOf before badges, which spreads whatever else an entry has, lists the badge and nothing more.
     const listed = await directoryOf(answers.directory!, (env as unknown as Env).SESSION_SECRET);
     expect(Object.keys(listed.find(({ id }) => id === gold.user.id)!).sort()).toEqual(["avatarUrl", "badge", "bio", "id", "name", "role", "status", "username"].sort());
     expect(await (await api("/api/users", { headers: as(administrator) })).text()).not.toContain("badge-gold");

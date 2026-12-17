@@ -2146,7 +2146,7 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   if (avatarToken !== null) return showAvatar(request, env, avatarToken);
   if (isAccountLogoPath(pathname)) return showAccountLogo(request, env);
   if (isAppIconPath(pathname)) return showAppIcon(request, env);
-  // PMPro: the icons browsers ask for by their well-known addresses, before or without a page: the app's icon.
+  // The icons browsers ask for by their well-known addresses, before or without a page: the app's icon.
   if (pathname === "/favicon.ico") return showAppIcon(request, env, "small");
   if (pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png") return showAppIcon(request, env, "touch");
   const page = write ? null : workspacePageOf(pathname);

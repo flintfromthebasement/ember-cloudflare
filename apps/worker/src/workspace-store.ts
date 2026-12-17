@@ -1,6 +1,7 @@
 import {
   ASSISTANT_ID,
   ASSISTANT_NAME,
+  DEFAULT_COLLAPSED_LINES,
   DEFAULT_THEME,
   DELETED_PERSON_NAME,
   JOIN_LINE_ROOM_SIZE,
@@ -15,6 +16,7 @@ import {
   RECENT_SEARCHES,
   THREADS_PAGE_SIZE,
   emailDomainOf,
+  isCollapsedLines,
   isHost,
   isRoomIcon,
   isThemeName,
@@ -122,7 +124,7 @@ const NEW_ACCOUNT_SETTINGS = JSON.stringify({ restrict_room_creation_to_administ
 /**
  * What a new account's settings and custom CSS read as: no tagline, translation buttons hidden, no CSS,
  * anyone may create rooms and use @channel, @here and @everyone, which ask first in a room of six or
- * more, every room shows who joins it, no custom domain, people join with the join link but can't sign up without it, nor join with
+ * more, every room shows who joins it, long messages show whole, no custom domain, people join with the join link but can't sign up without it, nor join with
  * Memberful or an email domain, members sign in with passwords, the rail has its own icons, in
  * hangs cameras may go on and screens be shared, at hangs' own video quality, and pages have Ember's
  * theme.
@@ -136,6 +138,8 @@ export const NEW_ACCOUNT_LOOKS = {
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
   joinMessages: true,
+  collapseLongMessages: false,
+  collapseLongMessagesLines: DEFAULT_COLLAPSED_LINES,
   huddleCameras: true,
   huddleScreens: true,
   huddleVideo: DEFAULT_HANG_VIDEO as HangVideoQuality,
@@ -307,6 +311,8 @@ export type AccountChange = Partial<
     | "restrictEveryoneMention"
     | "warnBeforeNotifying"
     | "joinMessages"
+    | "collapseLongMessages"
+    | "collapseLongMessagesLines"
     | "huddleCameras"
     | "huddleScreens"
     | "huddleVideo"
@@ -1804,6 +1810,13 @@ function showsJoinMessages(settings: Record<string, unknown> | null): boolean {
   return show === undefined || isPresent(show);
 }
 
+/** Whether the account's settings fold long messages: only while the setting is present, as for creating rooms. */
+const collapsesLongMessages = (settings: Record<string, unknown> | null) => isPresent(settings?.collapse_long_messages);
+
+/** How many lines a folded long message shows, which the account's settings keep as `collapse_long_messages_lines`: 16 until one's stored. */
+const collapsedLinesIn = (settings: Record<string, unknown> | null): number =>
+  isCollapsedLines(settings?.collapse_long_messages_lines) ? settings.collapse_long_messages_lines : DEFAULT_COLLAPSED_LINES;
+
 /** The account's tagline, which its settings keep as `tagline`, or empty while it has none. */
 const taglineIn = (settings: Record<string, unknown> | null) => (typeof settings?.tagline === "string" ? settings.tagline : "");
 
@@ -2411,9 +2424,10 @@ export const ORIGINAL_ROOM = `SELECT id FROM rooms ORDER BY created_at, id LIMIT
 
 /**
  * The room @ember welcomes the people who join in: the workspace's first room (`ORIGINAL_ROOM`), while
- * it's open to everyone, as joining puts them in it, and @ember is in it.
+ * it's open to everyone, as joining puts them in it, it isn't a posts room, whose feed has no place for a
+ * welcome, and @ember is in it.
  */
-const WELCOME_ROOM = `SELECT id FROM rooms WHERE id = (${ORIGINAL_ROOM}) AND kind = 'open'
+const WELCOME_ROOM = `SELECT id FROM rooms WHERE id = (${ORIGINAL_ROOM}) AND kind = 'open' AND posts = 0
   AND EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = rooms.id AND memberships.user_id = '${ASSISTANT_ID}')`;
 
 /**
@@ -2827,11 +2841,12 @@ const RETRY_DOUBLINGS = 10;
 /**
  * Which of the join lines a JSON array ?2 lists, each `[user id, when they joined]`, room ?1 is still to
  * show: whoever joined is still in the room by the membership the line was queued with, and still active,
- * as they aren't once they're banned. Read through the memberships' primary key.
+ * as they aren't once they're banned, and the room isn't a posts room now, as it may have become one
+ * since the line was queued. Read through the memberships' primary key.
  */
 const STANDING_JOIN_LINES = `SELECT memberships.user_id AS userId, memberships.created_at AS joinedAt
   FROM memberships JOIN users ON users.id = memberships.user_id
-  WHERE memberships.room_id = ?1 AND users.status = ${ACTIVE}
+  WHERE memberships.room_id = ?1 AND users.status = ${ACTIVE} AND EXISTS (SELECT 1 FROM rooms WHERE rooms.id = ?1 AND rooms.posts = 0)
     AND (memberships.user_id, memberships.created_at) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?2))`;
 
 /** The join lines due by ?1, those due longest first, up to ?2, each with its joiner's name as it is now. */
@@ -3564,6 +3579,8 @@ const SET_RESTRICT_CHANNEL_MENTIONS = setSetting("restrict_channel_mentions_to_a
 const SET_RESTRICT_EVERYONE_MENTION = setSetting("restrict_everyone_mention_to_administrators");
 const SET_WARN_BEFORE_NOTIFYING = setSetting("warn_before_notifying");
 const SET_JOIN_MESSAGES = setSetting("join_messages");
+const SET_COLLAPSE_LONG_MESSAGES = setSetting("collapse_long_messages");
+const SET_COLLAPSED_LINES = setSetting("collapse_long_messages_lines");
 const SET_HANG_CAMERAS = setSetting("huddle_cameras");
 const SET_HANG_SCREENS = setSetting("huddle_screens");
 const SET_HANG_VIDEO = setSetting("huddle_video");
@@ -4492,9 +4509,10 @@ const GRANT_ROOM_TO_USERS = `INSERT INTO memberships (room_id, user_id, created_
  * Whether someone just put in a room is to have a join line there (`Message.joined`), as Slack says who
  * joins a channel: an active person, not a bot, an AI agent or a guest, in a room that isn't a DM, while
  * ?4 says every room shows them, as Show a message when people join rooms does, or else in a private
- * room, or an open one of `JOIN_LINE_ROOM_SIZE` people or fewer, which counts no further.
+ * room, or an open one of `JOIN_LINE_ROOM_SIZE` people or fewer, which counts no further. A posts room
+ * shows none, as every message there is a post.
  */
-const SHOWS_JOIN_LINE = `users.status = ${ACTIVE} AND users.role <> ${BOT} AND users.guest = 0 AND rooms.kind <> 'direct'
+const SHOWS_JOIN_LINE = `users.status = ${ACTIVE} AND users.role <> ${BOT} AND users.guest = 0 AND rooms.kind <> 'direct' AND rooms.posts = 0
   AND (?4 OR rooms.kind = 'closed' OR (SELECT 1 FROM memberships AS everyone WHERE everyone.room_id = rooms.id LIMIT 1 OFFSET ${JOIN_LINE_ROOM_SIZE}) IS NULL)`;
 
 /** Queues the join lines, due at ?3, of newcomer ?1 in the rooms they were put in at ?2 (`SHOWS_JOIN_LINE`). */
@@ -4784,6 +4802,8 @@ export class WorkspaceStore {
       restrictEveryoneMention: restrictsEveryoneMention(settings),
       warnBeforeNotifying: warnsBeforeNotifying(settings),
       joinMessages: showsJoinMessages(settings),
+      collapseLongMessages: collapsesLongMessages(settings),
+      collapseLongMessagesLines: collapsedLinesIn(settings),
       huddleCameras: showsHangCameras(settings),
       huddleScreens: sharesHangScreens(settings),
       huddleVideo: hangVideoIn(settings),
@@ -4836,6 +4856,8 @@ export class WorkspaceStore {
       restrictEveryoneMention,
       warnBeforeNotifying,
       joinMessages,
+      collapseLongMessages,
+      collapseLongMessagesLines,
       huddleCameras,
       huddleScreens,
       huddleVideo,
@@ -4868,6 +4890,8 @@ export class WorkspaceStore {
       ...(restrictEveryoneMention === undefined ? [] : [statement(SET_RESTRICT_EVERYONE_MENTION, JSON.stringify(restrictEveryoneMention), now)]),
       ...(warnBeforeNotifying === undefined ? [] : [statement(SET_WARN_BEFORE_NOTIFYING, JSON.stringify(warnBeforeNotifying), now)]),
       ...(joinMessages === undefined ? [] : [statement(SET_JOIN_MESSAGES, JSON.stringify(joinMessages), now)]),
+      ...(collapseLongMessages === undefined ? [] : [statement(SET_COLLAPSE_LONG_MESSAGES, JSON.stringify(collapseLongMessages), now)]),
+      ...(collapseLongMessagesLines === undefined ? [] : [statement(SET_COLLAPSED_LINES, JSON.stringify(collapseLongMessagesLines), now)]),
       ...(huddleCameras === undefined ? [] : [statement(SET_HANG_CAMERAS, JSON.stringify(huddleCameras), now)]),
       ...(huddleScreens === undefined ? [] : [statement(SET_HANG_SCREENS, JSON.stringify(huddleScreens), now)]),
       ...(huddleVideo === undefined ? [] : [statement(SET_HANG_VIDEO, JSON.stringify(huddleVideo), now)]),

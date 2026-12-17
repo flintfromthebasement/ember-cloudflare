@@ -1,10 +1,14 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  DEFAULT_COLLAPSED_LINES,
   JOIN_LINE_ROOM_SIZE,
   LOGO_TOO_LARGE,
   MAX_ACCOUNT_NAME_LENGTH,
+  MAX_COLLAPSED_LINES,
   MAX_LOGO_SIZE,
   MAX_TAGLINE_LENGTH,
+  MIN_COLLAPSED_LINES,
+  isCollapsedLines,
   type Account,
   type AccountChanges,
   type AccountSettings,
@@ -83,6 +87,10 @@ const WARN_BEFORE_NOTIFYING = "Warn before notifying a room of six or more";
 /** What General's switch for join lines says, as Slack's Channel Join & Leave Messages does of channels. */
 const JOIN_MESSAGES = "Show a message when people join rooms";
 
+/** What General's switch for folding long messages behind Show more says, and its field for how many lines show. */
+const COLLAPSE_LONG_MESSAGES = "Collapse long messages";
+const COLLAPSED_LINES = "Lines shown";
+
 interface Props {
   me: Me;
   /** Where Go Back goes: the last room visited. */
@@ -127,7 +135,8 @@ interface Props {
  * - General, where administrators first see which release of Ember this is, and when a newer one is out,
  *   which Check for updates asks GitHub again, then change the workspace's icon, which one picked saves
  *   at once, showing it meanwhile, and Remove icon takes away, then rename the workspace, give it a
- *   tagline, and show or hide the translation buttons, which Save changes saves together. Members see
+ *   tagline, show or hide the translation buttons, and fold long messages after so many lines, which Save
+ *   changes saves together. Members see
  *   its icon, name and tagline.
  *   The rail's icons are in Custom styles (`NavigationIconSettings`), where the project's owner moved
  *   them.
@@ -185,11 +194,13 @@ export function WorkspaceSettingsPage({
   const [pickedLogo, setPickedLogo] = useState<string | null>(null);
   const [savingLogo, setSavingLogo] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
-  // Where the Hide translation buttons, Warn before notifying and join messages switches were moved to,
-  // until Save changes saves them with the name.
+  // Where the Hide translation buttons, Warn before notifying, join messages and Collapse long messages
+  // switches were moved to, and what's typed in Lines shown, until Save changes saves them with the name.
   const [hidingTranslations, setHidingTranslations] = useState<boolean | null>(null);
   const [warning, setWarning] = useState<boolean | null>(null);
   const [showingJoins, setShowingJoins] = useState<boolean | null>(null);
+  const [collapsing, setCollapsing] = useState<boolean | null>(null);
+  const [typedLines, setTypedLines] = useState<string | null>(null);
   // Where each of Room order and permissions' switches was moved to, while that's saved.
   const [restricting, setRestricting] = useState<Partial<Record<Restriction, boolean>>>({});
   const [settingUpTurnstile, setSettingUpTurnstile] = useState(false);
@@ -204,6 +215,10 @@ export function WorkspaceSettingsPage({
   const account = useAccount();
   const name = typedName ?? account.name;
   const tagline = typedTagline ?? account.tagline;
+  // Whether long messages fold, as the switch is now, and how many lines they show, as the workspace has
+  // it, which an older Worker, as while Ember updates, tells of neither.
+  const collapseOn = collapsing ?? account.collapseLongMessages === true;
+  const collapsedLines = isCollapsedLines(account.collapseLongMessagesLines) ? account.collapseLongMessagesLines : DEFAULT_COLLAPSED_LINES;
   const people = useContext(PeopleContext);
   // The people as they are now, for answers that come later.
   const peopleNow = useRef(people);
@@ -294,12 +309,20 @@ export function WorkspaceSettingsPage({
     const hideTranslationButtons = hidingTranslations;
     const warnBeforeNotifying = warning;
     const joinMessages = showingJoins;
+    const collapseLongMessages = collapsing;
+    const lines = typedLines;
     const moved = {
       ...(hideTranslationButtons !== null && { hideTranslationButtons }),
       ...(warnBeforeNotifying !== null && { warnBeforeNotifying }),
       ...(joinMessages !== null && { joinMessages }),
+      ...(collapseLongMessages !== null && { collapseLongMessages }),
     };
-    changeAccount({ ...sent, ...(Object.keys(moved).length > 0 && { settings: moved }) }).then(
+    changeAccount({
+      ...sent,
+      // Lines shown goes only while it shows, with the switch on.
+      ...(lines !== null && collapseOn && { collapseLongMessagesLines: Number(lines) }),
+      ...(Object.keys(moved).length > 0 && { settings: moved }),
+    }).then(
       (account) => {
         answered(account);
         if (!mounted.current) return;
@@ -308,6 +331,8 @@ export function WorkspaceSettingsPage({
         setHidingTranslations((hiding) => (hiding === hideTranslationButtons ? null : hiding));
         setWarning((warn) => (warn === warnBeforeNotifying ? null : warn));
         setShowingJoins((showing) => (showing === joinMessages ? null : showing));
+        setCollapsing((collapse) => (collapse === collapseLongMessages ? null : collapse));
+        setTypedLines((typed) => (typed === lines ? null : typed));
         setSettings((settings) => settings && { ...settings, account });
         // Each shows as it's kept, the tagline with no space at its ends, unless it's been typed over since.
         setTypedName((typed) => (typed === sent.name ? null : typed));
@@ -596,6 +621,50 @@ export function WorkspaceSettingsPage({
                       aria-label={JOIN_MESSAGES}
                       aria-describedby="join-message-description"
                     />
+                  </div>
+                  <div id="long-message-settings" className="flex flex-col gap-4 rounded-[10px] border bg-surface p-5">
+                    <div className="flex items-center gap-x-[1ch]">
+                      <div className="min-w-0 flex-1 text-start">
+                        <div>{COLLAPSE_LONG_MESSAGES}</div>
+                        <p id="long-message-description" className="text-[0.8em] text-muted-foreground max-md:text-[12px]">
+                          Fold a long message behind Show more, in rooms and threads, so a few lines of it show.
+                        </p>
+                      </div>
+                      <Switch
+                        checked={collapseOn}
+                        onCheckedChange={(on) => {
+                          setCollapsing(on);
+                          // Turned off, what's typed in Lines shown goes with the field.
+                          if (!on) setTypedLines(null);
+                        }}
+                        aria-label={COLLAPSE_LONG_MESSAGES}
+                        aria-describedby="long-message-description"
+                      />
+                    </div>
+                    {/* How many lines show, while long messages fold. */}
+                    {collapseOn && (
+                      <div className="flex items-center gap-x-[1ch]">
+                        <div className="min-w-0 flex-1 text-start">
+                          <label htmlFor="collapsed_lines">{COLLAPSED_LINES}</label>
+                          <p id="collapsed-lines-description" className="text-[0.8em] text-muted-foreground max-md:text-[12px]">
+                            From {MIN_COLLAPSED_LINES} to {MAX_COLLAPSED_LINES}. A message only a few lines longer shows whole.
+                          </p>
+                        </div>
+                        <Input
+                          id="collapsed_lines"
+                          type="number"
+                          inputMode="numeric"
+                          required
+                          min={MIN_COLLAPSED_LINES}
+                          max={MAX_COLLAPSED_LINES}
+                          step={1}
+                          aria-describedby="collapsed-lines-description"
+                          value={typedLines ?? collapsedLines}
+                          onChange={(event) => setTypedLines(event.target.value)}
+                          className={cn(FIELD_INPUT, "w-[5.5rem] flex-none")}
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
                 {/* On a page of community settings, as wide as it needs, but at least 126px, at the form's end. */}

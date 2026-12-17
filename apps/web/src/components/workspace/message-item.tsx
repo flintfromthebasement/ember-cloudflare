@@ -3,7 +3,7 @@ import type { CardAction, EphemeralMessage, Me, Message, User } from "@ember/pro
 import { isAllEmoji } from "@ember/richtext/dom";
 import { NavArrowRight } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
-import { useAccount } from "@/hooks/use-account";
+import { useAccount, useCollapsedLines } from "@/hooks/use-account";
 import { BlockingContext } from "@/hooks/use-blocking";
 import { ReportingContext } from "@/hooks/use-reporting";
 import { PeopleContext } from "@/hooks/use-directory";
@@ -18,10 +18,12 @@ import { MemberBadgeOf } from "./member-badge";
 import { Attachment } from "./attachment";
 import { BotCards } from "./bot-card";
 import { HangShown, HangSummary, HangTile, HangTitle, isLive } from "./hang-message";
+import { LongMessage } from "./long-message";
 import { MessageActionsMenu, type MessageActionsHandle } from "./message-actions-menu";
-import { MessageBody, PreviewRemoval, shownBody } from "./message-body";
+import { MessageBody, PreviewRemoval, previewsApart, shownBody } from "./message-body";
 import { MessageBoosts } from "./message-boosts";
 import { FixedMessageEditor, MessageEditor, type MessageEditorHandle } from "./message-editor";
+import { matchesIn, SearchMarks } from "./search-marks";
 import { UploadCard } from "./upload-card";
 import { AvatarLink, UserAvatar } from "./user-avatar";
 
@@ -94,6 +96,8 @@ interface Props {
   post?: boolean;
   /** The name of the room the message is in, which a join line says its author joined, unless `thread` names it. */
   roomName?: string;
+  /** Whether it's the message a permalink goes to, which shows a long message whole. */
+  focused?: boolean;
 }
 
 /**
@@ -329,7 +333,7 @@ function JoinedRoom({ roomName, className }: { roomName: string | undefined; cla
  * where its author and its text would be (./hang-message.tsx), and a join line says that its author
  * joined the room in place of its text.
  */
-export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open, post, roomName }: Props) {
+export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open, post, roomName, focused = false }: Props) {
   const article = useRef<HTMLElement>(null);
   const menu = useRef<MessageActionsHandle>(null);
   const attachEditor = useCallback((editor: MessageEditorHandle | null) => editors.attach(message.id, editor), [editors, message.id]);
@@ -375,6 +379,15 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   );
   // A message's plain text holds its cards', which never show large.
   const allEmoji = !message.cards && isAllEmoji(message.plainText);
+  // A long message's text folds where the workspace has them fold, but for emoji, which show large, and
+  // where a search's results mark what it matched, which folding could hide.
+  const collapsedLines = useCollapsedLines();
+  const marks = useContext(SearchMarks);
+  const marked = useMemo(() => marks !== null && shown !== null && matchesIn(shown, marks).size > 0, [marks, shown]);
+  // Its link previews show whole under the folded text, and don't count toward its length. A message
+  // that's only previews has nothing to fold.
+  const apart = useMemo(() => previewsApart(shown ?? []), [shown]);
+  const foldsAfter = allEmoji || marked || apart.text.length === 0 ? null : collapsedLines;
   // A reply says where it's from, or where else it went, under its author's name, so it never follows on
   // without one.
   const context = message.parentId !== undefined && (!thread || message.alsoSent) && <ReplyContext message={message} thread={thread} />;
@@ -500,7 +513,9 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
               Message options is 44px, the text stops 32px short of the row's end, clear of it. A file message
               shows its file in place of its text, and its upload's
               card until the room has it, a hang's message what it says of its hang, and a join line
-              that its author joined. A bot's cards follow, with no text before them where it sent none. */}
+              that its author joined. Long text folds behind Show more where the workspace has it fold
+              (`LongMessage`), its link previews, cards, reactions and thread's summary showing under it. A bot's
+              cards follow, with no text before them where it sent none. */}
           {upload ? (
             <div className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}>
               <UploadCard upload={upload} />
@@ -517,13 +532,22 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
           ) : (
             (message.body !== "" || !message.cards) && (
               <PreviewRemoval.Provider value={removePreview}>
-                <MessageBody
-                  nodes={shown}
-                  mentions={message.mentions}
-                  emoji={allEmoji}
-                  trailing={(threaded && edited) || undefined}
-                  className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}
-                />
+                {foldsAfter === null ? (
+                  <MessageBody
+                    nodes={shown}
+                    mentions={message.mentions}
+                    emoji={allEmoji}
+                    trailing={(threaded && edited) || undefined}
+                    className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}
+                  />
+                ) : (
+                  <>
+                    <LongMessage lines={foldsAfter} opened={focused} className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}>
+                      <MessageBody nodes={apart.text} mentions={message.mentions} trailing={(threaded && edited) || undefined} />
+                    </LongMessage>
+                    {apart.previews.length > 0 && <MessageBody nodes={apart.previews} mentions={message.mentions} className={threaded ? "col-start-1" : "touch:pr-8"} />}
+                  </>
+                )}
               </PreviewRemoval.Provider>
             )
           )}

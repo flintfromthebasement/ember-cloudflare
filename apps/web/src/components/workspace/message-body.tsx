@@ -66,6 +66,32 @@ export function MessageBody({ nodes, mentions, emoji = false, trailing, classNam
   return createElement("div", { dir: "auto", className: cn("message-content", emoji && "text-[2.4em] leading-[1.4]", className) }, ...children);
 }
 
+/**
+ * `nodes` apart from their link previews, wherever they are in it, as a long message folds its text but
+ * not its previews (`LongMessage`): what's left of the text, without an element that held nothing but
+ * previews, then the previews, in order.
+ */
+export function previewsApart(nodes: readonly DisplayNode[]): { text: DisplayNode[]; previews: DisplayPreview[] } {
+  const previews: DisplayPreview[] = [];
+  const textOf = (nodes: readonly DisplayNode[]): DisplayNode[] =>
+    nodes.flatMap((node): DisplayNode[] => {
+      if (node.kind === "preview") {
+        previews.push(node);
+        return [];
+      }
+      if (node.kind !== "element") return [node];
+      const before = previews.length;
+      const children = textOf(node.children);
+      // An element left holding only spaces and line breaks held only the previews taken out of it.
+      if (previews.length > before && children.every(isBlank)) return [];
+      return [{ ...node, children }];
+    });
+  return { text: textOf(nodes), previews };
+}
+
+/** Whether a node shows nothing: spaces, or a line break. */
+const isBlank = (node: DisplayNode) => (node.kind === "text" && node.value.trim() === "") || (node.kind === "element" && node.name === "br");
+
 /** `node` as React draws it, with `trailing` after its text, inside a link if `inLink`, and the `matches` in its text marked. */
 function nodeOf(node: DisplayNode, mentions: User[], trailing?: ReactNode, inLink = false, matches: Matches | null = null): ReactNode {
   if (node.kind === "text") return markedRanges(node.value, matches?.get(node));

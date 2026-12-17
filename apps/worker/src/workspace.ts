@@ -556,6 +556,8 @@ const accountOf = (
     restrictEveryoneMention,
     warnBeforeNotifying,
     joinMessages,
+    collapseLongMessages,
+    collapseLongMessagesLines,
     customDomain,
     joinLink,
     openSignUp,
@@ -584,6 +586,8 @@ const accountOf = (
   restrictEveryoneMention,
   warnBeforeNotifying,
   joinMessages,
+  collapseLongMessages,
+  collapseLongMessagesLines,
   logo: storedLogo && accountLogoPath(updatedAt),
   customDomain,
   joinLink,
@@ -1801,7 +1805,7 @@ export class Workspace extends DurableObject<Env> {
    */
   async changeAccount(
     credentials: Credentials,
-    { name, tagline, settings, huddleVideo, theme, customDomain, navigationIcons, emailFrom, emailDomains, blockedWords }: AccountChanges,
+    { name, tagline, settings, huddleVideo, collapseLongMessagesLines, theme, customDomain, navigationIcons, emailFrom, emailDomains, blockedWords }: AccountChanges,
     host: string,
   ): Promise<Account | AccountRefusal | "forbidden" | null> {
     return this.administerAccount(credentials, async (account) => {
@@ -1813,6 +1817,7 @@ export class Workspace extends DurableObject<Env> {
         restrictEveryoneMention,
         warnBeforeNotifying,
         joinMessages,
+        collapseLongMessages,
         huddleCameras,
         huddleScreens,
         joinLink,
@@ -1833,6 +1838,8 @@ export class Workspace extends DurableObject<Env> {
         ...(restrictEveryoneMention !== undefined && restrictEveryoneMention !== account.restrictEveryoneMention && { restrictEveryoneMention }),
         ...(warnBeforeNotifying !== undefined && warnBeforeNotifying !== account.warnBeforeNotifying && { warnBeforeNotifying }),
         ...(joinMessages !== undefined && joinMessages !== account.joinMessages && { joinMessages }),
+        ...(collapseLongMessages !== undefined && collapseLongMessages !== account.collapseLongMessages && { collapseLongMessages }),
+        ...(collapseLongMessagesLines !== undefined && collapseLongMessagesLines !== account.collapseLongMessagesLines && { collapseLongMessagesLines }),
         ...(huddleCameras !== undefined && huddleCameras !== account.huddleCameras && { huddleCameras }),
         ...(huddleScreens !== undefined && huddleScreens !== account.huddleScreens && { huddleScreens }),
         ...(huddleVideo !== undefined && huddleVideo !== account.huddleVideo && { huddleVideo }),
