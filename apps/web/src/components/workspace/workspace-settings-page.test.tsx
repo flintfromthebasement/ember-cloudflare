@@ -73,7 +73,7 @@ vi.mock("@/lib/previews", () => ({
 const JOIN_CODE = "aB3d-Ef5h-iJ7k";
 const NEW_JOIN_CODE = "Zy9x-Wv8u-Ts7r";
 const asAdministrator: WorkspaceSettings = {
-  account: { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
+  account: { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, collapseLongMessages: false, collapseLongMessagesLines: 16, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
   joinCode: JOIN_CODE,
   canAdminister: true,
   memberfulSite: null,
@@ -192,6 +192,7 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
           tagline = account.tagline,
           settings: changed,
           huddleVideo = account.huddleVideo,
+          collapseLongMessagesLines = account.collapseLongMessagesLines,
           customDomain = account.customDomain,
           emailDomains = keptDomains,
           emailFrom = email.from,
@@ -213,6 +214,8 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
           restrictEveryoneMention: changed?.restrictEveryoneMention ?? account.restrictEveryoneMention,
           warnBeforeNotifying: changed?.warnBeforeNotifying ?? account.warnBeforeNotifying,
           joinMessages: changed?.joinMessages ?? account.joinMessages,
+          collapseLongMessages: changed?.collapseLongMessages ?? account.collapseLongMessages,
+          collapseLongMessagesLines,
           huddleCameras: changed?.huddleCameras ?? account.huddleCameras,
           huddleScreens: changed?.huddleScreens ?? account.huddleScreens,
           huddleVideo,
@@ -1183,6 +1186,50 @@ describe("Show a message when people join rooms", () => {
       { name: "Analytical Engines", tagline: "", settings: { joinMessages: true } },
     ]);
     expect(joins).toBeChecked();
+  });
+});
+
+describe("Collapse long messages", () => {
+  it("lets an administrator fold long messages after the lines they choose, off until they turn it on, saved by Save changes and kept as they turn it off", async () => {
+    const { onAccountChanged, user } = showPage();
+    const collapse = await screen.findByRole("switch", { name: "Collapse long messages" });
+    expect(collapse).not.toBeChecked();
+    expect(collapse).toHaveAccessibleDescription("Fold a long message behind Show more, in rooms and threads, so a few lines of it show.");
+    expect(screen.queryByRole("spinbutton", { name: "Lines shown" })).toBeNull();
+
+    await user.click(collapse);
+    const lines = screen.getByRole("spinbutton", { name: "Lines shown" });
+    expect(lines).toHaveValue(16);
+    expect(lines).toHaveAttribute("min", "6");
+    expect(lines).toHaveAttribute("max", "60");
+    expect(lines).toHaveAccessibleDescription("From 6 to 60. A message only a few lines longer shows whole.");
+    await user.clear(lines);
+    await user.type(lines, "24");
+    expect(saved()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, collapseLongMessages: true, collapseLongMessagesLines: 24 }));
+    expect(collapse).toBeChecked();
+    expect(lines).toHaveValue(24);
+
+    // Turned off, the lines go out of sight, kept for when it's on again.
+    await user.click(collapse);
+    expect(screen.queryByRole("spinbutton", { name: "Lines shown" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, collapseLongMessagesLines: 24 }));
+    expect(saved()).toEqual([
+      { name: "Analytical Engines", tagline: "", collapseLongMessagesLines: 24, settings: { collapseLongMessages: true } },
+      { name: "Analytical Engines", tagline: "", settings: { collapseLongMessages: false } },
+    ]);
+    await user.click(collapse);
+    expect(screen.getByRole("spinbutton", { name: "Lines shown" })).toHaveValue(24);
+  });
+
+  it("shows the switch and the lines as the workspace socket says another tab changed them", async () => {
+    showPage();
+    const collapse = await screen.findByRole("switch", { name: "Collapse long messages" });
+    act(() => workspaceSays({ ...asAdministrator.account, collapseLongMessages: true, collapseLongMessagesLines: 30 }));
+    expect(collapse).toBeChecked();
+    expect(screen.getByRole("spinbutton", { name: "Lines shown" })).toHaveValue(30);
   });
 });
 

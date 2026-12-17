@@ -702,6 +702,13 @@ export interface Account {
    */
   joinMessages: boolean;
   /**
+   * Whether a long message's text folds behind Show more, past `collapseLongMessagesLines` lines, as
+   * "Collapse long messages" says. Off until an administrator turns it on.
+   */
+  collapseLongMessages: boolean;
+  /** How many lines of a long message show while it's folded, from `MIN_COLLAPSED_LINES` to `MAX_COLLAPSED_LINES`. */
+  collapseLongMessagesLines: number;
+  /**
    * The address of the workspace's logo, which changes whenever the account does, or null while there's
    * none, when pages show Ember's flame.
    */
@@ -1041,7 +1048,7 @@ export interface NewJoinCode {
 
 /**
  * What `PATCH /api/account` changes, as workspace settings save it: the workspace's name, its tagline,
- * its settings, hangs' video quality, its custom domain, which can only be the address the request
+ * its settings, hangs' video quality, how many lines a folded long message shows, its custom domain, which can only be the address the request
  * comes to, or null for none, the icons of the rail's buttons and the appearance modes, the address
  * Ember's email comes from, or null for none, the domains Email domain lets in, in place of those it
  * had, the words and phrases Blocked words keeps out, in place of those it had too, and the workspace's
@@ -1052,6 +1059,7 @@ export interface AccountChanges {
   tagline?: string;
   settings?: AccountSettings;
   huddleVideo?: HangVideoQuality;
+  collapseLongMessagesLines?: number;
   theme?: ThemeName;
   customDomain?: string | null;
   navigationIcons?: NavigationIconChanges;
@@ -1074,6 +1082,7 @@ export interface AccountSettings {
   restrictEveryoneMention?: boolean;
   warnBeforeNotifying?: boolean;
   joinMessages?: boolean;
+  collapseLongMessages?: boolean;
   huddleCameras?: boolean;
   huddleScreens?: boolean;
   joinLink?: boolean;
@@ -2640,6 +2649,19 @@ export const MAX_ACCOUNT_NAME_LENGTH = 100;
  */
 export const MAX_TAGLINE_LENGTH = 30;
 export const TAGLINE_TOO_LONG = `Tagline must be at most ${MAX_TAGLINE_LENGTH} characters`;
+/**
+ * How many lines of a long message show while it's folded, when "Collapse long messages" is on: 16 until
+ * an administrator picks another, from 6, a few more than a bot's card shows, to 60, more than a phone's
+ * screen holds.
+ */
+export const DEFAULT_COLLAPSED_LINES = 16;
+export const MIN_COLLAPSED_LINES = 6;
+export const MAX_COLLAPSED_LINES = 60;
+export const COLLAPSED_LINES_REFUSED = `Lines shown must be a whole number from ${MIN_COLLAPSED_LINES} to ${MAX_COLLAPSED_LINES}`;
+
+/** Whether `value` is a number of lines a folded message can show. */
+export const isCollapsedLines = (value: unknown): value is number =>
+  Number.isInteger(value) && (value as number) >= MIN_COLLAPSED_LINES && (value as number) <= MAX_COLLAPSED_LINES;
 /** The longest host name DNS has, which a custom domain can be, with a port. */
 const MAX_HOST_NAME_LENGTH = 253;
 /**
@@ -3042,6 +3064,7 @@ const SETTING_NAMES: Record<keyof AccountSettings, string> = {
   restrictEveryoneMention: "Must be admin to use @everyone",
   warnBeforeNotifying: "Warn before notifying a room of six or more",
   joinMessages: "Show a message when people join rooms",
+  collapseLongMessages: "Collapse long messages",
   huddleCameras: "Cameras",
   huddleScreens: "Screen sharing",
   joinLink: "Join link",
@@ -3362,18 +3385,19 @@ function navigationIconsOf(data: unknown): NavigationIconChanges | undefined {
  * Parses an untrusted change to the workspace. Returns why it's refused instead of the changes. The name
  * is saved as typed, even blank. The tagline is kept on one line without space at its ends, and blank is
  * none. Each setting is true or false, and one it doesn't know is refused. Hangs' video quality is one
- * of `HANG_VIDEO_QUALITIES`, and the theme one of `THEME_NAMES`. A custom domain is a host or null,
+ * of `HANG_VIDEO_QUALITIES`, the lines a folded message shows a whole number `isCollapsedLines` allows, and the theme one of `THEME_NAMES`. A custom domain is a host or null,
  * which the Worker then checks is the address the request came to. Navigation icons are as
  * `navigationIconsOf` reads them, the From address as `emailFromOf` does, Email domain's domains as
  * `emailDomainsOf` does, and the blocked words as `parseBlockedWords` does.
  */
 export function parseAccountChanges(data: unknown): AccountChanges | string {
   if (!isJsonObject(data)) return "Expected a JSON object";
-  const { name, tagline, settings, huddleVideo, theme, customDomain, navigationIcons, emailFrom, emailDomains, blockedWords } = data;
+  const { name, tagline, settings, huddleVideo, collapseLongMessagesLines, theme, customDomain, navigationIcons, emailFrom, emailDomains, blockedWords } = data;
   if (name !== undefined && (typeof name !== "string" || name.length > MAX_ACCOUNT_NAME_LENGTH)) return `Name must be at most ${MAX_ACCOUNT_NAME_LENGTH} characters`;
   const kept = typeof tagline === "string" ? taglineOf(tagline) : undefined;
   if (tagline !== undefined && (kept === undefined || kept.length > MAX_TAGLINE_LENGTH)) return TAGLINE_TOO_LONG;
   if (huddleVideo !== undefined && !isHangVideoQuality(huddleVideo)) return HANG_VIDEO_REFUSED;
+  if (collapseLongMessagesLines !== undefined && !isCollapsedLines(collapseLongMessagesLines)) return COLLAPSED_LINES_REFUSED;
   if (theme !== undefined && !isThemeName(theme)) return THEME_REFUSED;
   const domain = customDomainOf(customDomain);
   if (customDomain !== undefined && domain === undefined) return CUSTOM_DOMAIN_NOT_A_HOST;
@@ -3389,6 +3413,7 @@ export function parseAccountChanges(data: unknown): AccountChanges | string {
     ...(name !== undefined && { name }),
     ...(kept !== undefined && { tagline: kept }),
     ...(huddleVideo !== undefined && { huddleVideo }),
+    ...(collapseLongMessagesLines !== undefined && { collapseLongMessagesLines }),
     ...(theme !== undefined && { theme }),
     ...(domain !== undefined && { customDomain: domain }),
     ...(icons !== undefined && { navigationIcons: icons }),

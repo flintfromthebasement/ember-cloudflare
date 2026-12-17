@@ -278,6 +278,8 @@ const account = (memberful: Partial<Pick<Account, "memberfulJoin" | "memberfulSi
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
   joinMessages: true,
+  collapseLongMessages: false,
+  collapseLongMessagesLines: 16,
   logo: null,
   customDomain: null,
   joinLink: true,

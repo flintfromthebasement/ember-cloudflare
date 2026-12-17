@@ -5,6 +5,7 @@ import {
   ASSISTANT_NAME,
   canBeCustomDomain,
   CUSTOM_DOMAIN_NOT_A_HOST,
+  DEFAULT_COLLAPSED_LINES,
   DEFAULT_NAVIGATION_ICONS,
   domainOfEmailAddress,
   domainsInWords,
@@ -20,6 +21,7 @@ import {
   invitationLink,
   INVITATIONS_AT_ONCE,
   INVOLVEMENTS,
+  isCollapsedLines,
   isEmailAddress,
   isReservedName,
   isInvolvement,
@@ -37,6 +39,7 @@ import {
   LISTENER_REFUSED,
   MAX_ACCOUNT_NAME_LENGTH,
   MAX_BIO_LENGTH,
+  MAX_COLLAPSED_LINES,
   MAX_BOOST_LENGTH,
   MAX_CHECKED_MESSAGES,
   MAX_CUSTOM_STYLES_LENGTH,
@@ -57,6 +60,7 @@ import {
   MESSAGE_TOO_LONG,
   memberfulProblemOf,
   memberfulSignInPath,
+  MIN_COLLAPSED_LINES,
   MIN_PASSWORD_LENGTH,
   NAVIGATION_ICONS_REFUSED,
   NAVIGATION_SLOTS,
@@ -519,7 +523,7 @@ describe("One live connection per tab outside the open room", () => {
     const welcome: WorkspaceServerFrame = {
       type: "welcome",
       you: { id: "u1", name: "Ada", administrator: true, theme: "dusk" },
-      account: { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
+      account: { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, collapseLongMessages: false, collapseLongMessagesLines: 16, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
     };
     expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(welcome))).toEqual(welcome);
     expect(parseServerFrame<WorkspaceServerFrame>('{"type":7}')).toBeNull();
@@ -975,6 +979,23 @@ describe("Warn before notifying a room of six or more (setting)", () => {
       settings: { warnBeforeNotifying: true, hideTranslationButtons: false },
     });
     expect(parseAccountChanges({ settings: { warnBeforeNotifying: "no" } })).toBe("Warn before notifying a room of six or more must be true or false");
+  });
+});
+
+describe("Collapse long messages (setting)", () => {
+  it("takes the switch as true or false, beside the other settings, and the lines shown as a whole number from 6 to 60", () => {
+    expect(parseAccountChanges({ settings: { collapseLongMessages: true } })).toEqual({ settings: { collapseLongMessages: true } });
+    expect(parseAccountChanges({ settings: { collapseLongMessages: "yes" } })).toBe("Collapse long messages must be true or false");
+    expect(parseAccountChanges({ collapseLongMessagesLines: 6, settings: { collapseLongMessages: true } })).toEqual({ collapseLongMessagesLines: 6, settings: { collapseLongMessages: true } });
+    expect(parseAccountChanges({ collapseLongMessagesLines: 60 })).toEqual({ collapseLongMessagesLines: 60 });
+    for (const lines of [5, 61, 16.5, "16", null, Number.NaN]) {
+      expect(parseAccountChanges({ collapseLongMessagesLines: lines })).toBe("Lines shown must be a whole number from 6 to 60");
+    }
+  });
+
+  it("knows a number of lines a folded message can show", () => {
+    expect([MIN_COLLAPSED_LINES, DEFAULT_COLLAPSED_LINES, MAX_COLLAPSED_LINES]).toEqual([6, 16, 60]);
+    expect([5, 6, 16, 60, 61, 7.5, "7"].map(isCollapsedLines)).toEqual([false, true, true, true, false, false, false]);
   });
 });
 
