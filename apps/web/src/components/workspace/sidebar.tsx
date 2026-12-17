@@ -1,7 +1,7 @@
 import { useContext, useId, useMemo, type MouseEvent, type ReactNode } from "react";
 import type { Favorites, LiveHang, Me, RoomId, Section, SidebarRoom, SidebarSection, UserId } from "@ember/protocol";
 import { ChatPlusIn, Headset, MessageText, NavArrowDown, NavArrowRight, StarSolid } from "@/components/icons/iconoir";
-import { RoomIcon } from "@/components/icons/room-icon";
+import { RoomIcon, shownRoomIcon } from "@/components/icons/room-icon";
 import { PageLink } from "@/components/page-link";
 import { useAccount } from "@/hooks/use-account";
 import { PeopleContext, useNameOf, usePausedUntil, usePresenceOf, type Presence } from "@/hooks/use-directory";
@@ -210,11 +210,10 @@ export function Sidebar({
           "[-webkit-touch-callout:none]",
           className,
           muted ? MUTED : unread && "font-[650]",
-          star && "cursor-grab",
           room.id === moving && "relative z-[1] cursor-grabbing bg-background! shadow-[0_4px_14px_var(--color-drag-shadow)] outline outline-muted-foreground",
         )}
       >
-        <RoomIcon icon={room.icon} size={19} className="w-[18px] shrink-0 text-center text-[22px] leading-none text-muted-foreground" />
+        <RoomIcon icon={shownRoomIcon(room)} size={19} className="w-[18px] shrink-0 text-center text-[22px] leading-none text-muted-foreground" />
         <span className="truncate">{room.name}</span>
         {/* The hang's mark, the dot or the count of mentions, and the star sit together at the row's end,
             pushed there by one auto margin. The star's muted at 65%. */}

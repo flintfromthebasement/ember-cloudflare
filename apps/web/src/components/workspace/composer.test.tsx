@@ -58,7 +58,7 @@ async function showComposer({
 } = {}) {
   // Hears a link's preview that comes once the message has gone.
   const addPreview = vi.fn((_preview: LinkPreview) => {});
-  const onSend = vi.fn((_body: string, _alsoSend: boolean): AddPreview | null => addPreview);
+  const onSend = vi.fn((_body: string, _alsoSend: boolean, _unpreviewed?: string[]): AddPreview | null => addPreview);
   const onSendFiles = vi.fn((_files: File[], _alsoSend: boolean) => {});
   const onTyping = vi.fn();
   const composer = createRef<ComposerHandle>();
@@ -898,20 +898,114 @@ describe("The buttons under the text", () => {
     expect(sendButton()).not.toHaveAttribute("data-empty");
   });
 
-  it("offers Text snippet and Upload from your computer from +, an × while they show, which opens the file picker", async () => {
+  it("offers Text snippet and Upload from your computer from +, an × while they show, which opens the file picker without stealing focus until it closes", async () => {
     const { input, user } = await showComposer();
-    const picking = vi.spyOn(fileField(), "click").mockImplementation(() => {});
+    const picking = vi.fn();
+    fileField().addEventListener("click", picking);
     expect(attach().querySelector("svg")).toHaveClass("iconoir-plus");
     await user.click(attach());
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Text snippetCtrl+Shift+Enter", "Upload from your computerCtrl+O"]);
-    expect(screen.getByRole("menuitem", { name: /Upload/ })).toHaveAttribute("aria-keyshortcuts", "Control+O");
+    const uploadItem = screen.getByRole("menuitem", { name: /Upload from your computer/ });
+    expect(uploadItem).toHaveAttribute("aria-keyshortcuts", "Control+O");
+    expect(uploadItem.tagName).toBe("LABEL");
+    expect(uploadItem).toHaveAttribute("for", fileField().id);
     expect(attach().querySelector("svg")).toHaveClass("iconoir-xmark");
 
-    await user.click(screen.getByRole("menuitem", { name: /Upload from your computer/ }));
+    await user.click(uploadItem);
     expect(picking).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     expect(attach().querySelector("svg")).toHaveClass("iconoir-plus");
+    // Focus stays away from the editor while the OS file picker opens, then returns once a file is picked or the picker is cancelled.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(input).not.toHaveFocus();
+
+    fireEvent(fileField(), new Event("cancel"));
     await waitFor(() => expect(input).toHaveFocus());
+  });
+
+  it("keeps the Upload label connected through click dispatch and its microtask checkpoint without relying on exit animations", async () => {
+    const { user } = await showComposer();
+    const picking = vi.fn();
+    fileField().addEventListener("click", picking);
+
+    // Mouse click (pointerdown -> pointerup -> click): label must remain connected through React's click handler
+    // and its post-listener microtask checkpoint so Blink's default label activation still fires with animation: none.
+    await user.click(attach());
+    const uploadItem = screen.getByRole("menuitem", { name: /Upload from your computer/ });
+    fireEvent.pointerDown(uploadItem);
+    fireEvent.pointerUp(uploadItem);
+    fireEvent.click(uploadItem);
+    expect(uploadItem.isConnected).toBe(true);
+    await Promise.resolve();
+    expect(uploadItem.isConnected).toBe(true);
+    expect(picking).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+
+    // Pointerup without prior pointerdown on the item (press on + then drag to item) fires a synthetic click on the label.
+    picking.mockClear();
+    await user.click(attach());
+    const draggedItem = screen.getByRole("menuitem", { name: /Upload from your computer/ });
+    fireEvent.pointerUp(draggedItem);
+    expect(draggedItem.isConnected).toBe(true);
+    await Promise.resolve();
+    expect(draggedItem.isConnected).toBe(true);
+    expect(picking).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+  });
+
+  it("activates the file picker once from the keyboard (Enter and Space) and returns focus after choosing files, except on touch screens", async () => {
+    const { input, user } = await showComposer();
+    const picking = vi.fn();
+    fileField().addEventListener("click", picking);
+    await user.click(attach());
+    screen.getByRole("menuitem", { name: /Upload from your computer/ }).focus();
+    await user.keyboard("{Enter}");
+    expect(picking).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(input).not.toHaveFocus();
+
+    await user.upload(fileField(), fileOf("agenda.txt"));
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(chips()).toEqual(["Remove agenda.txt"]);
+
+    // Space also activates the file picker once without double-opening.
+    picking.mockClear();
+    await user.click(attach());
+    screen.getByRole("menuitem", { name: /Upload from your computer/ }).focus();
+    await user.keyboard(" ");
+    expect(picking).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(input).not.toHaveFocus();
+
+    // On touch screens, picking or cancelling doesn't pop the on-screen keyboard back up.
+    touchScreen();
+    input.blur();
+    fireEvent(fileField(), new Event("cancel"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(input).not.toHaveFocus();
+  });
+
+  it("returns focus to the editor on Escape from +, and doesn't steal it when clicking outside", async () => {
+    const { input, user } = await showComposer();
+    await user.click(attach());
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    await waitFor(() => expect(input).toHaveFocus());
+
+    const outside = document.createElement("button");
+    outside.textContent = "Outside";
+    document.body.append(outside);
+    try {
+      await user.click(attach());
+      await user.click(outside);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(input).not.toHaveFocus();
+    } finally {
+      outside.remove();
+    }
   });
 
   it("opens the file picker on Cmd or Ctrl+O, and Text snippet on Cmd or Ctrl+Shift+Enter, which doesn't send", async () => {
@@ -2217,11 +2311,47 @@ describe("Link previews while writing", () => {
       await user.click(screen.getByRole("button", { name: "Remove" }));
       expect(shownPreviews(view)).toHaveLength(0);
       await user.type(input, " is calm{Enter}");
-      expect(onSend).toHaveBeenLastCalledWith("<p>https://basecamp.com is calm</p>", false);
+      // The room is told, so that it doesn't preview the link either.
+      expect(onSend).toHaveBeenLastCalledWith("<p>https://basecamp.com is calm</p>", false, ["https://basecamp.com", "https://basecamp.com/"]);
 
       await act(async () => {});
       expect(fetch).toHaveBeenCalledTimes(2);
       expect(addPreview).not.toHaveBeenCalled();
+    });
+
+    it("doesn't bring back a preview taken out as its link is pasted again, but adds the next link's, as Slack does", async () => {
+      const hey: LinkPreview = { title: "HEY", url: "https://hey.com/", image: null, description: "Email" };
+      const fetch = previews((url) => Response.json(url.includes("hey") ? hey : basecamp));
+      const { onSend, input, user, view } = await showComposer();
+      await user.paste("https://basecamp.com");
+      await screen.findByRole("link", { name: "Basecamp" });
+      await user.click(screen.getByRole("button", { name: "Remove" }));
+      expect(shownPreviews(view)).toHaveLength(0);
+
+      await user.type(input, " again ");
+      await user.paste("https://basecamp.com");
+      await act(async () => {});
+      expect(shownPreviews(view)).toHaveLength(0);
+
+      await user.type(input, " and ");
+      await user.paste("https://hey.com");
+      expect(await screen.findByRole("link", { name: "HEY" })).toHaveAttribute("href", "https://hey.com/");
+      expect(fetch).toHaveBeenCalledTimes(2);
+
+      await user.keyboard("{Enter}");
+      const [body, alsoSend, unpreviewed] = onSend.mock.calls[0]!;
+      expect(body).toContain("https://hey.com/");
+      expect(alsoSend).toBe(false);
+      expect(unpreviewed).toEqual(["https://basecamp.com", "https://basecamp.com/"]);
+    });
+
+    it("tells the room of nothing taken out when every preview added is still there", async () => {
+      previews(() => Response.json(basecamp));
+      const { onSend, user } = await showComposer();
+      await user.paste("https://basecamp.com");
+      await screen.findByRole("link", { name: "Basecamp" });
+      await user.keyboard("{Enter}");
+      expect(onSend.mock.calls[0]).toHaveLength(2);
     });
 
     it("asks for a pasted link changed before the message went as it went, rather than add the pasted one's preview", async () => {

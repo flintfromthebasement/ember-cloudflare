@@ -1,10 +1,12 @@
 import {
   PARENT_TEXT_LENGTH,
   parentTextOf,
+  POST_REPLIES_SHOWN,
   THREAD_FACES,
   type Boost,
   type Card,
   type Message,
+  type Post,
   type RoomId,
   type SpecialMention,
   type ThreadSummary,
@@ -13,7 +15,7 @@ import {
   type UserId,
 } from "@ember/protocol";
 import type { MessageHang } from "@ember/protocol/hangs";
-import { hasLinkable, type PreparedBody } from "@ember/richtext";
+import { hasLinkable, sameLink, type PreparedBody } from "@ember/richtext";
 import { statement, type Db, type Statement } from "./db";
 import { fileSigner, type FileSigner } from "./files/addresses";
 import { deletingAllFiles, deletingFilesOf, type AttachedFile } from "./files/blobs";
@@ -46,6 +48,8 @@ interface MessageRow {
   mentions: string;
   /** Whom its special mention notified (migrations/0082_message_notifies.sql), or null for none. */
   notifies: SpecialMention | null;
+  /** The links it isn't previewed with, a JSON array (migrations/0093_unpreviewed_links.sql), or null for none; missing from a search index row. */
+  unpreviewed?: string | null;
   created_at: string;
   updated_at: string;
   edited_at: string | null;
@@ -70,6 +74,10 @@ interface MessageRow {
   repliers?: string | null;
   /** For a reply, the start of its parent's plain text, or null once the parent is deleted. */
   parent_text?: string | null;
+  /** For a reply to a comment, the comment, or null; missing from a row the search index kept before comments had replies. */
+  reply_to_id?: string | null;
+  /** For a comment, how many replies to it there are, or null for any other message. */
+  reply_count?: number | null;
   /**
    * What a hang's message says of its hang, as JSON (`MessageHang`), or null for any other message,
    * or missing from a row the search index kept before hangs had messages.
@@ -163,6 +171,7 @@ interface DeletingRow {
   huddle: number;
   /** 1 when its thread has replies left once the messages being deleted have gone. */
   replies_left: number;
+  reply_to_id: string | null;
 }
 
 /**
@@ -170,7 +179,7 @@ interface DeletingRow {
  * its thread already, whether it's a hang's, and whether its thread has replies other than those a JSON
  * array ?2 names.
  */
-const REPLIES_LEFT = `SELECT id, parent_id, deleted, huddle IS NOT NULL AS huddle, EXISTS (
+const REPLIES_LEFT = `SELECT id, parent_id, reply_to_id, deleted, huddle IS NOT NULL AS huddle, EXISTS (
     SELECT 1 FROM messages AS replies WHERE replies.parent_id = messages.id AND replies.id NOT IN (SELECT value FROM json_each(?2))
   ) AS replies_left
   FROM messages WHERE room_id = ?1 AND id IN (SELECT value FROM json_each(?3))`;
@@ -282,6 +291,8 @@ function toMessage(row: MessageRow): Message {
     // A row the search index kept from before threads has none of their columns.
     ...(row.parent_id != null && { parentId: row.parent_id, alsoSent: row.in_room === 1, parentText: row.parent_text ?? "" }),
     ...(thread && { thread }),
+    ...(row.reply_to_id != null && { replyToId: row.reply_to_id }),
+    ...(row.reply_count != null && row.reply_count > 0 && { replyCount: row.reply_count }),
     ...(row.huddle != null && { huddle: JSON.parse(row.huddle) as MessageHang }),
     ...(row.joined === 1 && { joined: true as const }),
     ...(row.deleted === 1 && { deleted: true }),
@@ -323,6 +334,20 @@ export interface PostedFile {
  * each under the name they wrote the latest with: the replies with none later by their writers, newest
  * first, which the thread's index reads in order, so nothing is sorted.
  */
+/** Sets the links a message isn't previewed with. */
+const SET_UNPREVIEWED = `UPDATE messages SET unpreviewed = ? WHERE room_id = ? AND id = ?`;
+
+/** The most links one message keeps from being previewed, the oldest going first past it. */
+const MAX_KEPT_UNPREVIEWED = 50;
+
+/** `kept` and `links`, as `sameLink` writes them, once each, the newest `MAX_KEPT_UNPREVIEWED`: one given again counts as new. */
+function withLinks(kept: string[], links: string[]): string[] {
+  const given = links.map(sameLink);
+  return [...new Set([...kept.filter((link) => !given.includes(link)), ...given])].slice(-MAX_KEPT_UNPREVIEWED);
+}
+
+export { MAX_KEPT_UNPREVIEWED };
+
 const SELECT_MESSAGES = `SELECT messages.*, (
     SELECT json_group_array(json_object('id', boosts.id, 'message_id', boosts.message_id, 'booster_id', boosts.booster_id,
       'booster_name', boosts.booster_name, 'content', boosts.content, 'created_at', boosts.created_at))
@@ -341,7 +366,9 @@ const SELECT_MESSAGES = `SELECT messages.*, (
     )
   ) END AS repliers, CASE WHEN messages.parent_id IS NOT NULL THEN (
     SELECT substr(parents.plain_text, 1, ${PARENT_TEXT_LENGTH}) FROM messages AS parents WHERE parents.id = messages.parent_id
-  ) END AS parent_text FROM messages`;
+  ) END AS parent_text, CASE WHEN messages.parent_id IS NOT NULL AND messages.reply_to_id IS NULL THEN (
+    SELECT count(*) FROM messages AS answers WHERE answers.reply_to_id = messages.id
+  ) END AS reply_count FROM messages`;
 
 // The newest page and the pages before and after a message are separate statements: SQLite can't seek an
 // index through `? IS NULL OR id < ?`, so a single statement walked the room from its newest message
@@ -414,6 +441,35 @@ export const DELETION_OF = `SELECT seq FROM message_deletions WHERE room_id = ? 
 const MESSAGES_WITH_IDS = `${SELECT_MESSAGES} WHERE room_id = ? AND id IN (SELECT value FROM json_each(?))`;
 
 /**
+ * A posts room's posts, its messages that aren't replies, by their latest activity: the id of a post's
+ * newest reply, or its own without one, newest first, the newest and the page before an activity as the
+ * timeline's pages are. Each groups the room's messages by post, every one of them, which suits a posts
+ * room's few, slow conversations rather than a busy room of chat.
+ */
+const POSTS_ACTIVITY = `SELECT coalesce(parent_id, id) AS post_id, max(id) AS active_id FROM messages WHERE room_id = ? GROUP BY post_id`;
+export const NEWEST_POSTS = `${POSTS_ACTIVITY} ORDER BY active_id DESC LIMIT ?`;
+export const POSTS_BEFORE = `${POSTS_ACTIVITY} HAVING max(id) < ? ORDER BY active_id DESC LIMIT ?`;
+
+/** The newest `POST_REPLIES_SHOWN` comments, replies that aren't replies to comments, in each of the threads whose parents a JSON array lists. */
+const NEWEST_REPLIES_OF = `${SELECT_MESSAGES} WHERE room_id = ? AND id IN (
+    SELECT id FROM (
+      SELECT id, row_number() OVER (PARTITION BY parent_id ORDER BY id DESC) AS place FROM messages
+      WHERE parent_id IN (SELECT value FROM json_each(?)) AND reply_to_id IS NULL
+    ) WHERE place <= ${POST_REPLIES_SHOWN}
+  )`;
+
+/** A post's comments, the replies in its thread that aren't replies to comments, newest first: the newest, and those before one. */
+export const NEWEST_COMMENTS = `${SELECT_MESSAGES} WHERE room_id = ? AND parent_id = ? AND reply_to_id IS NULL ORDER BY id DESC LIMIT ?`;
+export const COMMENTS_BEFORE = `${SELECT_MESSAGES} WHERE room_id = ? AND parent_id = ? AND reply_to_id IS NULL AND id < ? ORDER BY id DESC LIMIT ?`;
+
+/** A comment's replies, oldest first: the oldest, and those after one. */
+export const OLDEST_COMMENT_REPLIES = `${SELECT_MESSAGES} WHERE room_id = ? AND reply_to_id = ? ORDER BY id LIMIT ?`;
+export const COMMENT_REPLIES_AFTER = `${SELECT_MESSAGES} WHERE room_id = ? AND reply_to_id = ? AND id > ? ORDER BY id LIMIT ?`;
+
+/** The replies to the comments of room ?1 a JSON array ?2 names, which go when their comments do. */
+const REPLIES_TO_COMMENTS = `SELECT id FROM messages WHERE room_id = ?1 AND reply_to_id IN (SELECT value FROM json_each(?2))`;
+
+/**
  * The longest row the search index keeps for a result to show, in UTF-16 code units: a row of Durable
  * Object SQLite takes 2 MB, and each unit takes at most 3 bytes of UTF-8, so this leaves room for the rest
  * of the index's row. A message with more, as one with many cards can have, goes without, and a search
@@ -441,6 +497,8 @@ export interface ThreadSnapshot {
 export interface InThread {
   parent: Message;
   alsoSend: boolean;
+  /** For a reply to a comment in the thread, the comment. */
+  replyTo?: Message;
 }
 
 /** A message changed as another changed, with the number of its change. */
@@ -590,6 +648,61 @@ export class MessageStore {
     return { parent, ...(await this.toPage(await this.db.all<MessageRow>(NEWEST_REPLIES, this.roomId, parentId, limit + 1), limit)) };
   }
 
+  /**
+   * Up to `limit` of the room's posts whose latest activity came before `before`, or its newest without
+   * it, newest activity first, each with its newest replies, and whether there are older ones still.
+   */
+  async posts(limit: number, before?: string): Promise<{ posts: Post[]; hasMore: boolean }> {
+    const activity =
+      before === undefined
+        ? await this.db.all<{ post_id: string; active_id: string }>(NEWEST_POSTS, this.roomId, limit + 1)
+        : await this.db.all<{ post_id: string; active_id: string }>(POSTS_BEFORE, this.roomId, before, limit + 1);
+    const shown = activity.slice(0, limit);
+    const ids = JSON.stringify(shown.map((row) => row.post_id));
+    const [parents, replies] = await Promise.all([
+      this.db.all<MessageRow>(MESSAGES_WITH_IDS, this.roomId, ids).then((rows) => this.messagesOf(rows)),
+      this.db.all<MessageRow>(NEWEST_REPLIES_OF, this.roomId, ids).then((rows) => this.messagesOf(rows)),
+    ]);
+    const byId = new Map(parents.map((message) => [message.id, message]));
+    const posts = shown.flatMap(({ post_id, active_id }) => {
+      const message = byId.get(post_id);
+      if (!message) return [];
+      const shownReplies = replies.filter((reply) => reply.parentId === post_id).sort((a, b) => (a.id < b.id ? -1 : 1));
+      return [{ message, replies: shownReplies, activeId: active_id }];
+    });
+    return { posts, hasMore: activity.length > limit };
+  }
+
+  /** Up to `limit` of the comments on post `parentId` before `before`, or its newest, newest first, and whether there are older ones still. */
+  async comments(parentId: string, limit: number, before?: string): Promise<{ comments: Message[]; hasMore: boolean }> {
+    const rows =
+      before === undefined
+        ? await this.db.all<MessageRow>(NEWEST_COMMENTS, this.roomId, parentId, limit + 1)
+        : await this.db.all<MessageRow>(COMMENTS_BEFORE, this.roomId, parentId, before, limit + 1);
+    return { comments: await this.messagesOf(rows.slice(0, limit)), hasMore: rows.length > limit };
+  }
+
+  /** Up to `limit` of the replies to comment `commentId` after `after`, or its oldest, oldest first, and whether there are newer ones still. */
+  async commentReplies(commentId: string, limit: number, after?: string): Promise<{ replies: Message[]; hasMore: boolean }> {
+    const rows =
+      after === undefined
+        ? await this.db.all<MessageRow>(OLDEST_COMMENT_REPLIES, this.roomId, commentId, limit + 1)
+        : await this.db.all<MessageRow>(COMMENT_REPLIES_AFTER, this.roomId, commentId, after, limit + 1);
+    return { replies: await this.messagesOf(rows.slice(0, limit)), hasMore: rows.length > limit };
+  }
+
+  /** Post `postId` as a posts room shows it, or null when the room has no such post or it's a reply. */
+  async post(postId: string): Promise<Post | null> {
+    const message = await this.find(postId);
+    if (!message || message.parentId !== undefined) return null;
+    const ids = JSON.stringify([postId]);
+    const [activity, replies] = await Promise.all([
+      this.db.all<{ active_id: string | null }>(`SELECT max(id) AS active_id FROM messages WHERE room_id = ? AND parent_id = ?`, this.roomId, postId),
+      this.db.all<MessageRow>(NEWEST_REPLIES_OF, this.roomId, ids).then((rows) => this.messagesOf(rows)),
+    ]);
+    return { message, replies: replies.sort(byId), activeId: activity[0]?.active_id ?? postId };
+  }
+
   /** The newest `limit` replies in the thread of `parentId` older than `before`, oldest first. */
   async repliesBefore(parentId: string, before: string, limit: number): Promise<Page> {
     return this.toPage(await this.db.all<MessageRow>(REPLIES_BEFORE, this.roomId, parentId, before, limit + 1), limit);
@@ -719,13 +832,14 @@ export class MessageStore {
     kind: "message" | "reply" = "message",
     posted?: PostedFile,
     inThread?: InThread,
-  ): Promise<{ message: Message; seq: number; parent: Changed | null }> {
+  ): Promise<{ message: Message; seq: number; parent: Changed | null; comment: Changed | null }> {
     const inRoom = !inThread || inThread.alsoSend;
+    const replyTo = inThread?.replyTo;
     const seq = await this.change(
       (seq) => [
         statement(
-          `INSERT INTO messages (id, room_id, client_message_id, creator_id, creator_name, body, plain_text, mentions, notifies, created_at, updated_at, change_seq, attachment, cards, parent_id, in_room)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO messages (id, room_id, client_message_id, creator_id, creator_name, body, plain_text, mentions, notifies, created_at, updated_at, change_seq, attachment, cards, parent_id, in_room, reply_to_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           this.roomId,
           clientMessageId,
@@ -742,19 +856,24 @@ export class MessageStore {
           body.cards ? JSON.stringify(body.cards) : null,
           inThread?.parent.id ?? null,
           inRoom ? 1 : 0,
+          replyTo?.id ?? null,
         ),
         logEvent(this.roomId, kind, creator.id, now, id, inRoom),
         logIndexing(this.roomId, id),
         ...(posted ? [posted.finished(id)] : []),
         ...(inThread ? [this.numbered(inThread.parent.id, seq + 1), logIndexing(this.roomId, inThread.parent.id)] : []),
+        // The comment a reply answers counts it.
+        ...(replyTo ? [this.numbered(replyTo.id, seq + 2)] : []),
         ...(inThread?.parent.huddle ? [logHangsOver(this.roomId, JSON.stringify([inThread.parent.id]))] : []),
       ],
-      inThread ? 2 : 1,
+      replyTo ? 3 : inThread ? 2 : 1,
     );
-    // The room is the only writer of its messages, so the parent is as this left it.
+    // The room is the only writer of its messages, so the parent and the comment are as this left them.
     const parent = inThread ? { message: (await this.find(inThread.parent.id))!, seq: seq + 1 } : null;
+    const comment = replyTo ? { message: (await this.find(replyTo.id))!, seq: seq + 2 } : null;
     return {
       parent,
+      comment,
       message: {
         id,
         clientMessageId,
@@ -771,6 +890,7 @@ export class MessageStore {
         ...(posted && { attachment: await shownFile(this.roomId, posted.file, await this.sign()) }),
         ...(body.cards && { cards: body.cards }),
         ...(inThread && { parentId: inThread.parent.id, alsoSent: inThread.alsoSend, parentText: parentTextOf(inThread.parent.plainText) }),
+        ...(replyTo && { replyToId: replyTo.id }),
       },
       seq,
     };
@@ -919,9 +1039,33 @@ export class MessageStore {
     return this.replaceBody(message, body, now, message.editedAt);
   }
 
-  private async replaceBody(message: Message, body: StoredBody, now: string, editedAt: string | null): Promise<{ message: Message; seq: number; inThread: boolean }> {
+  /**
+   * Gives `message` the text `body`, its own without its preview of `url`, as its writer or an administrator
+   * took it out, as `addPreview` does, without marking it edited, and keeps `url` from being previewed in it again.
+   */
+  async removePreview(message: Message, body: StoredBody, url: string, now: string): Promise<{ message: Message; seq: number; inThread: boolean }> {
+    const links = withLinks(await this.unpreviewedLinks(message.id), [url]);
+    return this.replaceBody(message, body, now, message.editedAt, [statement(SET_UNPREVIEWED, JSON.stringify(links), this.roomId, message.id)]);
+  }
+
+  /** The links message `messageId` isn't previewed with, as `sameLink` writes them. */
+  async unpreviewedLinks(messageId: string): Promise<string[]> {
+    const [row] = await this.db.all<{ unpreviewed: string | null }>(`SELECT unpreviewed FROM messages WHERE room_id = ? AND id = ?`, this.roomId, messageId);
+    return row?.unpreviewed ? (JSON.parse(row.unpreviewed) as string[]) : [];
+  }
+
+  /** Keeps `links` from being previewed in message `messageId`, as well as those it already isn't previewed with. Nobody is told, since nothing shows it. */
+  async unpreviewLinks(messageId: string, links: string[]): Promise<void> {
+    if (links.length === 0) return;
+    const kept = await this.unpreviewedLinks(messageId);
+    const all = withLinks(kept, links);
+    if (all.length !== kept.length || all.some((link, i) => link !== kept[i])) await this.db.run(SET_UNPREVIEWED, JSON.stringify(all), this.roomId, messageId);
+  }
+
+  private async replaceBody(message: Message, body: StoredBody, now: string, editedAt: string | null, also: Statement[] = []): Promise<{ message: Message; seq: number; inThread: boolean }> {
     const logThread = message.parentId !== undefined ? logThreadChanged(this.roomId, message.parentId, now) : logParentThreadChanged(this.roomId, message.id, now);
     const { seq, results } = await this.changeWithResults((seq) => [
+      ...also,
       statement(
         `UPDATE messages SET body = ?, plain_text = ?, mentions = ?, notifies = ?, updated_at = ?, edited_at = ?, change_seq = ?, cards = ? WHERE room_id = ? AND id = ?`,
         body.html,
@@ -1001,7 +1145,9 @@ export class MessageStore {
    * ids go as JSON values, which a page of them can fill.
    */
   async delete(ids: string[]): Promise<Deletion> {
-    const listed = JSON.stringify(ids);
+    // A comment's replies go with it.
+    const answers = (await this.db.all<{ id: string }>(REPLIES_TO_COMMENTS, this.roomId, JSON.stringify(ids))).map(({ id }) => id);
+    const listed = JSON.stringify([...new Set([...ids, ...answers])]);
     const named = await this.db.all<DeletingRow>(REPLIES_LEFT, this.roomId, listed, listed);
     const kept = named.filter((row) => row.replies_left === 1 && row.deleted === 0).map((row) => row.id);
     const deletedIds = named.filter((row) => row.replies_left === 0).map((row) => row.id);
@@ -1011,7 +1157,10 @@ export class MessageStore {
     const parents = parentIds.length === 0 ? [] : await this.db.all<DeletingRow>(REPLIES_LEFT, this.roomId, JSON.stringify(deletedIds), JSON.stringify(parentIds));
     const emptied = parents.filter((row) => row.deleted === 1 && row.replies_left === 0).map((row) => row.id);
     deletedIds.push(...emptied);
-    const changedIds = [...kept, ...parents.map((row) => row.id).filter((id) => !emptied.includes(id))];
+    // The comments that lose replies, but for those deleted themselves, count them again.
+    const gone = new Set(deletedIds);
+    const commentIds = [...new Set(named.flatMap((row) => (row.replies_left === 0 && row.reply_to_id !== null && !gone.has(row.reply_to_id) ? [row.reply_to_id] : [])))];
+    const changedIds = [...kept, ...parents.map((row) => row.id).filter((id) => !emptied.includes(id)), ...commentIds.filter((id) => !kept.includes(id))];
     const threadsGone = [...named.filter((row) => row.replies_left === 0 && row.parent_id === null).map((row) => row.id), ...emptied];
     const threadsEmptied = parents.filter((row) => row.deleted === 0 && row.replies_left === 0).map((row) => row.id);
     const threadsChanged = [...kept, ...parents.filter((row) => row.replies_left === 1).map((row) => row.id)];

@@ -1,7 +1,7 @@
-import { lazy, Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { lazy, Suspense, useContext, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { flushSync } from "react-dom";
-import { MAX_FILE_SIZE, THREAD_DELETED, type LinkPreview, type ScheduledMessage } from "@ember/protocol";
-import { hasPreview, linkedUrls, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, writtenBody } from "@ember/richtext/dom";
+import { MAX_FILE_SIZE, MAX_UNPREVIEWED_LINKS, THREAD_DELETED, type LinkPreview, type ScheduledMessage } from "@ember/protocol";
+import { hasPreview, linkedUrls, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, previewedLinks, sameLink, writtenBody } from "@ember/richtext/dom";
 import { AtSign, Microphone, Page, Send, SlashSquare, TextSquare, VideoCamera, XmarkCircle } from "@/components/icons/iconoir";
 import { useNameOf } from "@/hooks/use-directory";
 import type { Scheduling } from "@/hooks/use-room";
@@ -270,11 +270,15 @@ interface DraftPreviews {
   asking: Asking | null;
   /** The links whose previews it has asked for, as `linkedUrls` finds them. */
   asked: Set<string>;
-  /** Whether it has added a preview, so that one taken out of what's written stays out. */
-  added: boolean;
+  /**
+   * The previews it has added, each pasted link's own address, as `linkedUrls` finds it, to that of the page
+   * its preview is of, as `sameLink` writes it: a preview taken out of what's written stays out, and pasting
+   * its link again doesn't bring it back, as in Slack.
+   */
+  added: Map<string, string>;
 }
 
-const noPreviews = (): DraftPreviews => ({ asking: null, asked: new Set(), added: false });
+const noPreviews = (): DraftPreviews => ({ asking: null, asked: new Set(), added: new Map() });
 
 /**
  * A link pasted in the composer gets the preview of the page it goes to below its paragraph, when the
@@ -296,14 +300,17 @@ function useLinkPreviews(opening: number) {
 
   const pasted = async ({ url, insertBelowLink }: PastedLink) => {
     const previews = draft.current;
+    const link = linkedUrls(url)[0] ?? url;
+    // A link whose preview is below it already, or was taken out, gets no other.
+    if (previews.added.has(link)) return;
     previews.asking?.request.abort();
     const request = new AbortController();
-    const asking: Asking = { url: linkedUrls(url)[0] ?? url, request, preview: fetchLinkPreview(url, request.signal).catch(() => null) };
+    const asking: Asking = { url: link, request, preview: fetchLinkPreview(url, request.signal).catch(() => null) };
     previews.asking = asking;
     previews.asked.add(asking.url);
     const preview = await asking.preview;
     if (!preview || request.signal.aborted || asking.sent) return;
-    previews.added = true;
+    previews.added.set(asking.url, sameLink(preview.url));
     const content = previewContent({ href: preview.url, url: preview.image ?? undefined, filename: preview.title, description: preview.description });
     insertBelowLink(content, { attachment: { contentType: OPENGRAPH_EMBED_CONTENT_TYPE } });
   };
@@ -313,7 +320,7 @@ function useLinkPreviews(opening: number) {
     const { asking, asked, added } = draft.current;
     draft.current = noPreviews();
     // Whole addresses, so that a link changed after it was pasted doesn't take the preview of the one pasted.
-    const links = added || hasPreview(body) ? null : linkedUrls(writtenBody(body).plainText);
+    const links = added.size > 0 || hasPreview(body) ? null : linkedUrls(writtenBody(body).plainText);
     if (asking && links?.includes(asking.url)) asking.sent = true;
     else asking?.request.abort();
     if (!links) return;
@@ -321,7 +328,17 @@ function useLinkPreviews(opening: number) {
     void pastedPreview.then((found) => found ?? typedLinkPreview(links, asked)).then((found) => found && addPreview(found));
   };
 
-  return { pasted, sent, dropped };
+  /**
+   * The links whose previews were taken out of `body`, which is about to go: each pasted link's own address
+   * and that of the page its preview was of, for the room not to preview them in it.
+   */
+  const unpreviewedIn = (body: string): string[] => {
+    const shown = new Set(previewedLinks(body));
+    const out = [...draft.current.added].filter(([, page]) => !shown.has(page)).flatMap(([link, page]) => [link, page]);
+    return [...new Set(out)].slice(0, MAX_UNPREVIEWED_LINKS);
+  };
+
+  return { pasted, sent, dropped, unpreviewedIn };
 }
 
 /** The preview of the first of a message's `links` to a web page whose preview wasn't `asked` for as it was pasted. */
@@ -469,12 +486,22 @@ interface Props {
   /** Whether Also send to the room starts ticked, as a reply that went with it ticked, but unanswered, left it. */
   defaultAlsoSend?: boolean;
   /**
+   * Whether the room is a posts room: its composer starts a post, and a thread's replies stay in the
+   * thread, without Also send to the room.
+   */
+  posts?: boolean;
+  /** What it says while nothing's written, in place of the one it picks for its room or thread. */
+  placeholder?: string;
+  /** Whether it takes files, as every composer does but a reply to a comment's. */
+  files?: boolean;
+  /**
    * Sends a message, its body markup, answering how to add the preview of a link in it that comes once
    * it has gone, `true` when sent without post-send preview updates, null when it didn't go, or a
    * Promise settling to `true` once stored, a refusal reason to show above the card, or `false` when
-   * failed (keeping what's written and its draft intact until stored).
+   * failed (keeping what's written and its draft intact until stored). `unpreviewed`, when there are
+   * some, are the links whose previews were taken out of it, which the room isn't to preview in it.
    */
-  onSend: (body: string, alsoSend: boolean) => AddPreview | true | null | Promise<boolean | string>;
+  onSend: (body: string, alsoSend: boolean, unpreviewed?: string[]) => AddPreview | true | null | Promise<boolean | string>;
   /** Sends files, each as a message of its own, before the message written with them. */
   onSendFiles: (files: File[], alsoSend: boolean) => void;
   onTyping?: (active: boolean) => void;
@@ -551,6 +578,9 @@ export function Composer({
   disabled,
   deferEditor = false,
   threadId,
+  posts = false,
+  placeholder: givenPlaceholder,
+  files = true,
   defaultAlsoSend = false,
   onSend,
   onSendFiles,
@@ -589,7 +619,8 @@ export function Composer({
   const [writingSnippet, setWritingSnippet] = useState(false);
   // The clip being recorded: a video clip in its dialog, or an audio clip over the card. Where the browser can't record one, there are no buttons for them.
   const [recordingClip, setRecordingClip] = useState<ClipKind | null>(null);
-  const [clips] = useState(recordsClips);
+  const [recordsClipsHere] = useState(recordsClips);
+  const clips = files && recordsClipsHere;
   const clipButton = onCommand ? CLIP_BUTTON : CLIP_BUTTON_WITHOUT_SHORTCUT;
   // The drafts put aside here, which Manage drafts lists, and whether they couldn't be kept, which leaves
   // what's written as it was. Where this browser can't keep them at all, there's no Manage drafts.
@@ -614,7 +645,20 @@ export function Composer({
   // Whether the editor can be written in, which Emoji and Mention someone wait for, since what they wrote before
   // would be lost.
   const [editorReady, setEditorReady] = useState(false);
+  const fileInputId = useId();
   const fileField = useRef<HTMLInputElement>(null);
+  // Runs after the event so browser/user-event post-dialog focus on the input doesn't overwrite it.
+  const returnFocusAfterPicker = () => {
+    if (!hasTouchKeyboard()) queueMicrotask(() => editor.current?.focus());
+  };
+  useEffect(() => {
+    const field = fileField.current;
+    if (!field) return;
+    // Native cancel fires when the file picker is dismissed; React doesn't wire onCancel on <input>.
+    const onCancel = () => returnFocusAfterPicker();
+    field.addEventListener("cancel", onCancel);
+    return () => field.removeEventListener("cancel", onCancel);
+  }, []);
   const videoClipButton = useRef<HTMLButtonElement>(null);
   // Whether the editor was blank when it last changed, so emptying it tells the room you've stopped once.
   const wasBlank = useRef(!draft);
@@ -628,7 +672,7 @@ export function Composer({
   const running = useRef(false);
   // Why the room wouldn't take what's written here, which went back to be changed, until something's sent.
   const [refusal, setRefusal] = useState<{ key: string; why: string } | null>(null);
-  const placeholder = threadId !== undefined ? "Reply…" : `Message ${direct ? "" : "#"}${roomName}`;
+  const placeholder = givenPlaceholder ?? (threadId !== undefined ? "Reply…" : posts ? `Start a post in #${roomName}` : `Message ${direct ? "" : "#"}${roomName}`);
   // Only a message to a room's timeline notifies it, so only its composer asks first.
   const notifyConfirm = useNotifyConfirm(roomId, roomName, !direct && threadId === undefined, () => editor.current?.focus());
 
@@ -748,7 +792,9 @@ export function Composer({
     if (!written) return;
     if (body !== null) {
       // One the room won't take, as when it's too long, stays to be cut down.
-      const sent = onSend(body, sendAlso);
+      // With the links whose previews were taken out of it, when there are some.
+      const unpreviewed = linkPreviews.unpreviewedIn(body);
+      const sent = unpreviewed.length > 0 ? onSend(body, sendAlso, unpreviewed) : onSend(body, sendAlso);
       if (!sent) return;
       if (sent instanceof Promise) {
         // Cancel any in-flight link preview for this message so a late embed cannot alter editor markup before send resolves.
@@ -983,7 +1029,7 @@ export function Composer({
     if (uploadsFiles(event) || writesSnippet(event)) {
       event.preventDefault();
       event.stopPropagation();
-      if (uploadsFiles(event)) fileField.current?.click();
+      if (files && uploadsFiles(event)) fileField.current?.click();
       else setWritingSnippet(true);
       return;
     }
@@ -1018,9 +1064,9 @@ export function Composer({
         // what was said about files too large.
         onPaste={(event) => {
           if (event.clipboardData.files.length > 0) event.preventDefault();
-          picked.add(event.clipboardData.files);
+          if (files) picked.add(event.clipboardData.files);
         }}
-        {...dropTarget(picked.add)}
+        {...(files && dropTarget(picked.add))}
       >
         <TypingIndicator typists={typing} />
         {/* What's scheduled here, the files picked, those too large to send, and the command being written, or a / that names none, or drafts that couldn't be saved, or what couldn't be scheduled. */}
@@ -1117,22 +1163,28 @@ export function Composer({
             </Suspense>
           </div>
           <div className="flex flex-none items-center gap-0.5 @max-[34.625rem]:flex-wrap">
-            {/* Upload from your computer's, and Cmd or Ctrl+O's, file picker. */}
+            {/* Upload from your computer's, and Cmd or Ctrl+O's, file picker (kept in layout rather than display:none for standalone PWAs). */}
             <input
+              id={fileInputId}
               ref={fileField}
               type="file"
               multiple
-              hidden
               disabled={disabled}
+              tabIndex={-1}
+              aria-hidden="true"
+              className="sr-only"
+              style={{ opacity: 0 }}
               onChange={(event) => {
                 picked.add(event.target.files ?? []);
                 // So picking the same file again is a change.
                 event.target.value = "";
+                returnFocusAfterPicker();
               }}
             />
+            {files && (
             <AttachMenu
               disabled={disabled}
-              onUpload={() => fileField.current?.click()}
+              fileInputId={fileInputId}
               onSnippet={() => setWritingSnippet(true)}
               onRecordClip={clips ? setRecordingClip : undefined}
               clipsInRow={() => shownInRow(videoClipButton.current)}
@@ -1144,6 +1196,7 @@ export function Composer({
               // Slack's + sits in a circle of its own.
               className={cn(BUTTON, "rounded-full bg-hover hover:not-active:brightness-95 aria-expanded:brightness-95")}
             />
+            )}
             <ShortcutTooltip label={formattingShown ? "Hide formatting" : "Show formatting"}>
               <button
                 type="button"
@@ -1226,7 +1279,7 @@ export function Composer({
                 bigger buttons too, as on a phone held upright. A button added to the row takes room from the
                 label, so this grows with it, as for Manage drafts, whose room is kept while it isn't there, so the
                 label doesn't move as it comes. */}
-            {threadId !== undefined && (
+            {threadId !== undefined && !posts && (
               <label className="mr-2 ml-2.5 flex min-w-0 cursor-pointer items-center gap-[7px] text-[13px] leading-[18px] text-message-muted @max-[34.625rem]:order-first @max-[34.625rem]:mr-0 @max-[34.625rem]:ml-2 @max-[34.625rem]:min-h-7 @max-[34.625rem]:basis-full touch:ml-0 touch:min-h-11 touch:pl-3.5 touch:text-sm">
                 <input
                   type="checkbox"

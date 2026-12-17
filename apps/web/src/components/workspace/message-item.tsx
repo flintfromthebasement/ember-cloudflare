@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useContext, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { CardAction, EphemeralMessage, Me, Message, User } from "@ember/protocol";
 import { isAllEmoji } from "@ember/richtext/dom";
 import { NavArrowRight } from "@/components/icons/iconoir";
@@ -9,16 +9,17 @@ import { ReportingContext } from "@/hooks/use-reporting";
 import { PeopleContext } from "@/hooks/use-directory";
 import { useHold } from "@/hooks/use-hold";
 import { usePersonCard } from "@/hooks/use-person-card";
-import { messagePath, permalinkOf, personPath, threadPath } from "@/hooks/use-route";
+import { messagePath, navigate, permalinkOf, personPath, threadPath } from "@/hooks/use-route";
 import { cardsQuote, dateTimeLabel, lastReplyLabel, timeLabel } from "@/lib/messages";
 import { isPending, type PendingMessage } from "@/lib/room-state";
 import { cn } from "@/lib/utils";
 import { AgentBadge, isAgent } from "./agent-badge";
+import { MemberBadgeOf } from "./member-badge";
 import { Attachment } from "./attachment";
 import { BotCards } from "./bot-card";
 import { HangShown, HangSummary, HangTile, HangTitle, isLive } from "./hang-message";
 import { MessageActionsMenu, type MessageActionsHandle } from "./message-actions-menu";
-import { MessageBody, shownBody } from "./message-body";
+import { MessageBody, PreviewRemoval, shownBody } from "./message-body";
 import { MessageBoosts } from "./message-boosts";
 import { FixedMessageEditor, MessageEditor, type MessageEditorHandle } from "./message-editor";
 import { UploadCard } from "./upload-card";
@@ -33,6 +34,8 @@ export interface MessageActions {
   edit: (messageId: string, body: string) => boolean;
   /** Returns whether the deletion was sent. */
   remove: (messageId: string) => boolean;
+  /** Takes the message's preview of `url` out, without marking it edited. Returns whether that was sent. */
+  unpreview: (messageId: string, url: string) => boolean;
   /** Clicks a button that acts on one of a message's cards, answering whether its bot took the click, once the room says. */
   click: (messageId: string, action: CardAction) => Promise<boolean>;
 }
@@ -87,6 +90,8 @@ interface Props {
   thread?: ThreadPlace;
   /** Whether the message's thread is open beside its room, which marks it there, as Slack does. */
   open?: boolean;
+  /** Whether it's a post in a posts room, whose card shows its replies in place of its thread's summary. */
+  post?: boolean;
   /** The name of the room the message is in, which a join line says its author joined, unless `thread` names it. */
   roomName?: string;
 }
@@ -105,6 +110,11 @@ function UnrenderableMessage() {
     </article>
   );
 }
+
+/** A phone or tablet, where tapping a message in a room opens its thread, as Slack's apps do. */
+const TAP_OPENS_THREAD = "(hover: none) and (pointer: coarse)";
+/** What a tap does something with already, so tapping it never opens the thread too. */
+const TAPPABLE = 'a, button, input, textarea, select, label, summary, video, audio, img, [contenteditable], [role="button"], [role="link"], [role="menuitem"]';
 
 /** How many replies a thread has, as its summary and its panel say it. */
 export const repliesLabel = (count: number) => (count === 1 ? "1 reply" : `${count} replies`);
@@ -172,6 +182,8 @@ interface StandInProps {
   message: Message;
   thread?: ThreadPlace;
   open?: boolean;
+  /** Whether it's a post in a posts room's feed, whose card shows its comments in place of a thread summary. */
+  post?: boolean;
 }
 
 /**
@@ -180,7 +192,7 @@ interface StandInProps {
  * stands in for its avatar, with the space above a run's first message, so it doesn't read as the
  * message before it going on.
  */
-function StandIn({ message, thread, open, children }: StandInProps & { children: ReactNode }) {
+function StandIn({ message, thread, open, post, children }: StandInProps & { children: ReactNode }) {
   return (
     <article
       className={cn(
@@ -191,7 +203,7 @@ function StandIn({ message, thread, open, children }: StandInProps & { children:
       <div aria-hidden className="mt-2 size-9 rounded-[6px] bg-border max-md:size-[30px]" />
       <div data-body-content className="col-start-2 min-w-0 py-1">
         {children}
-        {!thread && message.thread && <ThreadSummary message={message} />}
+        {!thread && !post && message.thread && <ThreadSummary message={message} />}
       </div>
     </article>
   );
@@ -232,7 +244,7 @@ function BlockedMessage({ onShow, ...place }: StandInProps & { onShow: () => voi
 
 /**
  * The author's name as the people directory lists them now, which runs to an ellipsis rather than wrap,
- * linking to their page and opening their card, as Slack's does, then the agent badge for an AI agent.
+ * linking to their page and opening their card, as Slack's does, then the agent badge for an AI agent, or their membership badge.
  */
 function Author({ user }: { user: User }) {
   const listed = useContext(PeopleContext).get(user.id) ?? user;
@@ -245,6 +257,7 @@ function Author({ user }: { user: User }) {
         </PageLink>
       </strong>
       {isAgent(listed) && <AgentBadge />}
+      <MemberBadgeOf user={listed} className="self-center" />
     </>
   );
 }
@@ -316,7 +329,7 @@ function JoinedRoom({ roomName, className }: { roomName: string | undefined; cla
  * where its author and its text would be (./hang-message.tsx), and a join line says that its author
  * joined the room in place of its text.
  */
-export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open, roomName }: Props) {
+export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open, post, roomName }: Props) {
   const article = useRef<HTMLElement>(null);
   const menu = useRef<MessageActionsHandle>(null);
   const attachEditor = useCallback((editor: MessageEditorHandle | null) => editors.attach(message.id, editor), [editors, message.id]);
@@ -337,6 +350,11 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   // The Custom reaction form goes as the editor opens, as the editor replaces the whole message.
   if (customizing && (editing || !actions)) setCustomizing(false);
   const mine = message.creator.id === me.id;
+  // Its writer, or an administrator, as they can edit it, can take a preview out of it once it has gone.
+  const removePreview = useMemo(
+    () => (actions && !pending && !message.cards && (mine || me.administrator) ? (url: string) => void actions.unpreview(message.id, url) : null),
+    [actions, pending, message.cards, message.id, mine, me.administrator],
+  );
   // Someone you've blocked's messages collapse until you show them, but for a hang's and a join line, which are the room's.
   const blocking = useContext(BlockingContext);
   const openReport = useContext(ReportingContext);
@@ -384,13 +402,25 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
     </PageLink>
   );
 
-  if (message.deleted) return <DeletedMessage message={message} thread={thread} open={open} />;
-  if (blocked && !shownAnyway && !message.huddle && !message.joined) return <BlockedMessage message={message} thread={thread} open={open} onShow={() => setShownAnyway(true)} />;
+  // A tap on what's only text or space in a message opens its thread, though not a tap on a link, button
+  // or file, nor one that ends a selection, nor in a thread's panel, a posts room, or the editor.
+  const tapToThread = !thread && !post && !pending && !editing && actions !== null && !message.huddle && !message.joined;
+  const tapped = (event: MouseEvent<HTMLElement>) => {
+    if (!tapToThread || event.defaultPrevented || !matchMedia(TAP_OPENS_THREAD).matches) return;
+    const target = event.target as Element;
+    if (target !== article.current && !target.closest("[data-body-content]")) return;
+    if (target.closest(TAPPABLE) || getSelection()?.isCollapsed === false) return;
+    navigate(threadPath(message.roomId, message.parentId ?? message.id));
+  };
+
+  if (message.deleted) return <DeletedMessage message={message} thread={thread} open={open} post={post} />;
+  if (blocked && !shownAnyway && !message.huddle && !message.joined) return <BlockedMessage message={message} thread={thread} open={open} post={post} onShow={() => setShownAnyway(true)} />;
   if (shown === null) return <UnrenderableMessage />;
 
   return (
     <article
       ref={article}
+      onClick={tapToThread ? tapped : undefined}
       // An upload stays busy until it's failed, so screen readers say why it failed but not every step it takes.
       aria-busy={(pending && !upload?.error) || undefined}
       {...(actionable ? hold.handlers : {})}
@@ -486,13 +516,15 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
             </div>
           ) : (
             (message.body !== "" || !message.cards) && (
-              <MessageBody
-                nodes={shown}
-                mentions={message.mentions}
-                emoji={allEmoji}
-                trailing={(threaded && edited) || undefined}
-                className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}
-              />
+              <PreviewRemoval.Provider value={removePreview}>
+                <MessageBody
+                  nodes={shown}
+                  mentions={message.mentions}
+                  emoji={allEmoji}
+                  trailing={(threaded && edited) || undefined}
+                  className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}
+                />
+              </PreviewRemoval.Provider>
             )
           )}
 
@@ -517,7 +549,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
           )}
 
           {/* As Slack has it, under the reactions. */}
-          {!thread && message.thread && <ThreadSummary message={message} />}
+          {!thread && !post && message.thread && <ThreadSummary message={message} />}
         </div>
       )}
 

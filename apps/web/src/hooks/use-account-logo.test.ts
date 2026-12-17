@@ -59,6 +59,21 @@ describe("Workspace logo", () => {
   });
 });
 
+describe("App icon", () => {
+  it("leaves the icons marked as the app's own alone, following the logo with the rest", () => {
+    document.head.insertAdjacentHTML("beforeend", '<link rel="icon" type="image/png" href="/app-icon?size=small" data-app-icon><link rel="apple-touch-icon" href="/app-icon?size=touch" data-app-icon>');
+    const appIcon = () => document.head.querySelector('link[rel="icon"][data-app-icon]')!;
+    const appTouchIcon = () => document.head.querySelector('link[rel="apple-touch-icon"][data-app-icon]')!;
+    const { unmount } = renderHook(() => useAccountLogo(LOGO));
+    expect(appIcon()).toHaveAttribute("href", "/app-icon?size=small");
+    expect(appTouchIcon()).toHaveAttribute("href", "/app-icon?size=touch");
+    expect(pngIcon()).toHaveAttribute("href", `${LOGO}&size=small`);
+    expect(touchIcon()).toHaveAttribute("href", LOGO);
+    unmount();
+    expect(appIcon()).toHaveAttribute("href", "/app-icon?size=small");
+  });
+});
+
 describe("Custom CSS", () => {
   it("marks the page's body account-has-logo while the workspace has a logo", () => {
     const { rerender, unmount } = renderHook(({ logo }) => useAccountLogo(logo), { initialProps: { logo: LOGO as string | null } });

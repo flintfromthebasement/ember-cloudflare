@@ -5,15 +5,18 @@ import { AtSign, CheckCircle, Community, Headset } from "@/components/icons/icon
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import { POSTS_ROOM_ICON } from "@/components/icons/room-icon";
 import { IconPicker } from "./icon-picker";
 import { ListenerField, type ListenerFieldProps } from "./listener-field";
 import { ListRow, ListSeparator } from "./list-row";
+import { MemberBadgeOf } from "./member-badge";
 import { SectionField, type SectionFieldProps } from "./section-field";
 import { AvatarLink } from "./user-avatar";
 
 // The room forms, which New room and a room's settings share: the room's name, icon and sidebar section,
-// who it's for, and Save. A room's settings have whether hangs are allowed in it too, where hangs are on,
-// whether @channel, @here and @everyone notify it, and the AI agent in its conversation.
+// whether it's a posts room, who it's for, and Save. A room's settings have whether hangs are allowed
+// in it too, where hangs are on, whether @channel, @here and @everyone notify it, and the AI agent in its
+// conversation.
 
 /** How many people a form lists before it gets a filter. */
 const FILTER_ABOVE = 20;
@@ -37,6 +40,12 @@ interface Props<Person extends User> {
   /** The room's icon, or null for `#`, which only whoever can change the room sees, to pick another. */
   icon: RoomIconName | null;
   onIconChange: (icon: RoomIconName | null) => void;
+  /** Whether it's a posts room, which only whoever can change the room sees, to switch. */
+  posts: boolean;
+  onPostsChange: (posts: boolean) => void;
+  /** Whether only those who can change a posts room start posts in it. */
+  postsByAdmins: boolean;
+  onPostsByAdminsChange: (postsByAdmins: boolean) => void;
   /**
    * The room's sidebar section, which only whoever can change the room sees, to pick another, while
    * there are sections to pick or they can make one.
@@ -74,6 +83,10 @@ export function RoomForm<Person extends User>({
   icon,
   onIconChange,
   section,
+  posts,
+  onPostsChange,
+  postsByAdmins,
+  onPostsByAdminsChange,
   everyone,
   groups,
   mark,
@@ -108,7 +121,18 @@ export function RoomForm<Person extends User>({
         <h2 className="text-[24px] font-bold wrap-anywhere max-md:text-[22px]">{name}</h2>
       )}
 
-      {canAdminister && <IconPicker icon={icon} onChange={onIconChange} disabled={saving} />}
+      {canAdminister && <IconPicker icon={icon} onChange={onIconChange} disabled={saving} defaultIcon={posts ? POSTS_ROOM_ICON : null} />}
+      {canAdminister && <PostsSwitch posts={posts} onChange={onPostsChange} disabled={saving} />}
+      {canAdminister && posts && (
+        <SettingSwitch
+          id="room_posts_by_admins"
+          label="Only admins start posts"
+          description="Everyone in the room comments and replies, but only admins and whoever made the room start posts, as in an announcements room."
+          checked={postsByAdmins}
+          onChange={onPostsByAdminsChange}
+          disabled={saving}
+        />
+      )}
 
       {canAdminister && section && (section.sections.length > 0 || section.canMake) && <SectionField {...section} disabled={saving} />}
 
@@ -133,6 +157,37 @@ export function RoomForm<Person extends User>({
 
       {canAdminister && <SubmitButton disabled={saving}>Save</SubmitButton>}
     </form>
+  );
+}
+
+/** Whether the room is a posts room, with what that means. */
+function PostsSwitch({ posts, onChange, disabled }: { posts: boolean; onChange: (posts: boolean) => void; disabled: boolean }) {
+  return (
+    <SettingSwitch
+      id="room_posts"
+      label="Posts"
+      description="Every message is a post that people comment on, and the newest activity shows first, as in a Facebook group. Suits slower conversations."
+      checked={posts}
+      onChange={onChange}
+      disabled={disabled}
+    />
+  );
+}
+
+/** A room setting that's on or off, with what it means. */
+function SettingSwitch({ id, label, description, checked, onChange, disabled }: { id: string; label: string; description: string; checked: boolean; onChange: (checked: boolean) => void; disabled: boolean }) {
+  return (
+    <div className="mt-[22px] flex items-center gap-x-[1ch] text-start">
+      <div className="min-w-0 flex-1">
+        <p id={id} className="font-semibold">
+          {label}
+        </p>
+        <p id={`${id}_description`} className="text-sm text-muted-foreground">
+          {description}
+        </p>
+      </div>
+      <Switch checked={checked} onCheckedChange={onChange} disabled={disabled} aria-labelledby={id} aria-describedby={`${id}_description`} />
+    </div>
   );
 }
 
@@ -166,7 +221,7 @@ function People<Person extends User>({ everyone, groups, mark }: Pick<Props<Pers
         <Fragment key={index}>
           {index > 0 && <ListSeparator />}
           {group.filter(shown).map((person) => (
-            <ListRow key={person.id} figure={<AvatarLink user={person} className="size-[4ch]" lazy />} name={person.name}>
+            <ListRow key={person.id} figure={<AvatarLink user={person} className="size-[4ch]" lazy />} name={person.name} badge={<MemberBadgeOf user={person} />}>
               {mark(person)}
             </ListRow>
           ))}

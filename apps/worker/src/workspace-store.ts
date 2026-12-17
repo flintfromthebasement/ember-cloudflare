@@ -56,9 +56,11 @@ import {
   type SidebarSection,
   type ThemeName,
   type User,
+  type MemberBadge,
   type UserId,
   type UserStatus,
 } from "@ember/protocol";
+import { badgeFor, NO_BADGES, signInAccountsIn, type MemberBadges } from "./member-badges";
 import {
   ANSWER_LENGTHS,
   DEFAULT_LEVELS,
@@ -379,6 +381,12 @@ export interface DirectoryEntry extends User {
   keptFor: KeptFor | null;
   /** When the pause of their notifications ends, which may have passed, or null while they haven't paused them. */
   pausedUntil: string | null;
+  /**
+   * Their membership badge (member-badges.ts), left out for none. Worked out here, from the groups and the
+   * ids of the accounts they sign in with elsewhere, so neither leaves the Workspace, not even to a Worker
+   * of another version during a deploy, which would list whatever it's given.
+   */
+  badge?: MemberBadge;
 }
 
 /** Whom an AI agent that not everyone can ask is kept for (`AgentAccess`). */
@@ -847,7 +855,7 @@ export interface ReportedHang {
 
 /** What changing a room changed, and who's in it then. */
 export interface SavedRoomChange {
-  /** Whether its name, kind or icon changed, whether it allows hangs, or the AI agent its settings picked for its conversation. */
+  /** Whether its name, kind or icon changed, whether it allows hangs, the AI agent its settings picked for its conversation, or its posts setting. */
   roomChanged: boolean;
   /** Whether it moved to another section, or out of one. */
   sectionChanged: boolean;
@@ -1386,6 +1394,16 @@ const LINK_VERIFIED_EMAIL = `INSERT INTO identities (issuer, subject, user_id, c
   RETURNING user_id`;
 
 /**
+ * Keeps the groups ?3, as JSON or null for none known, that the account at issuer ?1 with subject ?2 is
+ * in, as read at ?4, unless a newer read is kept already, answering whose account it is if they changed.
+ */
+const KEEP_GROUPS = `UPDATE identities SET groups = ?3, groups_read_at = ?4
+  WHERE issuer = ?1 AND subject = ?2 AND groups_read_at <= ?4 AND groups IS NOT ?3 RETURNING user_id`;
+
+/** The same, but recording that they were read at ?4 when they haven't changed, so an older read can't replace them. */
+const STAMP_GROUPS = `UPDATE identities SET groups_read_at = ?3 WHERE issuer = ?1 AND subject = ?2 AND groups_read_at < ?3`;
+
+/**
  * What keeps `LINK_VERIFIED_EMAIL` from linking an account at issuer ?2 to whoever has the address ?1,
  * whatever its case, for the log: how many people have it, and of the first, whether they're an
  * administrator, proved the address theirs, can have an account connected, and have one there already.
@@ -1501,6 +1519,8 @@ interface DirectoryRow {
   agent: number;
   agent_access: string | null;
   notifications_paused_until: string | null;
+  /** The accounts they sign in with elsewhere, as a JSON array of [issuer, subject, groups, groups read at] rows. */
+  sign_in_accounts?: string | null;
 }
 
 /** The columns that say what avatar someone has uploaded (migrations/0032_avatars.sql). */
@@ -1570,7 +1590,8 @@ const keptForIn = (kept: string | null): KeptFor | null => (kept === "admins" ||
 /** Whom an agent `access` says who can ask is kept for, as its user keeps it: nobody when everyone can. */
 const keptForOf = (access: AgentAccess): KeptFor | null => (access === "everyone" ? null : access);
 
-const directoryEntry = (row: DirectoryRow): DirectoryEntry => ({
+/** Someone as `row` lists them, with the badge `badges` gives them, if any. */
+const directoryEntry = (row: DirectoryRow, badges: MemberBadges = NO_BADGES): DirectoryEntry => ({
   id: row.id,
   name: row.name,
   username: row.username,
@@ -1583,7 +1604,16 @@ const directoryEntry = (row: DirectoryRow): DirectoryEntry => ({
   agent: row.agent === 1,
   keptFor: keptForIn(row.agent_access),
   pausedUntil: row.notifications_paused_until,
+  ...withBadge(row, badges),
 });
+
+/** `row`'s badge as a field to spread, or nothing for none. */
+function withBadge(row: DirectoryRow, badges: MemberBadges): { badge?: MemberBadge } {
+  const role = ROLES[row.role] ?? "member";
+  const status = STATUSES[row.status] ?? "active";
+  const badge = badgeFor({ role, status, agent: row.agent === 1, signInAccounts: signInAccountsIn(row.sign_in_accounts ?? null) }, badges);
+  return badge ? { badge } : {};
+}
 
 interface BotRow extends DirectoryRow {
   bot_token: string | null;
@@ -2049,8 +2079,14 @@ interface ListenerRow {
   listener: UserId | null;
 }
 
+/** Whether a room is a posts room, and whether only those who can change it start posts there, as `rooms` keeps them: 1 or 0. */
+interface PostsRow {
+  posts: number | null;
+  posts_by_admins: number | null;
+}
+
 /** A shared room as the statements that read it as everyone in it sees it read it (`sharedRoomOf`). */
-interface SharedRoomRow extends Omit<SharedRoom, "huddles" | "channelMentions" | "listener">, HangsAllowedRow, ChannelMentionsAllowedRow, ListenerRow {}
+interface SharedRoomRow extends Omit<SharedRoom, "huddles" | "channelMentions" | "listener" | "posts" | "postsByAdmins">, HangsAllowedRow, ChannelMentionsAllowedRow, ListenerRow, PostsRow {}
 
 interface RoomToChangeRow extends SharedRoomRow, RoomSectionRow {
   /** The AI agent its settings picked for its conversation, by id, even while it can't be in it, or null for none. */
@@ -2086,6 +2122,8 @@ interface SidebarRow extends HangRow, HangsAllowedRow, ChannelMentionsAllowedRow
   kind: SidebarRoom["kind"];
   name: string | null;
   icon: SharedRoom["icon"];
+  posts: number | null;
+  posts_by_admins: number | null;
   active_at: string;
   unread: number;
   unread_since: string | null;
@@ -2153,6 +2191,10 @@ const membersOf = (rows: DirectMemberRow[]): User[] => rows.map(({ id, name }) =
 /** Who a DM welcomes, and since when, when it started as they joined: nothing for any other. */
 const joinedOf = ({ newcomer_id, started_at }: StartRow): Pick<DirectRoom, "joined"> => (newcomer_id === null ? {} : { joined: { userId: newcomer_id, at: started_at } });
 
+/** A shared room's posts settings as its row keeps them, which a room of chat leaves out. */
+export const postsOf = (posts: number | null | undefined, byAdmins?: number | null): Pick<SharedRoom, "posts" | "postsByAdmins"> =>
+  posts === 1 ? { posts: true, ...(byAdmins === 1 && { postsByAdmins: true }) } : {};
+
 /** What a shared room says of hangs in it: that they're off while its settings don't allow them, and nothing otherwise. */
 export const allowingHangs = (allowed: boolean): Pick<SharedRoom, "huddles"> => (allowed ? {} : { huddles: false });
 
@@ -2165,10 +2207,11 @@ export const allowingChannelMentions = (allowed: boolean): Pick<SharedRoom, "cha
 export const listenedBy = (listener: UserId | null | undefined): Pick<SharedRoom, "listener"> => (listener ? { listener } : {});
 
 /** What a shared room says of what its settings allow in it, and of the AI agent in its conversation, as `row` reads them. */
-const roomSwitches = (row: HangsAllowedRow & ChannelMentionsAllowedRow & ListenerRow): Pick<SharedRoom, "huddles" | "channelMentions" | "listener"> => ({
+const roomSwitches = (row: HangsAllowedRow & ChannelMentionsAllowedRow & ListenerRow & PostsRow): Pick<SharedRoom, "huddles" | "channelMentions" | "listener" | "posts" | "postsByAdmins"> => ({
   ...allowingHangs(allowsHangs(row)),
   ...allowingChannelMentions(row.channel_mentions_allowed !== 0),
   ...listenedBy(row.listener),
+  ...postsOf(row.posts, row.posts_by_admins),
 });
 
 /** A DM, `id`, last active at `activeAt`, with the people `members` reads, and who it welcomes, if anyone. */
@@ -2260,7 +2303,8 @@ const ROOM_LISTENER = `SELECT ${LISTENER} FROM rooms WHERE rooms.id = ?`;
 const PICKED_LISTENER = `SELECT users.id, users.name FROM rooms JOIN users ON users.id = rooms.listener_id WHERE rooms.id = ?`;
 
 /** The shared rooms as everyone in them sees them (`SharedRoomRow`). */
-const SHARED_ROOMS = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}
+const SHARED_ROOMS = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER},
+    rooms.posts, rooms.posts_by_admins
   FROM rooms WHERE rooms.kind <> 'direct'`;
 
 /**
@@ -2308,7 +2352,8 @@ function welcomedBy({ id, name }: User, welcomes: Welcome[], started: Array<{ id
  */
 export const ROOMS_FOR_USER = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, ${ACTIVE_AT}, ${START}, memberships.unread_at IS NOT NULL AS unread,
     memberships.unread_at AS unread_since, memberships.unread_count, memberships.mention_count, memberships.involvement, rooms.shared_position, rooms.huddle_started_at,
-    rooms.huddle_user_ids, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.section_id
+    rooms.huddle_user_ids, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.section_id,
+    rooms.posts, rooms.posts_by_admins
   FROM memberships JOIN rooms ON rooms.id = memberships.room_id
   WHERE memberships.user_id = ? ORDER BY memberships.created_at, rooms.created_at, rooms.id`;
 
@@ -2768,8 +2813,10 @@ const BETWEEN = `SELECT 1 FROM rooms WHERE id = ?1 AND kind = 'direct' AND (SELE
  * Whether someone is in a room, and whether a ban blocks the IP address they come from, in one go,
  * asked on every room socket's upgrade.
  */
-export const ROOM_ACCESS = `SELECT EXISTS (SELECT 1 FROM memberships WHERE room_id = ? AND user_id = ?) AS member,
-  EXISTS (SELECT 1 FROM bans WHERE ip_address = ?) AS banned`;
+export const ROOM_ACCESS = `SELECT EXISTS (SELECT 1 FROM memberships WHERE room_id = ?1 AND user_id = ?2) AS member,
+  EXISTS (SELECT 1 FROM bans WHERE ip_address = ?3) AS banned,
+  EXISTS (SELECT 1 FROM rooms, users WHERE rooms.id = ?1 AND users.id = ?2 AND rooms.posts = 1 AND rooms.posts_by_admins = 1
+    AND users.role <> ${ADMINISTRATOR} AND rooms.creator_id IS NOT users.id) AS posts_blocked`;
 
 /**
  * Marks a room unread, as of a message, for its members who were in it when the message was written,
@@ -3894,7 +3941,9 @@ export const ACTIVE_PEOPLE = `SELECT id, name FROM users WHERE status = ${ACTIVE
  */
 const DIRECTORY_COLUMNS = `users.id, users.name, users.username, users.bio, users.website, users.role, users.status, users.updated_at,
   (users.avatar_variant IS NOT NULL AND users.avatar_invert_dark = 1) AS avatar_invert_dark,
-  (users.role = ${BOT} AND users.bot_token IS NULL) AS agent, users.agent_access, users.notifications_paused_until`;
+  (users.role = ${BOT} AND users.bot_token IS NULL) AS agent, users.agent_access, users.notifications_paused_until,
+  (SELECT json_group_array(json_array(identities.issuer, identities.subject, identities.groups, identities.groups_read_at))
+    FROM identities WHERE identities.user_id = users.id) AS sign_in_accounts`;
 
 /** Everyone ?1 is told of, for the people directory: removed and banned people too, whose messages stay (`listedTo`). */
 const DIRECTORY = `SELECT ${DIRECTORY_COLUMNS} FROM users WHERE ${listedTo("?1")} ORDER BY id`;
@@ -4339,6 +4388,7 @@ const CAN_CHANGE_CHANNEL_MENTIONS = `users.role = ${ADMINISTRATOR} AS can_change
  * allow @channel, @here and @everyone there or not, and its section.
  */
 export const ROOM_TO_CHANGE = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.listener_id, rooms.section_id,
+    rooms.posts, rooms.posts_by_admins,
     sections.name AS section_name, ${CAN_ADMINISTER}, ${CAN_CHANGE_HANGS}, ${CAN_CHANGE_CHANNEL_MENTIONS}
   FROM memberships JOIN rooms ON rooms.id = memberships.room_id JOIN users ON users.id = memberships.user_id
     LEFT JOIN sections ON sections.id = rooms.section_id
@@ -4442,18 +4492,19 @@ const ROOM_RANKED = `SELECT shared_position IS NOT NULL AS ranked FROM rooms WHE
 
 /**
  * Renames a room, changes its kind, sets its icon, says whether it allows hangs, and @channel, @here
- * and @everyone, and picks the AI agent in its conversation, keeping whichever is null as it is, and
- * records when, unless nothing changes. An icon of "" is the default `#`, stored as null, and a listener
- * of "" none.
+ * and @everyone, picks the AI agent in its conversation, and sets whether it's a posts room and whether
+ * only admins start posts there (?9 and ?10, 1 or 0), keeping whichever is null as it is, and records
+ * when, unless nothing changes. An icon of "" is the default `#`, stored as null, and a listener of "" none.
  */
 const UPDATE_ROOM = `UPDATE rooms SET name = coalesce(?1, name), kind = coalesce(?2, kind),
     icon = CASE WHEN ?3 IS NULL THEN icon ELSE nullif(?3, '') END, huddles_allowed = coalesce(?6, huddles_allowed),
     channel_mentions_allowed = coalesce(?7, channel_mentions_allowed), listener_id = CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END,
-    updated_at = ?4
+    posts = coalesce(?9, posts), posts_by_admins = coalesce(?10, posts_by_admins), updated_at = ?4
   WHERE id = ?5 AND (name IS NOT coalesce(?1, name) OR kind IS NOT coalesce(?2, kind)
     OR icon IS NOT CASE WHEN ?3 IS NULL THEN icon ELSE nullif(?3, '') END OR huddles_allowed IS NOT coalesce(?6, huddles_allowed)
     OR channel_mentions_allowed IS NOT coalesce(?7, channel_mentions_allowed)
-    OR listener_id IS NOT CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END) RETURNING id`;
+    OR listener_id IS NOT CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END
+    OR posts IS NOT coalesce(?9, posts) OR posts_by_admins IS NOT coalesce(?10, posts_by_admins)) RETURNING id`;
 
 /** Of the rooms a JSON list names, those that are neither registered nor deleted. */
 const UNREGISTERED_ROOMS = `SELECT DISTINCT value AS id FROM json_each(?)
@@ -4662,7 +4713,14 @@ const MAX_PENDING_APP_SIGN_INS = 20;
 const MAX_PENDING_OWN_APP_SIGN_INS = 100;
 
 export class WorkspaceStore {
-  constructor(private readonly db: Db) {}
+  /** `badges`, the badges people have, as the deployment gives them (`memberBadgesOf`), none unless given. */
+  constructor(
+    private readonly db: Db,
+    private readonly badges: () => MemberBadges = () => NO_BADGES,
+  ) {}
+
+  /** Someone as `row` lists them, with their badge. */
+  private readonly entry = (row: DirectoryRow): DirectoryEntry => directoryEntry(row, this.badges());
 
   /** The workspace's account, or null until first run creates it. */
   async account(): Promise<JoinableAccount | null> {
@@ -5036,6 +5094,28 @@ export class WorkspaceStore {
    */
   async keepLinkedAccount(account: LinkedAccount, kept: SignInKept, now: string): Promise<void> {
     await this.db.batch([statement(REFRESH_IDENTITY, account.issuer, account.subject, account.name, account.emailAddress, now), ...this.keepingRefresh(account, kept)]);
+  }
+
+  /**
+   * Keeps the groups the account at `issuer` with `subject` was in, as the provider said at `readAt`,
+   * unless it has said since, answering whose account it is when they've changed, whose badge may have.
+   */
+  async keepGroups(issuer: string, subject: string, groups: string[] | null, readAt: number): Promise<UserId | null> {
+    const kept = groups === null ? null : JSON.stringify([...new Set(groups)].sort());
+    const [changed] = await this.db.all<{ user_id: UserId }>(KEEP_GROUPS, issuer, subject, kept, readAt);
+    if (!changed) await this.db.run(STAMP_GROUPS, issuer, subject, readAt);
+    return changed?.user_id ?? null;
+  }
+
+  /** Everyone with an account at `issuer` linked to them. */
+  async identityUserIds(issuer: string): Promise<UserId[]> {
+    return (await this.db.all<{ user_id: UserId }>(`SELECT DISTINCT user_id FROM identities WHERE issuer = ?`, issuer)).map(({ user_id }) => user_id);
+  }
+
+  /** Whose account at `issuer` with `subject` is, or null for one nobody has linked. */
+  async identityUserId(issuer: string, subject: string): Promise<UserId | null> {
+    const [row] = await this.db.all<{ user_id: UserId }>(`SELECT user_id FROM identities WHERE issuer = ? AND subject = ?`, issuer, subject);
+    return row?.user_id ?? null;
   }
 
   /** The statement that keeps the refresh token `kept` has for `account`, if it has one, to ask the provider with when it's due. */
@@ -6277,7 +6357,7 @@ export class WorkspaceStore {
    */
   async pauseNotifications(userId: UserId, until: string | null): Promise<DirectoryEntry | null> {
     const [, [row]] = (await this.db.batch([statement(PAUSE_NOTIFICATIONS, until, userId), statement(PERSON, userId)])) as [unknown, DirectoryRow[]];
-    return row ? directoryEntry(row) : null;
+    return row ? this.entry(row) : null;
   }
 
   /** Records that someone has dismissed the welcome card, at `now`, unless they had already. */
@@ -6696,16 +6776,22 @@ export class WorkspaceStore {
   }
 
   /**
-   * Whether `userId` is in room `roomId`, and whether a ban blocks `ipAddress`, if there is one. Asked
-   * for their session `sessionId`, it first records that the session comes from the address, if the
-   * room tags what it lets in with it (`taggedAddress`), in the same transaction, so that a ban of the
-   * address saved once this has read finds the session's rooms.
+   * Whether `userId` is in room `roomId`, whether a ban blocks `ipAddress`, if there is one, and whether
+   * it's a posts room where only admins start posts and they can't. Asked for their session `sessionId`,
+   * it first records that the session comes from the address, if the room tags what it lets in with it
+   * (`taggedAddress`), in the same transaction, so that a ban of the address saved once this has read
+   * finds the session's rooms.
    */
-  async roomAccess(roomId: RoomId, userId: UserId, ipAddress: string | null, sessionId: string | null = null): Promise<{ member: boolean; banned: boolean }> {
+  async roomAccess(
+    roomId: RoomId,
+    userId: UserId,
+    ipAddress: string | null,
+    sessionId: string | null = null,
+  ): Promise<{ member: boolean; banned: boolean; postsBlocked: boolean }> {
     const tagged = taggedAddress(ipAddress);
     const recording = sessionId !== null && tagged !== null ? [statement(RECORD_SESSION_ADDRESS, sessionId, tagged)] : [];
-    const [row] = (await this.db.batch([...recording, statement(ROOM_ACCESS, roomId, userId, ipAddress)])).at(-1) as Array<{ member: number; banned: number }>;
-    return { member: row!.member === 1, banned: row!.banned === 1 };
+    const [row] = (await this.db.batch([...recording, statement(ROOM_ACCESS, roomId, userId, ipAddress)])).at(-1) as Array<{ member: number; banned: number; posts_blocked: number }>;
+    return { member: row!.member === 1, banned: row!.banned === 1, postsBlocked: row!.posts_blocked === 1 };
   }
 
   /** Everyone active who can be put in a room, by name (`ACTIVE_PEOPLE`). */
@@ -6730,7 +6816,7 @@ export class WorkspaceStore {
 
   /** The people with `ids`, whatever their status, as the people directory lists them. */
   async directoryEntries(ids: UserId[]): Promise<DirectoryEntry[]> {
-    return (await this.db.all<DirectoryRow>(DIRECTORY_WITH_IDS, JSON.stringify(ids))).map(directoryEntry);
+    return (await this.db.all<DirectoryRow>(DIRECTORY_WITH_IDS, JSON.stringify(ids))).map(this.entry);
   }
 
   /**
@@ -6740,36 +6826,36 @@ export class WorkspaceStore {
   async mentionable(query: string, roomId: RoomId | null, askerId: UserId): Promise<DirectoryEntry[]> {
     const rows =
       roomId === null ? await this.db.all<DirectoryRow>(MENTIONABLE_PEOPLE, query, askerId) : await this.db.all<DirectoryRow>(MENTIONABLE_MEMBERS, query, roomId, askerId);
-    return rows.map(directoryEntry);
+    return rows.map(this.entry);
   }
 
   /** Everyone `askerId` is told of, whatever their status, for the people directory. */
   async directory(askerId: UserId): Promise<DirectoryEntry[]> {
-    return (await this.db.all<DirectoryRow>(DIRECTORY, askerId)).map(directoryEntry);
+    return (await this.db.all<DirectoryRow>(DIRECTORY, askerId)).map(this.entry);
   }
 
   /** Someone as the people directory lists them, whatever their status, or null if nobody has id `userId`. */
   async person(userId: UserId): Promise<DirectoryEntry | null> {
     const [row] = await this.db.all<DirectoryRow>(PERSON, userId);
-    return row ? directoryEntry(row) : null;
+    return row ? this.entry(row) : null;
   }
 
   /** Someone a ban, or lifting one, can find: anyone with the id, as `person` reads them, unless they deleted their account. */
   async bannablePerson(userId: UserId): Promise<DirectoryEntry | null> {
     const [row] = await this.db.all<DirectoryRow>(BANNABLE_PERSON, userId);
-    return row ? directoryEntry(row) : null;
+    return row ? this.entry(row) : null;
   }
 
   /** Someone active, as the people directory lists them, or null unless `userId` is someone active. */
   async activePerson(userId: UserId): Promise<DirectoryEntry | null> {
     const [row] = await this.db.all<DirectoryRow>(ACTIVE_PERSON, userId);
-    return row ? directoryEntry(row) : null;
+    return row ? this.entry(row) : null;
   }
 
   /** Someone active, or suspended for their membership's lapsing, as the people directory lists them, or null for anyone else: whom removing finds. */
   async removablePerson(userId: UserId): Promise<DirectoryEntry | null> {
     const [row] = await this.db.all<DirectoryRow>(REMOVABLE_PERSON, userId);
-    return row ? directoryEntry(row) : null;
+    return row ? this.entry(row) : null;
   }
 
   /** Gives someone `role`, recording when. */
@@ -6908,9 +6994,9 @@ export class WorkspaceStore {
     ])) as [DirectoryRow[], Array<DirectoryRow & Pick<AgentRow, "description" | "every_open_room">>, Array<AgentRoom & { user_id: UserId }>];
     const roomsOf = Map.groupBy(rooms, (room) => room.user_id);
     return {
-      ember: ember ? directoryEntry(ember) : null,
+      ember: ember ? this.entry(ember) : null,
       agents: agents.map((row) => ({
-        ...directoryEntry(row),
+        ...this.entry(row),
         description: row.description,
         access: keptForIn(row.agent_access) ?? "everyone",
         rooms: row.every_open_room === 1 ? null : (roomsOf.get(row.id) ?? []).map(({ id, name }) => ({ id, name })),
@@ -6941,7 +7027,7 @@ export class WorkspaceStore {
 
   /** Every agent, whether Ember AI is on or off, as the people directory lists it. */
   async agentEntries(): Promise<DirectoryEntry[]> {
-    return (await this.db.all<DirectoryRow>(AGENTS_LISTED)).map(directoryEntry);
+    return (await this.db.all<DirectoryRow>(AGENTS_LISTED)).map(this.entry);
   }
 
   /** Whether `userId` is an agent's, whether Ember AI is on or off. */
@@ -7317,7 +7403,7 @@ export class WorkspaceStore {
   /** Someone with their email address, whatever their status, or null if nobody has id `userId`. */
   async personWithProfile(userId: UserId): Promise<ProfileEntry | null> {
     const [row] = await this.db.all<DirectoryRow & { email_address: string | null }>(PERSON_WITH_PROFILE, userId);
-    return row ? { ...directoryEntry(row), emailAddress: row.email_address } : null;
+    return row ? { ...this.entry(row), emailAddress: row.email_address } : null;
   }
 
   /**
@@ -7370,7 +7456,7 @@ export class WorkspaceStore {
   /** Someone with the avatar they've uploaded, or a bot was given, whatever their status, or null if nobody has id `userId`. */
   async personWithAvatar(userId: UserId): Promise<PicturedEntry | null> {
     const [row] = await this.db.all<DirectoryRow & AvatarColumns>(PERSON_WITH_AVATAR, userId);
-    return row ? { ...directoryEntry(row), avatar: avatarOf(row) } : null;
+    return row ? { ...this.entry(row), avatar: avatarOf(row) } : null;
   }
 
   /** Someone with their profile and the avatar they've uploaded, whatever their status, or null if nobody has id `userId`. */
@@ -7382,7 +7468,7 @@ export class WorkspaceStore {
     if (!row) return null;
     const accounts = JSON.parse(row.accounts) as LinkedAccount[];
     const membershipNeeded = row.membership_needed === 1;
-    return { ...directoryEntry(row), emailAddress: row.email_address, avatar: avatarOf(row), password: row.password === 1, membershipNeeded, accounts, picks: assistantPicksOf(row) };
+    return { ...this.entry(row), emailAddress: row.email_address, avatar: avatarOf(row), password: row.password === 1, membershipNeeded, accounts, picks: assistantPicksOf(row) };
   }
 
   /** How much `userId` picked for @ember to think, how long its answers to them are and the model it answers them with, or null for nobody. */
@@ -7585,6 +7671,8 @@ export class WorkspaceStore {
       changes.channelMentions === undefined ? null : Number(changes.channelMentions),
       // "" for none, as for the icon.
       changes.listener === undefined ? null : (changes.listener ?? ""),
+      changes.posts === undefined ? null : Number(changes.posts),
+      changes.postsByAdmins === undefined ? null : Number(changes.postsByAdmins),
     );
     const members = statement(ROOM_MEMBERS, roomId);
     const ranked = statement(ROOM_RANKED, roomId);
@@ -7742,12 +7830,14 @@ export class WorkspaceStore {
     const answers = (await this.db.batch([
       ...makingSection(section, now),
       statement(
-        `INSERT INTO rooms (id, kind, name, icon, section_id, creator_id, created_at, updated_at) VALUES (?, ?, ?, ?, (SELECT id FROM sections WHERE id = ?), ?, ?, ?)`,
+        `INSERT INTO rooms (id, kind, name, icon, section_id, posts, posts_by_admins, creator_id, created_at, updated_at) VALUES (?, ?, ?, ?, (SELECT id FROM sections WHERE id = ?), ?, ?, ?, ?, ?)`,
         room.id,
         room.kind,
         room.name,
         room.icon,
         section?.section?.id ?? null,
+        room.posts ? 1 : 0,
+        room.postsByAdmins ? 1 : 0,
         creatorId,
         now,
         now,

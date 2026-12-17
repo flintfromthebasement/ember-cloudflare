@@ -7,6 +7,7 @@ import { PROFILE_PATH } from "@/hooks/use-route";
 import { byName } from "@/lib/people";
 import { cn } from "@/lib/utils";
 import { ListRow } from "./list-row";
+import { MemberBadge } from "./member-badge";
 import { AvatarLink } from "./user-avatar";
 
 // The people on workspace settings, as the Membership section groups them: everyone but bots by name,
@@ -83,7 +84,7 @@ export function PeopleList({ people, myId, onChangeRole, onRemove }: Props) {
     const mine = person.id === myId;
     const role = changing.get(person.id) ?? person.role;
     return (
-      <ListRow key={person.id} figure={<Avatar person={person} banned={banned} dimmed={banned || suspended} />} name={person.name}>
+      <ListRow key={person.id} figure={<Avatar person={person} banned={banned} dimmed={banned || suspended} />} name={person.name} badge={person.badge && <MemberBadge badge={person.badge} />}>
         {suspended && <span className="shrink-0 text-[0.8em] text-muted-foreground">Membership lapsed</span>}
         {onChangeRole && person.status === "active" && (
           <RoleCrown

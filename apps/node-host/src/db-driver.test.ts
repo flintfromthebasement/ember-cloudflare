@@ -394,7 +394,8 @@ describe("readMigrationsFromDir & readMigrationsFromDirSync", () => {
       const prefixMatch = /^(\d{4})_.+\.sql$/.exec(migration.name);
       expect(prefixMatch, `4-digit prefix on ${migration.name}`).not.toBeNull();
       const prefix = Number(prefixMatch![1]);
-      expect(prefix).toBeGreaterThan(prevMainPrefix);
+      // Fork migrations (e.g. 0052_posts_rooms, 0093_unpreviewed_links) share numeric prefixes with upstream's.
+      expect(prefix).toBeGreaterThanOrEqual(prevMainPrefix);
       prevMainPrefix = prefix;
       expect(migration.queries.length, `non-empty SQL in ${migration.name}`).toBeGreaterThanOrEqual(1);
     }

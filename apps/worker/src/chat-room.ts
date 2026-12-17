@@ -2,8 +2,11 @@ import { DurableObject } from "./runtime";
 import {
   ASSISTANT_ID,
   CloseCode,
+  COMMENT_REPLIES_PAGE_SIZE,
+  COMMENTS_PAGE_SIZE,
   DELETED_PERSON_NAME,
   HISTORY_PAGE_SIZE,
+  POSTS_PAGE_SIZE,
   isMessageTooLong,
   isRoomId,
   LATE_PREVIEW_MS,
@@ -41,11 +44,15 @@ import { parseHangSocketParams } from "@ember/protocol/hangs";
 import { isQuiet } from "@ember/protocol/prompts";
 import {
   hasPreview,
+  linkedUrls,
   prepareBody,
+  previewedLinks,
   roomIdsIn,
+  sameLink,
   specialMentionsAsText,
   userIdFromSgid,
   userIdsIn,
+  withoutPreview,
   type MentionRoom,
   type PreparedBody,
   type ResolveRoom,
@@ -118,7 +125,7 @@ import { searchIndex } from "./search-index";
 import { narrowed, widestOf } from "./special-mentions";
 import { CLOSE_REASONS, closedAtOnce, closeTooLarge, isTooLarge, MAX_ROOM_FRAME_SIZE, RESERVED_CLOSE_CODES } from "./sockets";
 import { MessageStore, type Deletion, type InThread, type JoinLine, type PageCursor, type PostedFile, type StoredBody, type ThreadSnapshot } from "./store";
-import { unfurler } from "./unfurl";
+import { isOnHost, unfurler } from "./unfurl";
 import { viewersOf, type Viewing } from "./viewing";
 import { workspace, type AssistantAccess, type BotAccess, type OutsideSender, type WebhookAccess } from "./workspace";
 import type { AssistantAsk, InvitationPush, MessagePush, MessageWebhook } from "./workspace-store";
@@ -134,6 +141,10 @@ interface Attachment extends Viewing {
   banned?: true;
   /** Set while the tab is typing, from its typing.start until its typing.stop or message, so closing it stops only typing it did. */
   typing?: true;
+  /** Set in a posts room where only its admins start posts, for someone who isn't one, who comments and replies only. */
+  postsBlocked?: true;
+  /** The host the tab reaches Ember at, whose links the room doesn't preview. Absent on sockets let in before the room kept it. */
+  host?: string;
 }
 
 export const USER_HEADER = "X-Ember-User";
@@ -145,6 +156,8 @@ export const AUTHORIZED_AT_HEADER = "X-Ember-Authorized-At";
 export const ADDRESS_HEADER = "X-Ember-Address";
 /** "true" when a ban blocks the IP address the socket comes from. */
 export const BANNED_HEADER = "X-Ember-Banned";
+/** "true" when it's a posts room where only its admins start posts, and the socket's person isn't one. */
+export const POSTS_BLOCKED_HEADER = "X-Ember-Posts-Blocked";
 /** "true" on a socket for the room's hang, rather than for the room itself. */
 export const HANG_HEADER = "X-Ember-Huddle";
 
@@ -204,6 +217,7 @@ const CHANGES = new Set<ClientFrame["type"]>([
   "scheduled.delete",
   "message.update",
   "message.preview",
+  "message.unpreview",
   "message.delete",
   "boost.create",
   "boost.delete",
@@ -270,7 +284,7 @@ interface Posting {
 }
 
 /** A message as someone wrote it, which `message.create` sends, and a scheduled message keeps. */
-type Written = Pick<ScheduledMessage, "clientMessageId" | "body" | "parentId" | "alsoSend">;
+type Written = Pick<ScheduledMessage, "clientMessageId" | "body" | "parentId" | "alsoSend"> & { replyToId?: string };
 
 /** How long the alarm waits to send the messages scheduled in a room again, once one couldn't be sent for now. */
 const SCHEDULED_RETRY_MS = 60_000;
@@ -305,9 +319,16 @@ const PUSH_CALLS_AT_ONCE = 2;
 const NO_WEBHOOK = "the bot has been deleted, has left the room or has no webhook";
 /** Why the room posts nothing of what a bot says back: it was deleted or left the room, or its webhook changed, while the delivery ran. */
 const WEBHOOK_CHANGED = "the bot has been deleted, has left the room or its webhook has changed";
+/** The most links of one message the room unfurls looking for one whose preview wasn't taken out. */
+const MAX_SERVER_PREVIEW_TRIES = 3;
+
+/** Whether a message has a link's preview, which the composer writes as an Open Graph embed. */
+
 /** Why the room posts nothing of what a bot says back to a reply in a thread: the thread's message was deleted while the delivery ran. */
 const THREAD_GONE = "the thread's message has been deleted";
 
+/** Why the room refuses a post from someone who isn't one of its admins, in a posts room where only they start posts. */
+export const ADMINS_POST = "Only admins start posts here. You can comment on them.";
 /** How many clicks on bots' buttons each person can have waiting in a room, so that no one fills its webhook queue. */
 const CLICKS_WAITING_EACH = 3;
 /** Why a click goes nowhere: its message, or the button on it, went before the click's turn came. */
@@ -558,6 +579,7 @@ export class ChatRoom extends DurableObject<Env> {
     if (!user || !roomId || !sessionId || !Number.isFinite(authorizedAt)) return new Response("Missing user, room, session or time", { status: 400 });
     const address = request.headers.get(ADDRESS_HEADER);
     const banned = request.headers.get(BANNED_HEADER) === "true";
+    const postsBlocked = request.headers.get(POSTS_BLOCKED_HEADER) === "true";
     const tags = [user.id, sessionTag(sessionId), ...(address ? [addressTag(address)] : [])];
     if (request.headers.get(HANG_HEADER) === "true") {
       // A banned address reads the room and changes nothing in it, and the Worker turns it away from the hang.
@@ -576,7 +598,18 @@ export class ChatRoom extends DurableObject<Env> {
       if (refused) return closedAtOnce(CloseCode.Reconnect);
       const { 0: client, 1: server } = new WebSocketPair();
       this.ctx.acceptWebSocket(server, tags);
-      server.serializeAttachment({ user, roomId, visible, protocol, heardAt: Date.now(), ...(apart && { apart }), ...(banned && { banned }) } satisfies Attachment);
+      const host = urlOf(request).host;
+      server.serializeAttachment({
+        user,
+        roomId,
+        visible,
+        protocol,
+        heardAt: Date.now(),
+        host,
+        ...(apart && { apart }),
+        ...(banned && { banned }),
+        ...(postsBlocked && { postsBlocked }),
+      } satisfies Attachment);
 
       // With the cards of the calls asked in the room's timeline that wait on them, which only they see, in
       // the place of any the tab showed. A thread's come with its `thread.opened`. A tab too old to know of
@@ -1117,11 +1150,12 @@ export class ChatRoom extends DurableObject<Env> {
    * such thread, or `BLOCKED_WORDS_REFUSED` for a name with a word Blocked words keeps out. The alarm
    * comes back once it's a day old, to delete it from R2 if it's unfinished.
    */
-  async startUpload(roomId: RoomId, uploader: Uploader, file: NewUpload): Promise<{ key: string } | typeof MESSAGE_GONE | typeof BLOCKED_WORDS_REFUSED | null> {
+  async startUpload(roomId: RoomId, uploader: Uploader, file: NewUpload): Promise<{ key: string } | typeof MESSAGE_GONE | typeof BLOCKED_WORDS_REFUSED | typeof ADMINS_POST | null> {
     const startedAt = Date.now();
     const started = await this.serially(async () => {
       if (await this.revocationsFor(roomId).refuse(uploader.tags, uploader.authorizedAt)) return null;
       if (file.parentId !== undefined && !(await this.inThread(this.storeFor(roomId), file.parentId, false))) return MESSAGE_GONE;
+      if (file.parentId === undefined && uploader.postsBlocked) return ADMINS_POST;
       if (await this.hasBlockedWord(file.name)) return BLOCKED_WORDS_REFUSED;
       const key = base36(KEY_LENGTH);
       const blob = {
@@ -1344,14 +1378,23 @@ export class ChatRoom extends DurableObject<Env> {
     switch (frame.type) {
       case "message.create": {
         if (isOutdated(ws)) return this.send(ws, { type: "error", message: OUTDATED, clientMessageId: frame.clientMessageId, failed: frame.type });
-        const refused = await this.postWritten(store, user, frame, now);
-        if (refused !== null) return this.send(ws, { type: "error", message: refused, clientMessageId: frame.clientMessageId, failed: frame.type, ...rewriting(refused) });
+        // As the Workspace said when it let the socket in, so a message never waits on it.
+        if (frame.parentId === undefined && (ws.deserializeAttachment() as Attachment).postsBlocked) {
+          return this.send(ws, { type: "error", message: ADMINS_POST, clientMessageId: frame.clientMessageId, failed: frame.type });
+        }
+        const created = await this.postWritten(store, user, frame, now);
+        if (typeof created === "string") return this.send(ws, { type: "error", message: created, clientMessageId: frame.clientMessageId, failed: frame.type, ...rewriting(created) });
         // Everyone else takes the message as its author's stop.
         markTyping(ws, false);
+        await store.unpreviewLinks(created.id, frame.unpreviewed ?? []);
+        this.previewLater(store.roomId, created, ws);
         return;
       }
       case "message.schedule": {
         if (isOutdated(ws)) return this.send(ws, { type: "error", message: OUTDATED, clientMessageId: frame.clientMessageId, failed: frame.type });
+        if (frame.parentId === undefined && (ws.deserializeAttachment() as Attachment).postsBlocked) {
+          return this.send(ws, { type: "error", message: ADMINS_POST, clientMessageId: frame.clientMessageId, failed: frame.type });
+        }
         const refused = await this.schedule(store, user, frame);
         if (refused !== null) return this.send(ws, { type: "error", message: refused, clientMessageId: frame.clientMessageId, failed: frame.type });
         return;
@@ -1379,16 +1422,36 @@ export class ChatRoom extends DurableObject<Env> {
         if (message.joined) return this.send(ws, { type: "error", message: A_JOIN_LINE, failed: frame.type });
         const body = await this.prepare(frame.body);
         if (typeof body === "string") return this.send(ws, { type: "error", message: body, failed: frame.type });
-        await this.edit(store, message, body, now);
+        // A preview the edit took out stays out, as one taken out with its x does.
+        const kept = new Set(previewedLinks(body.html));
+        await store.unpreviewLinks(message.id, previewedLinks(message.body).filter((link) => !kept.has(link)));
+        this.previewLater(store.roomId, await this.edit(store, message, body, now), ws);
         return;
       }
       case "message.preview": {
         // The tab sends it of its own accord, so a message that can't take it any more takes nothing, without a word.
         const message = await store.findSent(user, frame.clientMessageId);
         if (!message || !takesLatePreview(message, now)) return;
+        if ((await store.unpreviewedLinks(message.id)).includes(sameLink(frame.preview.url))) return;
         const markup = `${message.body}${previewAttachment(frame.preview)}`;
         const body = markup.length > MAX_MESSAGE_HTML_LENGTH ? null : await this.prepare(markup);
         if (body && typeof body !== "string") await this.addPreview(store, message, body, now);
+        return;
+      }
+      case "message.unpreview": {
+        const message = await this.findUndeleted(store, frame.messageId);
+        if (!message || !(await this.canAdminister(user, message))) return this.refuse(ws, "You can only edit your own messages");
+        if (message.cards || message.huddle) return;
+        const markup = withoutPreview(message.body, frame.url);
+        // A preview still on its way, or already gone, doesn't come.
+        if (markup === null) return store.unpreviewLinks(message.id, [frame.url]);
+        const body = await this.prepare(markup);
+        if (typeof body === "string") return this.send(ws, { type: "error", message: body, failed: frame.type });
+        const { message: unpreviewed, seq, inThread } = await store.removePreview(message, { ...body, notifies: message.notifies }, frame.url, now);
+        this.broadcast({ type: "message.updated", message: unpreviewed, seq });
+        const couriers = this.couriersFor(store.roomId);
+        couriers.index.deliver();
+        if (inThread) couriers.workspace.deliver();
         return;
       }
       case "message.delete": {
@@ -1473,6 +1536,20 @@ export class ChatRoom extends DurableObject<Env> {
         const { messages, hasMore } = await store.repliesBefore(frame.parentId, frame.before, frame.limit ?? HISTORY_PAGE_SIZE);
         return this.send(ws, { type: "thread.history", parentId: frame.parentId, before: frame.before, messages, hasMore });
       }
+      case "post.open":
+        return this.send(ws, { type: "post", postId: frame.postId, post: await store.post(frame.postId) });
+      case "comments.before": {
+        const { comments, hasMore } = await store.comments(frame.parentId, frame.limit ?? COMMENTS_PAGE_SIZE, frame.before);
+        return this.send(ws, { type: "comments", parentId: frame.parentId, before: frame.before ?? null, comments, hasMore });
+      }
+      case "replies.after": {
+        const { replies, hasMore } = await store.commentReplies(frame.commentId, frame.limit ?? COMMENT_REPLIES_PAGE_SIZE, frame.after);
+        return this.send(ws, { type: "replies", commentId: frame.commentId, after: frame.after ?? null, replies, hasMore });
+      }
+      case "posts.before": {
+        const { posts, hasMore } = await store.posts(frame.limit ?? POSTS_PAGE_SIZE, frame.before);
+        return this.send(ws, { type: "posts", before: frame.before ?? null, posts, hasMore });
+      }
       case "presence.visible": {
         const attachment = ws.deserializeAttachment() as Attachment;
         ws.serializeAttachment({ ...attachment, visible: frame.visible, heardAt: Date.now() } satisfies Attachment);
@@ -1510,13 +1587,12 @@ export class ChatRoom extends DurableObject<Env> {
    * Posts `written` as `user`'s message at `now`, in its thread if it names one, as `create` posts one,
    * and answers why the room keeps nothing of it, if it doesn't.
    */
-  private async postWritten(store: MessageStore, user: User, written: Written, now: string): Promise<string | null> {
-    const inThread = written.parentId === undefined ? undefined : await this.inThread(store, written.parentId, written.alsoSend === true);
+  private async postWritten(store: MessageStore, user: User, written: Written, now: string): Promise<string | Message> {
+    const inThread = written.parentId === undefined ? undefined : await this.inThread(store, written.parentId, written.alsoSend === true, written.replyToId);
     if (inThread === null) return MESSAGE_GONE;
     const body = await this.prepare(written.body);
     if (typeof body === "string") return body;
-    await this.create(store, user, written.clientMessageId, body, now, { inThread });
-    return null;
+    return this.create(store, user, written.clientMessageId, body, now, { inThread });
   }
 
   /**
@@ -1583,7 +1659,8 @@ export class ChatRoom extends DurableObject<Env> {
   private async sendScheduled(store: MessageStore, writer: User, message: KeptScheduled): Promise<string | null> {
     const scheduled = this.scheduledFor(store.roomId);
     const [sent] = await store.storedClientMessageIds(writer, [message.clientMessageId]);
-    const refused = sent === undefined ? await this.postWritten(store, writer, message, new Date().toISOString()) : null;
+    const posted = sent === undefined ? await this.postWritten(store, writer, message, new Date().toISOString()) : null;
+    const refused = typeof posted === "string" ? posted : null;
     const failure = refused === MESSAGE_GONE ? THREAD_DELETED : refused;
     if (failure === null) await scheduled.remove(message.id);
     else await scheduled.fail(message.id, failure);
@@ -1670,11 +1747,12 @@ export class ChatRoom extends DurableObject<Env> {
     // Before the batch, which on D1 may save the message even when it fails.
     if (!inThread || inThread.alsoSend) this.readers.clear();
     if (inThread) this.threadReaders.delete(inThread.parent.id);
-    const { message, seq, parent } = await store.create(sortableId(), clientMessageId, user, notifying, now, kind, posted, inThread);
+    const { message, seq, parent, comment } = await store.create(sortableId(), clientMessageId, user, notifying, now, kind, posted, inThread);
     if (inThread) this.threadSeenBy.set(message.id, viewersOf(this.ctx, undefined, inThread.parent.id));
     if (!inThread || inThread.alsoSend) this.seenBy.set(message.id, this.viewersOfNew(inThread));
     this.broadcast({ type: "message.created", message, seq });
     if (parent) this.broadcast({ type: "message.updated", ...parent });
+    if (comment) this.broadcast({ type: "message.updated", ...comment });
     const couriers = this.couriersFor(store.roomId);
     couriers.workspace.deliver();
     couriers.index.deliver();
@@ -1882,9 +1960,14 @@ export class ChatRoom extends DurableObject<Env> {
    * says so, or null when the room has no such message, or it's a reply, which has no thread. A thread
    * whose message was deleted while it had replies still takes them.
    */
-  private async inThread(store: MessageStore, parentId: string, alsoSend: boolean): Promise<InThread | null> {
-    const parent = await store.find(parentId);
-    return parent && parent.parentId === undefined ? { parent, alsoSend } : null;
+  private async inThread(store: MessageStore, parentId: string, alsoSend: boolean, replyToId?: string): Promise<InThread | null> {
+    const [parent, answered] = await Promise.all([store.find(parentId), replyToId === undefined ? null : store.find(replyToId)]);
+    if (!parent || parent.parentId !== undefined) return null;
+    if (replyToId === undefined) return { parent, alsoSend };
+    // A reply to a comment in the thread, or to one of its replies, which goes beside it, under the same comment.
+    if (!answered || answered.parentId !== parentId) return null;
+    const replyTo = answered.replyToId === undefined ? answered : await store.find(answered.replyToId);
+    return replyTo && !replyTo.deleted ? { parent, alsoSend, replyTo } : null;
   }
 
   /**
@@ -2949,9 +3032,56 @@ export class ChatRoom extends DurableObject<Env> {
     return unfurler(this.env)
       .unfurl(url)
       .catch((error: unknown) => {
-        console.error("Could not unfurl the link in Ember AI's answer", error);
+        console.error("Could not unfurl a link", error);
         return null;
       });
+  }
+
+  /**
+   * Previews the first link in `message`, as the composer does below a link pasted into it, when it has no
+   * preview: the composer has none for a link typed rather than pasted, nor one sent before its preview
+   * came, nor one from a phone's share sheet. It goes on after the message has gone, as Slack's do, and
+   * leaves links to Ember itself, at the host `ws` reaches it at, as the composer does.
+   */
+  private previewLater(roomId: RoomId, message: Message, ws: WebSocket): void {
+    if (message.cards || message.attachment || message.deleted || message.huddle || hasPreview(message.body)) return;
+    const { host } = ws.deserializeAttachment() as Attachment;
+    const links = linkedUrls(message.plainText).filter((link) => !isOnHost(link, host ? [host] : []));
+    if (links.length === 0) return;
+    this.ctx.waitUntil(this.previewOnServer(roomId, message.id, links).catch((error: unknown) => console.error("Could not preview a message's link", error)));
+  }
+
+  /**
+   * Adds the preview of the first of `links` not at one of Ember's own addresses, nor one its writer took a
+   * preview of out, below message `messageId`, unless it's gone, has one by then, or no longer links there.
+   * A link whose page is one whose preview was taken out under another address, as a redirect or a page's
+   * own address names it, is kept out from then on too, and the next link is tried.
+   */
+  private async previewOnServer(roomId: RoomId, messageId: string, links: string[]): Promise<void> {
+    const own = await workspace(this.env).ownAddresses();
+    const off = new Set(await this.storeFor(roomId).unpreviewedLinks(messageId));
+    const candidates = links.filter((link) => !isOnHost(link, own) && !off.has(sameLink(link))).slice(0, MAX_SERVER_PREVIEW_TRIES);
+    for (const url of candidates) {
+      const preview = await this.previewOf(url);
+      if (!preview) return;
+      const added = await this.serially(async (): Promise<"done" | "next"> => {
+        const store = this.storeFor(roomId);
+        const message = await this.findUndeleted(store, messageId);
+        if (!message || message.cards || hasPreview(message.body) || !linkedUrls(message.plainText).includes(url)) return "done";
+        // Its writer may have taken the preview out meanwhile, or it's of a page they took one of out under another address.
+        const unpreviewed = await store.unpreviewedLinks(messageId);
+        if (unpreviewed.includes(sameLink(url))) return "done";
+        if (unpreviewed.includes(sameLink(preview.url))) {
+          await store.unpreviewLinks(messageId, [url]);
+          return "next";
+        }
+        const body = await this.prepare(`${message.body}${previewAttachment(preview)}`);
+        if (typeof body === "string") return "done";
+        await this.addPreview(store, message, body, new Date().toISOString());
+        return "done";
+      });
+      if (added === "done") return;
+    }
   }
 
   /**

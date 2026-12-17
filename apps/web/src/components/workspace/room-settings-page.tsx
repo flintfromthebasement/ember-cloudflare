@@ -86,6 +86,8 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
   const [settings, setSettings] = useState<RoomSettings | null>(null);
   const [name, setName] = useState("");
   const [icon, setIcon] = useState<RoomIconName | null>(null);
+  const [posts, setPosts] = useState(false);
+  const [postsByAdmins, setPostsByAdmins] = useState(false);
   // The section picked, and the one the room is in, as loaded or last saved, which is sent only once another is picked.
   const [section, setSection] = useState<SectionChoice>(null);
   const [savedSection, setSavedSection] = useState<SectionChoice>(null);
@@ -120,6 +122,8 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
         setSettings(settings);
         setName(settings.room.name);
         setIcon(settings.room.icon);
+        setPosts(settings.room.posts === true);
+        setPostsByAdmins(settings.room.postsByAdmins === true);
         setSection(settings.section?.id ?? null);
         setSavedSection(settings.section?.id ?? null);
         setChosen(membersOf(settings));
@@ -168,6 +172,9 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
       ...(settings?.listeners && listener !== listenerOf(settings) && { listener }),
       // The section is sent only once another is picked, so one deleted since the page loaded isn't refused.
       ...(!sameSection(section, savedSection) && { section }),
+      // The posts setting goes only when it changed, as most saves leave it.
+      ...(settings !== null && posts !== (settings.room.posts === true) && { posts }),
+      ...(settings !== null && posts && postsByAdmins !== (settings.room.postsByAdmins === true) && { postsByAdmins }),
     } satisfies RoomChanges;
     const changes: RoomChanges = access === "open" ? { ...kept, kind: access } : { ...kept, kind: access, memberIds: [...chosen] };
     const leaving = access === "closed" && !chosen.has(me.id);
@@ -255,6 +262,8 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
     (name !== settings.room.name ||
       icon !== settings.room.icon ||
       !sameSection(section, savedSection) ||
+      posts !== (settings.room.posts === true) ||
+      (posts && postsByAdmins !== (settings.room.postsByAdmins === true)) ||
       access !== opened ||
       (hangsOn && hangs !== allowsHangs(settings)) ||
       channelMentions !== allowsChannelMentions(settings) ||
@@ -298,6 +307,10 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
             name={settings.canAdminister ? name : settings.room.name}
             onNameChange={setName}
             icon={icon}
+            posts={posts}
+            onPostsChange={setPosts}
+            postsByAdmins={postsByAdmins}
+            onPostsByAdminsChange={setPostsByAdmins}
             onIconChange={setIcon}
             section={{ sections: settings.sections, value: section, onChange: setSection, canMake: me.administrator }}
             // The private form has the Everyone row only for whoever can change the room.

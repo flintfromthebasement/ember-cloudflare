@@ -38,6 +38,8 @@ export function NewRoomPage({ access, me, onCreated, onFailed }: Props) {
   const [sections, setSections] = useState<SectionOption[]>([]);
   const [name, setName] = useState(DEFAULT_ROOM_NAME);
   const [icon, setIcon] = useState<RoomIconName | null>(null);
+  const [posts, setPosts] = useState(false);
+  const [postsByAdmins, setPostsByAdmins] = useState(false);
   const [section, setSection] = useState<SectionChoice>(null);
   const [chosen, setChosen] = useState<ReadonlySet<UserId>>(new Set());
   const [saving, setSaving] = useState(false);
@@ -72,7 +74,7 @@ export function NewRoomPage({ access, me, onCreated, onFailed }: Props) {
   /** Creates the room and lists it in the sidebar. */
   const send = () => {
     // The private form lists its creator with a check mark and sends them as one of its members.
-    const kept = { name, icon: icon ?? "", ...(section !== null && { section }) } satisfies Omit<NewRoom, "kind">;
+    const kept = { name, icon: icon ?? "", ...(section !== null && { section }), ...(posts && { posts, ...(postsByAdmins && { postsByAdmins }) }) } satisfies Omit<NewRoom, "kind">;
     const room: NewRoom = access === "open" ? { ...kept, kind: access } : { ...kept, kind: access, memberIds: [me.id, ...chosen] };
     return createRoom(room).then((room) => {
       onCreated(room);
@@ -104,7 +106,7 @@ export function NewRoomPage({ access, me, onCreated, onFailed }: Props) {
     people !== null &&
     !saving &&
     !created &&
-    (name !== DEFAULT_ROOM_NAME || icon !== null || section !== null || access !== opened || (access === "closed" && chosen.size > 0));
+    (name !== DEFAULT_ROOM_NAME || icon !== null || section !== null || posts || access !== opened || (access === "closed" && chosen.size > 0));
   return (
     // Go Back returns to Rooms and permissions.
     <SettingsPage back={workspaceSectionPath("channel-settings")}>
@@ -116,6 +118,10 @@ export function NewRoomPage({ access, me, onCreated, onFailed }: Props) {
             name={name}
             onNameChange={setName}
             icon={icon}
+            posts={posts}
+            onPostsChange={setPosts}
+            postsByAdmins={postsByAdmins}
+            onPostsByAdminsChange={setPostsByAdmins}
             onIconChange={setIcon}
             section={{ sections, value: section, onChange: setSection, canMake: me.administrator }}
             everyone={{ on: access === "open", onFlip: () => navigate(newRoomPath(access === "open" ? "closed" : "open"), { replace: true }) }}

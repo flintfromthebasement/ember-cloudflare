@@ -50,8 +50,11 @@ import identityAccounts from "../migrations/0049_identity_accounts.sql";
 import agents from "../migrations/0050_agents.sql";
 import hangs from "../migrations/0051_huddles.sql";
 import agentPromptTemplates from "../migrations/0052_agent_prompt_templates.sql";
+import postsRooms from "../migrations/0052_posts_rooms.sql";
+import commentReplies from "../migrations/0053_comment_replies.sql";
 import unbannedOpenRooms from "../migrations/0053_unbanned_open_rooms.sql";
 import agentThinkingLevels from "../migrations/0054_agent_thinking_levels.sql";
+import postsByAdmins from "../migrations/0054_posts_by_admins.sql";
 import apps from "../migrations/0055_apps.sql";
 import agentTools from "../migrations/0056_agent_tools.sql";
 import waitingCalls from "../migrations/0057_waiting_calls.sql";
@@ -90,7 +93,9 @@ import fileDurations from "../migrations/0089_file_durations.sql";
 import memberfulCodes from "../migrations/0090_memberful_codes.sql";
 import memberfulConnectionCodes from "../migrations/0091_memberful_connection_codes.sql";
 import roomListeners from "../migrations/0092_room_listeners.sql";
+import unpreviewedLinks from "../migrations/0093_unpreviewed_links.sql";
 import userThemes from "../migrations/0093_user_themes.sql";
+import identityGroups from "../migrations/0094_identity_groups.sql";
 import joinLines from "../migrations/0094_join_lines.sql";
 import pendingJoinLines from "../migrations/0095_pending_join_lines.sql";
 import userWebsites from "../migrations/0096_user_websites.sql";
@@ -178,8 +183,11 @@ export const MIGRATIONS: Migration[] = [
   { name: "0050_agents.sql", scope: "workspace", sql: agents },
   { name: "0051_huddles.sql", scope: "workspace", sql: hangs },
   { name: "0052_agent_prompt_templates.sql", scope: "workspace", sql: agentPromptTemplates },
+  { name: "0052_posts_rooms.sql", scope: "workspace", sql: postsRooms },
+  { name: "0053_comment_replies.sql", scope: "room", sql: commentReplies },
   { name: "0053_unbanned_open_rooms.sql", scope: "workspace", sql: unbannedOpenRooms },
   { name: "0054_agent_thinking_levels.sql", scope: "workspace", sql: agentThinkingLevels },
+  { name: "0054_posts_by_admins.sql", scope: "workspace", sql: postsByAdmins },
   { name: "0055_apps.sql", scope: "workspace", sql: apps },
   { name: "0056_agent_tools.sql", scope: "workspace", sql: agentTools },
   { name: "0057_waiting_calls.sql", scope: "room", sql: waitingCalls },
@@ -218,7 +226,9 @@ export const MIGRATIONS: Migration[] = [
   { name: "0090_memberful_codes.sql", scope: "workspace", sql: memberfulCodes },
   { name: "0091_memberful_connection_codes.sql", scope: "workspace", sql: memberfulConnectionCodes },
   { name: "0092_room_listeners.sql", scope: "workspace", sql: roomListeners },
+  { name: "0093_unpreviewed_links.sql", scope: "room", sql: unpreviewedLinks },
   { name: "0093_user_themes.sql", scope: "workspace", sql: userThemes },
+  { name: "0094_identity_groups.sql", scope: "workspace", sql: identityGroups },
   { name: "0094_join_lines.sql", scope: "room", sql: joinLines },
   { name: "0095_pending_join_lines.sql", scope: "workspace", sql: pendingJoinLines },
   { name: "0096_user_websites.sql", scope: "workspace", sql: userWebsites },

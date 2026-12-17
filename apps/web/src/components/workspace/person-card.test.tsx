@@ -63,7 +63,7 @@ function cards({ me = asAda, people = [ada, grace, recap], authors = [grace], me
   const onHang = vi.fn();
   const heard = activeStore();
   heard.hear({ type: "presence", active, away: [] }, true);
-  const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+  const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
   const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
   render(
     <PeopleContext value={new Map(people.map((person) => [person.id, person]))}>
@@ -524,5 +524,14 @@ describe("Message and Hang", () => {
     act(() => showHang(inHang("general"), controlsWith()));
     openHangMenu(await openFromAvatar());
     expect(screen.getByRole("menuitem", { name: "Start hang" })).toBeVisible();
+  });
+
+  it("shows a member's membership badge beside their name on the card", async () => {
+    const badged: DirectoryUser = { ...grace, badge: { label: "Team", tone: "blue", team: true } };
+    cards({ people: [ada, badged, recap] });
+    const shown = await openFromAvatar();
+    const badge = within(shown).getByText("Team");
+    expect(badge).toHaveAttribute("data-member-badge", "blue");
+    expect(badge).toHaveAttribute("title", "Team");
   });
 });

@@ -145,6 +145,7 @@ import {
 } from "@ember/protocol/sso";
 import { mentionPromptItem, specialMentionPromptItem, type SpecialMention } from "@ember/richtext";
 import { isAccountLogoPath, showAccountLogo, storeLogo } from "./account-logo";
+import { isAppIconPath, showAppIcon } from "./app-icon";
 import {
   clientOf,
   credentialsFor,
@@ -200,7 +201,7 @@ import type { BanProblem } from "./bans";
 import { BodyTooLarge, jsonBodyOf } from "./bodies";
 import { botPage, changeBot, createBot, deleteBot, listBots, resetBotKey, showBot } from "./bots/accounts";
 import { botAction, exception, isBotFilePath, isBotPath, withoutBotKeys } from "./bots/api";
-import { ADDRESS_HEADER, AUTHORIZED_AT_HEADER, BANNED_HEADER, HANG_HEADER, MESSAGE_GONE, ROOM_HEADER, SESSION_HEADER, USER_HEADER } from "./chat-room";
+import { ADDRESS_HEADER, AUTHORIZED_AT_HEADER, BANNED_HEADER, HANG_HEADER, MESSAGE_GONE, POSTS_BLOCKED_HEADER, ROOM_HEADER, SESSION_HEADER, USER_HEADER } from "./chat-room";
 import { sharedDb } from "./db";
 import { guestSignIn, type Env } from "./env";
 import { failed, notFound } from "./error-pages";
@@ -275,6 +276,11 @@ export { Unfurler } from "./unfurl";
 export { Workspace } from "./workspace";
 
 const MAX_NAME_LENGTH = 48;
+
+/** The icons the unsupported-browser page and every other page point at, which it must still answer as images. */
+const isIconPath = (pathname: string) =>
+  isAccountLogoPath(pathname) || isAppIconPath(pathname) || pathname === "/favicon.ico" || pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png";
+
 /** The alert for a room someone can't open, whether it's missing or they aren't in it. */
 const ROOM_NOT_FOUND = "Room not found or inaccessible";
 const INVOLVEMENT_REFUSED = "Notification level must be mentions, everything, nothing or invisible";
@@ -1818,6 +1824,7 @@ async function connectToRoom(request: Request, env: Env, roomId: RoomId, hang = 
   headers.set(SESSION_HEADER, access.sessionId);
   headers.set(AUTHORIZED_AT_HEADER, String(access.authorizedAt));
   headers.set(BANNED_HEADER, String(access.banned));
+  headers.set(POSTS_BLOCKED_HEADER, String(access.postsBlocked));
   // Set either way, so that only the address a socket asks at says which it is.
   headers.set(HANG_HEADER, String(hang));
   const address = taggedAddress(clientOf(request, env).ip);
@@ -2092,7 +2099,7 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   // change anything, sign in or join.
   if (write && action && (await isFromBannedAddress(request, env))) return tooManyRequests();
   // Then: a browser too old for the app has nothing to sign in to.
-  if (isFromUnsupportedBrowser(request)) return unsupportedBrowserPage(request, env);
+  if (isFromUnsupportedBrowser(request) && !isIconPath(pathname)) return unsupportedBrowserPage(request, env);
   if (write && pathname.startsWith("/api/") && isCrossSite(request)) return problem(422, "Requests from other sites are refused");
   // Nor can another site's page read the API, but for a socket's upgrade, which is checked where it's answered.
   const upgrading = request.headers.get("Upgrade") === "websocket";
@@ -2119,6 +2126,10 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   const avatarToken = avatarTokenOf(pathname);
   if (avatarToken !== null) return showAvatar(request, env, avatarToken);
   if (isAccountLogoPath(pathname)) return showAccountLogo(request, env);
+  if (isAppIconPath(pathname)) return showAppIcon(request, env);
+  // The icons browsers ask for by their well-known addresses, before or without a page: the app's icon.
+  if (pathname === "/favicon.ico") return showAppIcon(request, env, "small");
+  if (pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png") return showAppIcon(request, env, "touch");
   const page = write ? null : workspacePageOf(pathname);
   if (page?.page === "person") return personPage(request, env, pathname, page.userId);
   if (page?.page === "bot-settings") return botPage(request, env, pathname, page.userId);
@@ -2159,3 +2170,4 @@ export default {
     return withHeaders(response, request, env, { version: !isUp && !isFile, policy: !isFile });
   },
 } satisfies ExportedHandler<Env>;
+

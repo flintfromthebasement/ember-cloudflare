@@ -284,6 +284,24 @@ export interface DirectoryUser extends User {
    * Left out while they haven't paused them, and once the pause has ended.
    */
   pausedUntil?: string;
+  /**
+   * The membership badge after their name, which the deployment's EMBER_MEMBER_BADGES gives the staff its
+   * team lists, by their accounts at its single sign-on provider, and the members of the groups the
+   * provider lists them in, the highest of those it names. Left out for anyone it gives none, for anyone
+   * who isn't active, and while the provider no longer vouches for their account.
+   */
+  badge?: MemberBadge;
+}
+
+/** The colours a membership badge can take, each tinting a pill in either theme. */
+export const MEMBER_BADGE_TONES = ["blue", "green", "violet", "amber", "gray"] as const;
+export type MemberBadgeTone = (typeof MEMBER_BADGE_TONES)[number];
+
+/** A membership badge: a short label, such as "Team" or "Plus", its colour, and whether it's the staff's badge, which no membership gives. */
+export interface MemberBadge {
+  label: string;
+  tone: MemberBadgeTone;
+  team?: true;
 }
 
 /**
@@ -311,6 +329,17 @@ export interface SharedRoom {
   name: string;
   /** Null for the default `#`. */
   icon: RoomIconName | null;
+  /**
+   * Whether it's a posts room, as a community's forum has them: every message in it is a post, which
+   * people answer in its thread, and it shows the posts with the newest replies first. Left out for a
+   * room of chat.
+   */
+  posts?: true;
+  /**
+   * For a posts room, whether only those who can change it, its administrators and its creator, start
+   * posts, as an announcements room has it, while everyone in it comments and replies. Left out otherwise.
+   */
+  postsByAdmins?: true;
   /**
    * False while the room's settings don't allow hangs in it, as a Slack channel's can: nobody starts or
    * joins one there, where hangs are on. Left out otherwise, which is how every room starts.
@@ -496,7 +525,7 @@ export interface Sidebar {
  * A room to create: an open room takes in everyone, and a closed one only the people `memberIds` names.
  * Without an icon, it has the default `#`, and without a section, it's in none.
  */
-export type NewRoom = { name: string; icon?: RoomIconChoice; section?: SectionChoice } & ({ kind: "open" } | { kind: "closed"; memberIds: UserId[] });
+export type NewRoom = { name: string; icon?: RoomIconChoice; section?: SectionChoice; posts?: boolean; postsByAdmins?: boolean } & ({ kind: "open" } | { kind: "closed"; memberIds: UserId[] });
 
 /** Someone active, as a room's settings list them, with whether they're in the room. */
 export interface RoomPerson extends User {
@@ -590,13 +619,20 @@ export interface RoomSettings {
 /**
  * What `PATCH /api/rooms/<id>` changes in a room, as its settings save it: its name, its icon, whether
  * hangs are allowed in it, and @channel, @here and @everyone, and which AI agent is in its
- * conversation, by id, or null for none, which are an administrator's to change, its sidebar section, and
- * who it's for, everyone or just the people `memberIds` names, which takes anyone else out of it.
+ * conversation, by id, or null for none, which are an administrator's to change, its sidebar section,
+ * whether it's a posts room, and who it's for, everyone or just the people `memberIds` names, which
+ * takes anyone else out of it.
  */
-export type RoomChanges = { name?: string; icon?: RoomIconChoice; huddles?: boolean; channelMentions?: boolean; listener?: UserId | null; section?: SectionChoice } & (
-  | { kind?: "open" }
-  | { kind: "closed"; memberIds: UserId[] }
-);
+export type RoomChanges = {
+  name?: string;
+  icon?: RoomIconChoice;
+  huddles?: boolean;
+  channelMentions?: boolean;
+  listener?: UserId | null;
+  section?: SectionChoice;
+  posts?: boolean;
+  postsByAdmins?: boolean;
+} & ({ kind?: "open" } | { kind: "closed"; memberIds: UserId[] });
 
 /**
  * Whom `PATCH /api/rooms/<id>/members` puts in a private room, and takes out of it, as /invite and /remove
@@ -2022,6 +2058,13 @@ export interface Message {
   /** The replies in the message's thread, once it has some, as the room shows them under it. */
   thread?: ThreadSummary;
   /**
+   * For a reply to one of a post's comments, in a posts room, the comment: a reply in the post's thread
+   * that isn't a reply to a comment itself. Replies go two levels deep and no deeper.
+   */
+  replyToId?: string;
+  /** For a comment, a reply in a thread that isn't a reply to a comment, how many replies to it there are, once there are some. */
+  replyCount?: number;
+  /**
    * The hang a message is of. The room writes one as a hang starts there, in the name of whoever
    * started it, and marks it over once nobody is left in it, and its thread is the hang's. It shows
    * the hang in place of its text, which says only that a hang started, and can't be edited.
@@ -2055,6 +2098,17 @@ export const parentTextOf = (plainText: string) => [...plainText].slice(0, PAREN
 
 /** How many of the people who replied in a thread its summary shows. */
 export const THREAD_FACES = 4;
+
+/**
+ * A post in a posts room: a message that isn't a reply, its newest comments, the replies in its thread
+ * that aren't replies to comments, at most `POST_REPLIES_SHOWN`, oldest first, and its latest activity, the id of its newest reply, or its own without one, which the
+ * room orders its posts by.
+ */
+export interface Post {
+  message: Message;
+  replies: Message[];
+  activeId: string;
+}
 
 /** A thread, as the room shows it under the message it's for. */
 export interface ThreadSummary {
@@ -2219,9 +2273,19 @@ export interface EphemeralMessage {
 export type ClientFrame =
   /**
    * A new message, its body markup, as the composer writes it. The room keeps what it can show of it, or refuses it.
-   * With `parentId`, it's a reply in that message's thread, which `alsoSend` sends to the room too.
+   * With `parentId`, it's a reply in that message's thread, which `alsoSend` sends to the room too, and
+   * with `replyToId` as well, a reply to that comment in the thread, or, for a reply to a comment, beside it.
    */
-  | { type: "message.create"; clientMessageId: string; body: string; parentId?: string; alsoSend?: boolean }
+  | {
+      type: "message.create";
+      clientMessageId: string;
+      body: string;
+      parentId?: string;
+      alsoSend?: boolean;
+      replyToId?: string;
+      /** The links whose previews its writer took out of the composer, which the room doesn't preview in it, as Slack doesn't. */
+      unpreviewed?: string[];
+    }
   /**
    * A message to send at `sendAt`, as `message.create` would send it now, which the room keeps for its
    * writer, answering with `scheduled`, or with an `error` naming `clientMessageId`.
@@ -2245,6 +2309,11 @@ export type ClientFrame =
    * was sent within `LATE_PREVIEW_MS`. Otherwise it takes nothing, without a word.
    */
   | { type: "message.preview"; clientMessageId: string; preview: LinkPreview }
+  /**
+   * Takes the preview of `url` out of a message, as Slack's x on one does, which its writer or an administrator
+   * can do, as they can edit it, without marking it edited. The room won't preview that link in it again.
+   */
+  | { type: "message.unpreview"; messageId: string; url: string }
   | { type: "message.delete"; messageId: string }
   | { type: "boost.create"; messageId: string; content: string }
   | { type: "boost.delete"; boostId: string }
@@ -2271,6 +2340,20 @@ export type ClientFrame =
   | { type: "thread.close"; parentId: string }
   /** Up to `limit` of a thread's replies before one, oldest first, as its history pages back from the oldest it holds. */
   | { type: "thread.before"; parentId: string; before: string; limit?: number }
+  /**
+   * Up to `limit` of the room's posts, its messages that aren't replies, newest activity first, as a posts
+   * room shows them: those whose latest activity came before `before`, or the newest without it.
+   */
+  | { type: "posts.before"; before?: string; limit?: number }
+  /** A post as a posts room shows it on its own, as its permalink opens it. */
+  | { type: "post.open"; postId: string }
+  /**
+   * Up to `limit` of a post's comments, the replies in its thread that aren't replies to comments, newest
+   * first: those before `before`, or the newest without it.
+   */
+  | { type: "comments.before"; parentId: string; before?: string; limit?: number }
+  /** Up to `limit` of a comment's replies, oldest first: those after `after`, or the oldest without it. */
+  | { type: "replies.after"; commentId: string; after?: string; limit?: number }
   /** Says the tab has been shown, or hidden, for a few seconds, since the socket's address or the last of these said otherwise. */
   | { type: "presence.visible"; visible: boolean }
   /**
@@ -2379,6 +2462,17 @@ export type ServerFrame =
    * why not.
    */
   | { type: "scheduled"; messages: ScheduledMessage[]; edited?: string }
+  /**
+   * Answers posts.before: the room's posts after the activity `before` names, or its newest, newest
+   * activity first, and whether there are older ones still.
+   */
+  | { type: "posts"; before: string | null; posts: Post[]; hasMore: boolean }
+  /** Answers post.open: the post, or null when the room has no such post. */
+  | { type: "post"; postId: string; post: Post | null }
+  /** Answers comments.before: the comments, newest first, and whether there are older ones still. */
+  | { type: "comments"; parentId: string; before: string | null; comments: Message[]; hasMore: boolean }
+  /** Answers replies.after: the replies, oldest first, and whether there are newer ones still. */
+  | { type: "replies"; commentId: string; after: string | null; replies: Message[]; hasMore: boolean }
   /**
    * `failed` names the request that went wrong, when the error answers one, and `clientMessageId` or
    * `clientMessageIds` the messages it was about, `scheduledId` the scheduled message, or `clickId` the
@@ -2627,6 +2721,18 @@ export const LATE_PREVIEW_MS = 60_000;
  * message.
  */
 export const HISTORY_PAGE_SIZE = 40;
+
+/** How many posts a page of a posts room holds, unless a tab asks for fewer. */
+export const POSTS_PAGE_SIZE = 20;
+
+/** How many of a post's newest comments a posts room shows under it, before View more comments. */
+export const POST_REPLIES_SHOWN = 2;
+
+/** How many more comments View more comments brings. */
+export const COMMENTS_PAGE_SIZE = 5;
+
+/** How many of a comment's replies View replies brings at a time. */
+export const COMMENT_REPLIES_PAGE_SIZE = 5;
 /** How many messages one message.check can ask about: more than anyone sends before a dead socket is noticed. */
 export const MAX_CHECKED_MESSAGES = 50;
 /** Keeps a room's name to what a sidebar row and a room's header can show. */
@@ -2791,6 +2897,26 @@ function linkPreview(v: unknown): LinkPreview | null {
   return title.trim() !== "" && url.trim() !== "" ? { title, url, image, description } : null;
 }
 
+/** The most links a message says not to preview, and the longest one. */
+export const MAX_UNPREVIEWED_LINKS = 20;
+const MAX_LINK_LENGTH = 2048;
+
+/** Whether `link` is a web page's address: http or https, as previews are of. */
+const isWebLink = (link: string): boolean => {
+  try {
+    const { protocol } = new URL(link);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
+/** Up to `MAX_UNPREVIEWED_LINKS` web page addresses, each no longer than a browser's address bar takes, or null. */
+const links = (v: unknown): string[] | null => {
+  if (!Array.isArray(v) || v.length > MAX_UNPREVIEWED_LINKS) return null;
+  return v.every((link): link is string => typeof link === "string" && link.length <= MAX_LINK_LENGTH && isWebLink(link)) ? v : null;
+};
+
 /** A time, as an ISO string no longer than one is, which it answers as `toISOString` writes it, or null. */
 const time = (v: unknown): string | null => {
   if (typeof v !== "string" || v.length > 30) return null;
@@ -2823,9 +2949,13 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   switch (f.type) {
     case "message.create": {
       const body = markup(f.body);
-      if (!id(f.clientMessageId) || body === null) return null;
-      if (f.parentId === undefined) return { type: f.type, clientMessageId: f.clientMessageId, body };
-      return id(f.parentId) ? { type: f.type, clientMessageId: f.clientMessageId, body, parentId: f.parentId, alsoSend: f.alsoSend === true } : null;
+      const unpreviewed = f.unpreviewed === undefined ? [] : links(f.unpreviewed);
+      if (!id(f.clientMessageId) || body === null || unpreviewed === null) return null;
+      const some = unpreviewed.length > 0 ? { unpreviewed } : {};
+      if (f.parentId === undefined) return { type: f.type, clientMessageId: f.clientMessageId, body, ...some };
+      if (!id(f.parentId) || (f.replyToId !== undefined && !id(f.replyToId))) return null;
+      const reply = { type: f.type, clientMessageId: f.clientMessageId, body, parentId: f.parentId, alsoSend: f.alsoSend === true, ...some } as const;
+      return f.replyToId === undefined ? reply : { ...reply, replyToId: f.replyToId };
     }
     case "message.schedule": {
       const body = markup(f.body);
@@ -2853,6 +2983,10 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       const preview = linkPreview(f.preview);
       return id(f.clientMessageId) && preview ? { type: f.type, clientMessageId: f.clientMessageId, preview } : null;
     }
+    case "message.unpreview": {
+      const [url] = links([f.url]) ?? [];
+      return id(f.messageId) && url !== undefined ? { type: f.type, messageId: f.messageId, url } : null;
+    }
     case "message.delete":
       return id(f.messageId) ? { type: f.type, messageId: f.messageId } : null;
     case "boost.create": {
@@ -2878,6 +3012,14 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       return id(f.parentId) ? { type: f.type, parentId: f.parentId } : null;
     case "thread.before":
       return id(f.parentId) && id(f.before) ? { type: f.type, parentId: f.parentId, before: f.before, limit: pageLimit(f.limit) } : null;
+    case "posts.before":
+      return f.before === undefined || id(f.before) ? { type: f.type, before: f.before, limit: pageLimit(f.limit) } : null;
+    case "post.open":
+      return id(f.postId) ? { type: f.type, postId: f.postId } : null;
+    case "comments.before":
+      return id(f.parentId) && (f.before === undefined || id(f.before)) ? { type: f.type, parentId: f.parentId, before: f.before, limit: pageLimit(f.limit) } : null;
+    case "replies.after":
+      return id(f.commentId) && (f.after === undefined || id(f.after)) ? { type: f.type, commentId: f.commentId, after: f.after, limit: pageLimit(f.limit) } : null;
     case "presence.visible":
       return typeof f.visible === "boolean" ? { type: f.type, visible: f.visible } : null;
     case "card.click": {
@@ -2926,6 +3068,12 @@ export function isRoomIcon(value: unknown): value is RoomIconName {
 
 const ICON_REFUSED = 'Icon must be one of the room icons, or "" for the default';
 
+/** Why a room's posts setting is refused: it's true or false, or left out. */
+const POSTS_REFUSED = "Posts must be true or false";
+
+/** Why a posts room's who-starts-posts setting is refused: it's true or false, or left out. */
+const POSTS_BY_ADMINS_REFUSED = "Posts by admins must be true or false";
+
 /**
  * A room's icon: undefined when it's left out, which keeps the icon, or null when it's neither "" nor
  * exactly an icon's name.
@@ -2968,11 +3116,15 @@ export function parseNewRoom(data: unknown): NewRoom | string {
   if (!name) return `Name must be 1 to ${MAX_ROOM_NAME_LENGTH} characters`;
   const icon = iconChoice(r.icon);
   if (icon === null) return ICON_REFUSED;
+  if (r.posts !== undefined && typeof r.posts !== "boolean") return POSTS_REFUSED;
+  if (r.postsByAdmins !== undefined && typeof r.postsByAdmins !== "boolean") return POSTS_BY_ADMINS_REFUSED;
+  const posts = r.posts === true || undefined;
+  const postsByAdmins = (posts && r.postsByAdmins === true) || undefined;
   const section = sectionChoice(r.section);
   if (typeof section === "string") return section;
-  if (r.kind === "open") return { kind: r.kind, name, icon, ...section };
+  if (r.kind === "open") return { kind: r.kind, name, icon, ...section, posts, postsByAdmins };
   const memberIds = r.memberIds ?? [];
-  return userIds(memberIds) ? { kind: r.kind, name, icon, ...section, memberIds } : `Members must be a list of at most ${MAX_LISTED_USERS} user ids`;
+  return userIds(memberIds) ? { kind: r.kind, name, icon, ...section, posts, postsByAdmins, memberIds } : `Members must be a list of at most ${MAX_LISTED_USERS} user ids`;
 }
 
 /** Why a change to a room is refused when it names its listener as neither an agent's id nor null. */
@@ -2995,6 +3147,8 @@ export function parseRoomChanges(data: unknown): RoomChanges | string {
   if (name === null) return `Name must be 1 to ${MAX_ROOM_NAME_LENGTH} characters`;
   const icon = iconChoice(r.icon);
   if (icon === null) return ICON_REFUSED;
+  if (r.posts !== undefined && typeof r.posts !== "boolean") return POSTS_REFUSED;
+  if (r.postsByAdmins !== undefined && typeof r.postsByAdmins !== "boolean") return POSTS_BY_ADMINS_REFUSED;
   const { huddles: hangs, channelMentions } = r;
   if (hangs !== undefined && typeof hangs !== "boolean") return "Hangs must be true or false";
   if (channelMentions !== undefined && typeof channelMentions !== "boolean") return "Room-wide mentions must be true or false";
@@ -3002,7 +3156,7 @@ export function parseRoomChanges(data: unknown): RoomChanges | string {
   if (listener === false) return LISTENER_REFUSED;
   const section = sectionChoice(r.section);
   if (typeof section === "string") return section;
-  const changes = { name, icon, huddles: hangs, channelMentions, listener, ...section };
+  const changes = { name, icon, huddles: hangs, channelMentions, listener, ...section, posts: r.posts as boolean | undefined, postsByAdmins: r.postsByAdmins as boolean | undefined };
   if (r.kind === undefined) return changes;
   if (r.kind === "open") return { ...changes, kind: r.kind };
   if (r.kind !== "closed") return 'Kind must be "open" or "closed"';
