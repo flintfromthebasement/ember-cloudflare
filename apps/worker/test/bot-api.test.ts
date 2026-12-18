@@ -9,6 +9,7 @@ import {
   type DirectRoom,
   type Directory,
   type Me,
+  type MessageHang,
   type NewWorkspace,
   type RoomId,
   type SearchResults,
@@ -186,6 +187,8 @@ interface ListedMessage {
   creator: { id: string; name: string; role: string; avatar_url: string };
   room: { id: RoomId };
   url: string;
+  joined?: true;
+  huddle?: MessageHang;
 }
 
 async function listedBy(key: string, room: RoomId, query = ""): Promise<ListedMessage[]> {
@@ -677,6 +680,47 @@ describe("Bots read messages", () => {
     expect(text).toContain("\\u003cdiv class=\\\"lexxy-content\\\"\\u003e");
     expect(text).toContain("Ship it \\u0026 tell me");
     expect(text).toContain("Shipped 🚀");
+  });
+
+  it("marks a join line with joined: true and a hang's card with its huddle, in the room's page, its thread and a bot's own answers, and no other message with either key", async () => {
+    const { administrator, bot, general } = await withBot();
+    const inRoom = await connect(general, administrator);
+    inRoom.send({ type: "message.create", clientMessageId: "ada-1", body: "<p>Hello</p>" });
+    const { message: human } = await inRoom.next("message.created");
+    const line = await posted(bot.key, general, "joined the room");
+    const card = await posted(bot.key, general, "Started a huddle");
+    const regular = await posted(bot.key, general, "Regular");
+    const hang: MessageHang = { startedAt: "2026-12-17T12:00:00.000Z", endedAt: "2026-12-17T12:30:00.000Z", people: [administrator.user].map(({ id, name }) => ({ id, name })) };
+    await roomSql(general, "UPDATE messages SET joined = 1 WHERE id = ?", line);
+    await roomSql(general, "UPDATE messages SET huddle = ? WHERE id = ?", JSON.stringify(hang), card);
+
+    const text = await (await readAs(bot.key, general)).text();
+    const listed = JSON.parse(text) as ListedMessage[];
+    expect(listed.map(({ id }) => id)).toEqual([human.id, line, card, regular]);
+    expect(listed[1]!.joined).toBe(true);
+    expect(listed[1]).not.toHaveProperty("huddle");
+    expect(listed[2]!.huddle).toEqual(hang);
+    expect(listed[2]).not.toHaveProperty("joined");
+    for (const message of [listed[0]!, listed[3]!]) {
+      expect(Object.keys(message)).toEqual(["id", "created_at", "body", "creator", "room", "url"]);
+    }
+    // A hang still going has no end or people yet.
+    await roomSql(general, "UPDATE messages SET huddle = ? WHERE id = ?", JSON.stringify({ startedAt: hang.startedAt }), card);
+    expect((await listedBy(bot.key, general))[2]!.huddle).toEqual({ startedAt: hang.startedAt });
+
+    // A thread read leads with its message, so a huddle card that has a thread and a join line read as one carry their flags there too.
+    const reply = await api(botPath(general, bot.key, `?thread=${card}`), { method: "POST", body: "Who's in?", headers: FORM_TYPE });
+    expect(reply.status).toBe(201);
+    const thread = await listedBy(bot.key, general, `?thread=${card}`);
+    expect(thread[0]).toMatchObject({ id: card, huddle: { startedAt: hang.startedAt } });
+    expect(thread[1]).not.toHaveProperty("huddle");
+    expect(thread[1]).not.toHaveProperty("joined");
+    const joinedThread = await listedBy(bot.key, general, `?thread=${line}`);
+    expect(joinedThread[0]).toMatchObject({ id: line, joined: true });
+
+    // An answer to the bot's own edit is written as the list writes it.
+    const edited = await editAs(bot.key, general, regular, "Regular, edited");
+    expect(Object.keys((await edited.json()) as object)).toEqual(["id", "created_at", "body", "creator", "room", "url"]);
   });
 
   it("writes a file message with its file's name as its plain text and no HTML, as Campfire writes a message without rich text", async () => {
