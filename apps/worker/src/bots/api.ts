@@ -560,7 +560,8 @@ function nextPage({ messages, hasMore, hasNewer }: BotPage, { after }: PageCurso
  * Messages as `messages/_message.json.jbuilder` writes them, in its order of keys, each with its writer
  * as they are now and its addresses on `origin`, Ember's address (`originFor`), and a file message with
  * its file after its body, which Campfire leaves out, at the address that opens it for the bot that
- * reads the room with the key `key`.
+ * reads the room with the key `key`. A join line has `joined: true` and a hang's card its `huddle`,
+ * which Campfire has no such messages for, and any other message has neither key.
  */
 async function messagesJson(env: Env, origin: string, key: string, messages: Message[]) {
   const writers = await peopleJson(env, origin, messages.map(({ creator }) => creator.id));
@@ -572,6 +573,10 @@ async function messagesJson(env: Env, origin: string, key: string, messages: Mes
       // stored, or nothing for a file message, which has no rich text.
       body: { plain_text: message.plainText, html: message.body === "" ? "" : `<div class="lexxy-content">\n  ${message.body}\n</div>\n` },
       ...(message.attachment && { attachment: await attachmentJson(env, origin, key, message.attachment) }),
+      // Ember's own, not Campfire's, so a bot can tell the lines the room writes in someone's name from what they said: a
+      // join line, and a hang's card as its `MessageHang` (start, end and the people in it, by id and name), as sockets hear it.
+      ...(message.joined && { joined: true }),
+      ...(message.huddle && { huddle: message.huddle }),
       // Nobody is ever deleted, so everyone who wrote a message is there.
       creator: writers.get(message.creator.id)!,
       room: { id: message.roomId },
