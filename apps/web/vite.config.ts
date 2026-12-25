@@ -146,6 +146,8 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // EMBER_TEST_MAX_WORKERS caps vitest's workers; unset leaves vitest's default.
+    maxWorkers: Number(process.env.EMBER_TEST_MAX_WORKERS) || undefined,
     setupFiles: ["./src/test-setup.ts"],
     // Node 26 has web storage of its own, whose localStorage is undefined without --localstorage-file, and
     // Vitest gives the tests jsdom's localStorage and sessionStorage only where Node has none, so the tests'

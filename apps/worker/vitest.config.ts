@@ -59,6 +59,13 @@ const backend = (name: "do-sqlite" | "d1") => ({
   ],
 });
 
+// EMBER_TEST_MAX_WORKERS caps vitest's workers across every project; unset leaves vitest's default.
+const maxWorkers = Number(process.env.EMBER_TEST_MAX_WORKERS) || undefined;
+// EMBER_TEST_BACKENDS (comma list, e.g. "do-sqlite") picks the storage backends the Worker's suite runs on; unset runs both.
+const backends = (process.env.EMBER_TEST_BACKENDS?.split(",").map((b) => b.trim()) ?? ["do-sqlite", "d1"]).filter(
+  (b): b is "do-sqlite" | "d1" => b === "do-sqlite" || b === "d1",
+);
+
 const nodeHost = {
   plugins: [
     nodeHostVitestPlugin({
@@ -93,7 +100,8 @@ const nodeHost = {
 
 export default defineConfig({
   test: {
-    projects: [backend("do-sqlite"), backend("d1"), nodeHost, { test: { name: "scripts", include: ["scripts/**/*.test.ts"], environment: "node" } }],
+    maxWorkers,
+    projects: [...backends.map(backend), nodeHost, { test: { name: "scripts", include: ["scripts/**/*.test.ts"], environment: "node" } }],
     // The Worker goes on working once it has answered, as a room does sending the search index what was
     // just posted, and no test waits for that. When a test file ends while such work calls a Durable
     // Object, vitest refuses what the call still asks of it and counts that as an error
