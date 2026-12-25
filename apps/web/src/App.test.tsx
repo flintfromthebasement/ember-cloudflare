@@ -21,12 +21,13 @@ import { QUESTION } from "@/components/setup-hangs";
 import { ACCOUNT_DELETED } from "@/components/workspace/delete-account";
 import { flashOnNextPage } from "@/lib/flash";
 import { showHang } from "@/lib/hang-store";
-import { loadPage } from "@/lib/page";
+import { loadPage, reloadPage } from "@/lib/page";
+import { APP_VERSION_PATH } from "@/lib/updates";
 import { setPrefersDark } from "@/test-media";
 import { CHROME_MAC } from "@/test-platforms";
 import { App } from "./App";
 
-vi.mock("@/lib/page", () => ({ loadPage: vi.fn() }));
+vi.mock("@/lib/page", () => ({ loadPage: vi.fn(), reloadPage: vi.fn() }));
 
 const ada = { id: "u1", name: "Ada", administrator: true };
 const grace = { id: "u2", name: "Grace", administrator: false };
@@ -281,6 +282,14 @@ async function signInAsAda(password = "correct horse") {
   await user.type(screen.getByLabelText("Password"), `${password}{Enter}`);
 }
 
+/** Joins as Grace, with `emailAddress`, on the join page. */
+async function joinAsGrace(emailAddress: string) {
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText("Name"), "Grace");
+  await user.type(screen.getByLabelText("Email address"), emailAddress);
+  await user.type(screen.getByLabelText("Password"), "compiler{Enter}");
+}
+
 /** Opens your profile, where you sign out, from the rail's avatar, once it has loaded. */
 async function openYourProfile() {
   await userEvent.setup().click(screen.getAllByRole("link", { name: "Your profile" })[0]!);
@@ -298,6 +307,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.mocked(loadPage).mockClear();
+  vi.mocked(reloadPage).mockClear();
   sessionStorage.clear();
   history.replaceState(null, "", "/");
 });
@@ -1124,15 +1134,80 @@ describe("Sign in with Memberful", () => {
   });
 });
 
+describe("Sign in on a page open since before Ember was updated", () => {
+  /** The app's script on the page, and the one a page loads now. */
+  const [SCRIPT, NEWER_SCRIPT] = ["/assets/index-BVs-iubR.js", "/assets/index-Dk2o9XyZ.js"];
+
+  /** Serves as `serve` does, on a page that loaded `SCRIPT`, while the page deployed loads `deployed`. */
+  function serveDeployed(deployed: string, options: Parameters<typeof serve>[0]) {
+    document.head.append(Object.assign(document.createElement("script"), { type: "module", src: SCRIPT }));
+    const server = serve(options);
+    const answer = server.getMockImplementation()!;
+    server.mockImplementation(async (input, init) => (input === APP_VERSION_PATH ? Response.json({ assets: [deployed] }) : answer(input, init)));
+  }
+
+  /** Expects the workspace not to have shown on this page, which couldn't load all of it. */
+  const expectNoWorkspace = () => expect(screen.queryAllByRole("link", { name: "Your profile" })).toHaveLength(0);
+
+  afterEach(() => {
+    document.head.innerHTML = "";
+  });
+
+  it("loads the page asked for afresh, rather than a workspace whose files the update took away", async () => {
+    history.replaceState(null, "", "/rooms/general");
+    serveDeployed(NEWER_SCRIPT, { signedIn: false });
+    render(<App />);
+    await signInPage();
+    await signInAsAda();
+    await waitFor(() => expect(loadPage).toHaveBeenCalledExactlyOnceWith("/rooms/general"));
+    expectNoWorkspace();
+    // The form waits, as it does while it's on its way, for the page to go.
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeDisabled();
+  });
+
+  it("loads this page afresh when it's signed in to at another address, as Back leaves it", async () => {
+    serveDeployed(NEWER_SCRIPT, { signedIn: false });
+    render(<App />);
+    await signInPage();
+    history.replaceState(null, "", "/rooms/general");
+    await signInAsAda();
+    await waitFor(() => expect(reloadPage).toHaveBeenCalledOnce());
+    expect(loadPage).not.toHaveBeenCalled();
+    expectNoWorkspace();
+  });
+
+  it("loads home afresh for someone who joins", async () => {
+    history.replaceState(null, "", `/join/${JOIN_CODE}`);
+    serveDeployed(NEWER_SCRIPT, { signedIn: false });
+    render(<App />);
+    await joinAsGrace("grace@example.com");
+    await waitFor(() => expect(loadPage).toHaveBeenCalledExactlyOnceWith("/"));
+    expectNoWorkspace();
+  });
+
+  it("loads the page they signed in from afresh for someone welcomed", async () => {
+    history.replaceState(null, "", "/welcome?return_to=%2Frooms%2Fgeneral");
+    serveDeployed(NEWER_SCRIPT, { signedIn: true });
+    render(<App />);
+    await waitFor(() => expect(screen.getByLabelText("Username")).toBeEnabled());
+    await userEvent.setup().type(screen.getByLabelText("Username"), "ada{Enter}");
+    await waitFor(() => expect(loadPage).toHaveBeenCalledExactlyOnceWith("/rooms/general"));
+    expectNoWorkspace();
+  });
+
+  it("goes on in the same page while it's Ember as it's deployed", async () => {
+    history.replaceState(null, "", "/rooms/general");
+    serveDeployed(SCRIPT, { signedIn: false });
+    render(<App />);
+    await signInPage();
+    await signInAsAda();
+    expect(await roomHeading()).toBeInTheDocument();
+    expect(loadPage).not.toHaveBeenCalled();
+  });
+});
+
 describe("Sign up with the join link", () => {
   const joinPage = () => screen.findByRole("heading", { name: "Join Ember" });
-
-  async function join(emailAddress: string) {
-    const user = userEvent.setup();
-    await user.type(await screen.findByLabelText("Name"), "Grace");
-    await user.type(screen.getByLabelText("Email address"), emailAddress);
-    await user.type(screen.getByLabelText("Password"), "compiler{Enter}");
-  }
 
   it("opens the join page for a join link, and goes home signed in once the account is made", async () => {
     history.replaceState(null, "", `/join/${JOIN_CODE}`);
@@ -1141,7 +1216,7 @@ describe("Sign up with the join link", () => {
     expect(await joinPage()).toBeInTheDocument();
     expect(location.pathname).toBe(`/join/${JOIN_CODE}`);
 
-    await join("grace@example.com");
+    await joinAsGrace("grace@example.com");
     expect(await roomHeading()).toBeInTheDocument();
     // Home, which goes on to the last room visited.
     expect(location.pathname).toBe("/rooms/general");
@@ -1152,7 +1227,7 @@ describe("Sign up with the join link", () => {
     history.replaceState(null, "", `/join/${JOIN_CODE}`);
     serve({ signedIn: false });
     render(<App />);
-    await join("ada@example.com");
+    await joinAsGrace("ada@example.com");
     await waitFor(() => expect(loadPage).toHaveBeenCalledWith(ADA_SIGNS_IN));
   });
 
@@ -1257,7 +1332,7 @@ describe("Join with an email domain", () => {
 });
 
 describe("Reset a forgotten password with an emailed code", () => {
-  const resetPage = () => screen.findByRole("heading", { level: 1, name: "Reset your password" });
+  const resetPage = () => screen.findByRole("heading", { level: 1, name: "Reset your Ember password" });
 
   it("offers it from the sign-in page while Ember can send email", async () => {
     serve({ signedIn: false, passwordResetCodes: true });
@@ -1272,7 +1347,7 @@ describe("Reset a forgotten password with an emailed code", () => {
     serve({ signedIn: false, passwordResetCodes: true });
     render(<App />);
     expect(await resetPage()).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Email me a code" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Request a reset code" })).toBeInTheDocument();
     expect(location.pathname).toBe("/passwords/new");
     expect(sessionStorage.getItem("ember:return-to")).toBe("/rooms/general");
   });

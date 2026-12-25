@@ -32,7 +32,7 @@ test("why a sign-in was refused fits the phone", async ({ page, screenIsFine }) 
 test("the password reset screens fit the phone", async ({ page, screenIsFine }) => {
   // Without email configured, the fallback message fits cleanly.
   await page.goto("/passwords/new");
-  await expect(page.getByRole("heading", { level: 1, name: "Reset your password" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Reset your Ember password" })).toBeVisible();
   await screenIsFine();
 
   // With email configured, both the email request step and the code + new password step fit cleanly.
@@ -51,12 +51,12 @@ test("the password reset screens fit the phone", async ({ page, screenIsFine }) 
   await screenIsFine();
 
   await page.getByLabel("Email address").fill(ADMINISTRATOR.emailAddress);
-  await page.getByRole("button", { name: "Email me a code" }).tap();
-  await expect(page.getByRole("heading", { level: 1, name: "Check your email" })).toBeVisible();
+  await page.getByRole("button", { name: "Request a reset code" }).tap();
+  await expect(page.getByRole("heading", { level: 1, name: "Choose a new password" })).toBeVisible();
   await screenIsFine();
 
-  await page.getByLabel("Code").fill("1234 5678");
-  await page.getByLabel("New password").fill("difference engine");
+  await page.getByLabel("Password reset code").fill("1234 5678");
+  await page.getByLabel("New Ember password").fill("difference engine");
   await page.getByRole("button", { name: "Show password" }).tap();
   await page.getByRole("button", { name: "Reset password" }).tap();
   await expect(page.getByRole("alert")).toHaveText(PASSWORD_RESET_CODE_WRONG);

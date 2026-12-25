@@ -411,8 +411,13 @@ describe("What deleting your account deletes", () => {
     await setUp();
     const member = await join(grace);
     const lobby = await freshRoom("lobby");
+    await workspaceSql(
+      `INSERT INTO outside_connections (id, user_id, client_id, client_name, redirect_uri, scope, code_digest, code_challenge, code_expires_at, created_at)
+       VALUES ('claude', ?, 'an-app', 'Claude', 'https://claude.example', 'read write', 'digest', 'challenge', '2999-01-01T00:00:00.000Z', '')`,
+      member.user.id,
+    );
     // Checked just before Grace deletes her account, and slow to reach the room.
-    const sender = (await workspaceStub().outsideSender({ userId: member.user.id, scopes: ["read", "write"] }, lobby)) as OutsideSender;
+    const sender = (await workspaceStub().outsideSender({ connectionId: "claude", userId: member.user.id, scopes: ["read", "write"] }, lobby)) as OutsideSender;
     expect(sender.user.name).toBe(grace.name);
 
     await deleteGraces(member);

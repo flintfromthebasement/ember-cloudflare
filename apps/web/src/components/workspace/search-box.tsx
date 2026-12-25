@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { createContext, startTransition, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import {
   hasFilters,
   isSearchable,
@@ -314,10 +314,12 @@ export function SearchBox({ opener, search: start, sort = "newest", roomId, anch
   // Whether it closed to show what it found, where the results page takes focus.
   const went = useRef(false);
 
-  // Your recent searches load as it opens.
+  // Your recent searches load as it opens. They show in a transition, for an answer that comes as the page is
+  // told of what's typed, before the field hears of it: React would otherwise draw them at once, with the field
+  // as it was, and what's typed would be lost.
   useEffect(() => {
     fetchSearch({ q: "" }).then(
-      (results) => mounted.current && setRecent(results.recent),
+      (results) => mounted.current && startTransition(() => setRecent(results.recent)),
       (error: unknown) => isSignedOut(error) && onFailed(error),
     );
   }, [mounted, onFailed]);

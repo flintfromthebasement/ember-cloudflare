@@ -214,11 +214,18 @@ export function exceptionOf(error: unknown, handled: boolean) {
   };
 }
 
+/**
+ * A frame's line in a V8 stack: "at name (file:12:34)", or "at file:12:34" where its function has no name.
+ * Only a line that ends in a parenthesis has a name, as a path can have parentheses too: what comes before
+ * them in "/Users/ada/Ember (1).app" is no name, and says whose computer it was.
+ */
+const FRAME = /^\s*at (?:(.+?) \((?=.*\)$))?(.+?):(\d+):(\d+)\)?$/;
+
 /** A V8 stack's frames, the outermost first, as PostHog shows them, each file named within the app alone. */
 export function framesOf(stack: string): Frame[] {
   const frames: Frame[] = [];
   for (const line of stack.split("\n")) {
-    const match = /^\s*at (?:(.+?) \()?(.+?):(\d+):(\d+)\)?$/.exec(line);
+    const match = FRAME.exec(line);
     if (!match) continue;
     const [, name, file, line_, column] = match;
     const inApp = file!.includes("app.asar") || file!.includes(`${path.sep}dist${path.sep}`);

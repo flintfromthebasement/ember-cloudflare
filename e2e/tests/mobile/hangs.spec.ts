@@ -928,6 +928,8 @@ test("a room's settings fit the phone with an administrator's Hangs switch, on a
   await expect(page.getByRole("switch")).toHaveCount(0);
   await none.scrollIntoViewIfNeeded();
   await screenIsFine();
+  // Let the routed account refresh finish before the test closes its context.
+  await page.unrouteAll({ behavior: "wait" });
 });
 
 test("Hang sounds, on your profile, fit the phone with a switch for each of a hang's sounds, which a tap turns off and saves", async ({ page, room, screenIsFine }) => {

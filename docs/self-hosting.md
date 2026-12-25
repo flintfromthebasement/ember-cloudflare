@@ -206,11 +206,11 @@ request names that full commit so it can be reviewed independently of the tag. M
 the update, as every push to `main` does, and that's all: each room's and the
 workspace's tables bring themselves up to date the first time they open. A page left open goes on
 running the Ember it loaded, so within a minute of the deploy while it's shown, or as it's shown
-again, it says **Ember has been updated**, with **Reload** to load the update. Closing the pull request
-instead turns that release down until the next, whose pull request brings its changes too. Workers
-Builds builds each pull request's branch as a Preview, and the pull request shows whether it built;
-that's all a Preview is for, since `wrangler.jsonc` gives Previews none of Ember's bindings and no
-address.
+again, it says **Ember has been updated**, with **Reload** to load the update, which signing in on
+such a page does by itself. Closing the pull request instead turns that release down until the next,
+whose pull request brings its changes too. Workers Builds builds each pull request's branch as a
+Preview, and the pull request shows whether it built; that's all a Preview is for, since
+`wrangler.jsonc` gives Previews none of Ember's bindings and no address.
 
 Ember tells its administrators too: while a newer release is out, Admin on the rail has a dot, and
 General, in Community settings, names the release, with its notes and how to update. For a copy the
@@ -524,18 +524,20 @@ Secret, since a deploy takes away plain text ones. `pnpm run deploy` uploads the
 environment has them, so the Preview workflow passes the corresponding `DEPLOY_` secrets from the `preview` environment through.
 
 While it's on, the sign-in page offers Member? Sign in with Memberful under its form. Someone with an
-active subscription, or the all access pass, signs in as the person their Memberful account is
-linked to, or else joins as a new member, in every open room, and goes on from a welcome page where
-they choose their photo, name and username, which starts as their name in lowercase letters and
-numbers. Everyone else joins and signs in as before. Accounts are linked by the Memberful site and
-the member's id there, not by email address, since Memberful lets anyone register an address without
-proving it's theirs: someone new whose Memberful email address someone here has already is turned
-away, and asked to sign in with their password, unless a code Ember emailed proved the address theirs,
-below. At another address, even the same site's, every member would be someone new, so once anyone
-has signed in with Memberful, Set up Memberful keeps the site, asking only for its keys, and a
-`MEMBERFUL_URL` should keep it too. Turning Memberful off stops anyone new joining with it, but
-whoever signed in with it has no password, so they keep signing in with it, and the sign-in page
-keeps offering it, while Ember has the keys.
+active subscription, or the all access pass, signs in as the person their Memberful account is linked
+to, or else joins as a new member, in every open room, and goes on from a welcome page where they
+choose their photo, name and username, which starts as their name in lowercase letters and numbers.
+Everyone else joins and signs in as before. Accounts are linked by the Memberful site and the member's
+id there, not by email address, since Memberful lets anyone register an address without proving it's
+theirs: someone new whose Memberful email address someone here has already is asked for that person's
+password, unless a code Ember emailed proved the address theirs, below. The password signs them in and
+connects the two accounts, so it's asked for once: from then on Memberful signs them in by itself, and
+their membership counts as anyone's, Members only or not. The browser keeps the Memberful account
+meanwhile, sealed under `SESSION_SECRET`, for ten minutes. At another address, even the same site's,
+every member would be someone new, so once anyone has signed in with Memberful, Set up Memberful keeps
+the site, asking only for its keys, and a `MEMBERFUL_URL` should keep it too. Turning Memberful off
+stops anyone new joining with it, but whoever signed in with it has no password, so they keep signing
+in with it, and the sign-in page keeps offering it, while Ember has the keys.
 
 While Ember can send email, below, and has the custom app's API key, which Set up Memberful always
 has, and the deployment's secrets have as `MEMBERFUL_API_KEY`, Sign in with Memberful asks for the
@@ -555,11 +557,21 @@ Since the code proves the address is the member's, it also signs in someone here
 address theirs too, by joining with an invitation or Email domain's link, which Ember emailed to it,
 and hasn't changed it since: their Memberful account is connected to theirs, as connecting it from
 their profile does, below, so their membership counts as anyone's from then on, and they keep their
-password. Anyone else here with the address is asked for their password instead, as on Memberful's
-page: an administrator, who connects Memberful from their profile, and someone whose address nothing
-proved, such as one who joined with the join link, where anyone can type a colleague's address. Only a
-member with an active membership is connected this way, and never to an account connected to another
-member of the site already.
+password. Anyone else here with the address is asked for their password first, as on Memberful's page,
+which connects it: an administrator, whom an address alone never connects, and someone whose address
+nothing proved, such as one who joined with the join link, where anyone can type a colleague's
+address. Only a member with an active membership is connected this way, and never to an account
+connected to another member of the site already. Whoever is connected without a username, as people
+who joined with a password are until they pick one, gets one made from their name.
+
+While Memberful is members only, below, the code is how everyone signs in, so it's enough for those two
+too, and nobody is asked for a password. An administrator, whose password a code emailed to the same
+address resets anyway, is connected as they are, and keeps their password. An account whose address
+nothing proved becomes the address's owner's alone, since someone else may have typed it: its password,
+its sessions on other devices, and the apps connected as it all end, and its rooms and messages stay.
+A message scheduled before then isn't sent when it's due, but waits in its room for the owner to send,
+move or delete. Someone who signs in on Memberful's page instead is sent back for a code, not a
+password.
 
 Members only, under Memberful, keeps Ember to the site's members: the sign-in page offers Sign in
 with Memberful in place of its form, asking for a code itself while Ember emails them, Open, the join
@@ -567,13 +579,13 @@ link and signing in with just a name are off, and only administrators and the pe
 in with a password, who need no membership. Sessions people have go on, and turning it off brings the
 other ways and passwords back.
 
-While Memberful is members only, someone with an account from before connects their Memberful
-account to it with their password: from the Memberful section of their profile, or as they sign in
-with their password, which asks them to connect one until they have. Memberful sends them back
-signed in as themselves, and from then on they sign in with Memberful, and their membership counts
-as anyone's. A connection is good for one try within ten minutes, and a new password, theirs or a
-reset, forgets the ones the old one started. Administrators, and the people they invite, can connect
-one too, and sign in either way.
+While Memberful is members only, someone with an account from before connects their Memberful account
+to it with their password: from the Memberful section of their profile, or as they sign in with their
+password, which asks them to connect one until they have, unless they signed in with Memberful first,
+as above. Memberful sends them back signed in as themselves, and from then on they sign in with
+Memberful, and their membership counts as anyone's. A connection is good for one try within ten
+minutes, and a new password, theirs or a reset, forgets the ones the old one started. Administrators,
+and the people they invite, can connect one too, and sign in either way.
 
 While Ember emails codes to sign in with, above, the profile's Memberful section asks for one too:
 with their password, Email me a code emails the address their Memberful account has, their own to
@@ -827,6 +839,10 @@ pnpm exec wrangler secret put VAPID_PRIVATE_KEY
 Without them push is off, and `/api/health` tells an administrator why. Keep the pair once people
 use it: browsers subscribe with its public key, so a new pair leaves everyone to turn notifications
 on again. A pair from Campfire's `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` works as it is.
+
+Each person turns notifications on in each of their browsers, with the bell in a room's header. While
+push is on, Ember also offers them once, as it first opens as an installed app, where the bell is
+easily missed. Not now leaves them to the bell.
 
 A new message is pushed from its room's Durable Object as the room tells the Workspace of it, to the
 subscriptions of the members who aren't viewing the room and want to hear of it: each person keeps

@@ -90,7 +90,7 @@ describe("The hang button", () => {
     const start = screen.getByRole("button", { name: "Start hang" });
     expect(start).toHaveAttribute("aria-keyshortcuts", "Meta+Alt+Shift+H");
     await user.hover(start);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Start hang⌘⌥⇧H");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Start hang⌘⌥⇧H");
     await user.unhover(start);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });
@@ -101,7 +101,7 @@ describe("The hang button", () => {
     const join = screen.getByRole("button", { name: "Join hang, 1 in it" });
     expect(join).toHaveAttribute("aria-keyshortcuts", "Control+Alt+Shift+H");
     await user.hover(join);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Join hangCtrlAltShiftH");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Join hangCtrlAltShiftH");
   });
 
   it("shows no tooltip as focus reaches it, as when the preview gives focus back", async () => {

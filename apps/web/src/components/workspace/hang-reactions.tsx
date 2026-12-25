@@ -1,4 +1,4 @@
-import { lazy, Suspense, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { HANG_STICKERS, type HangSticker } from "@ember/protocol/hangs";
 import { CheckCircle, NavArrowUp } from "@/components/icons/iconoir";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -8,14 +8,13 @@ import { reactInHang, showHangSticker, type JoinedHang } from "@/lib/hang-store"
 import { STICKERS } from "@/lib/hang-stickers";
 import { hasTouchKeyboard } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
+import { LazyEmojiPanel } from "./lazy-emoji-panel";
 
 // What someone in a hang shows the others besides their camera and their screen: a sticker, which
 // stays on their tile until they take it off, and reactions, each an emoji that rises over the people
 // in the hang for a moment. Slack's huddles have both: the stickers under the arrow beside Raise
 // hand, and the reactions in the panel its emoji button opens, which here has a tab for the stickers
 // too, for the phones that have no arrow.
-
-const EmojiPanel = lazy(() => import("./emoji-panel"));
 
 interface MenuProps {
   hang: JoinedHang;
@@ -163,17 +162,7 @@ function Panel({ hang, beside, onClose }: PanelProps) {
       </div>
       <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${tab}`} className={cn("relative flex min-h-0 flex-col", beside ? "border-s" : "border-t")}>
         <div className={cn("flex min-h-0 flex-col", tab !== "Reactions" && "invisible")}>
-          <Suspense
-            fallback={
-              <div className="flex h-[min(380px,60dvh)] w-[300px] items-center justify-center text-muted-foreground">
-                <span className="spinner ps-[1.5em]">
-                  <span className="sr-only">Loading emoji…</span>
-                </span>
-              </div>
-            }
-          >
-            <EmojiPanel onPick={react} autoFocus={!touch} />
-          </Suspense>
+          <LazyEmojiPanel onPick={react} autoFocus={!touch} />
         </div>
         {tab === "Stickers" && <Stickers shown={hang.sticker} onChoose={choose} />}
       </div>

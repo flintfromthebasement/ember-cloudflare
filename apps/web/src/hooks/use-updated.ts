@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { assetsInPage, deployedAssets, isUpdated } from "@/lib/updates";
+import { assetsInPage, isOutOfDate } from "@/lib/updates";
 
 /**
  * How often a page that's shown asks whether Ember has been updated. app-version.json is a static file,
@@ -20,8 +20,7 @@ export function useUpdated(): boolean {
     let stopped = false;
     const check = async () => {
       if (document.visibilityState !== "visible") return;
-      const deployed = await deployedAssets();
-      if (!stopped && deployed !== null && isUpdated(assetsInPage(), deployed)) setUpdated(true);
+      if ((await isOutOfDate()) && !stopped) setUpdated(true);
     };
     const timer = setInterval(() => void check(), CHECK_EVERY_MS);
     const shown = () => void check();

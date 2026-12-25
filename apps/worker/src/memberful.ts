@@ -25,7 +25,8 @@ import {
   type MemberfulKeys,
   type MemberfulSetup,
 } from "./memberful-api";
-import { formAnswer, home } from "./pages";
+import { memberfulMatchCookie } from "./memberful-match";
+import { formAnswer, home, withCookies } from "./pages";
 import { urlOf } from "./request-url";
 import { isToken } from "./secrets";
 import { MEMBERFUL_ROUND_TRIP_MS, workspace } from "./workspace";
@@ -41,6 +42,8 @@ import { NOTHING_KEPT } from "./workspace-store";
 // password. While it's members only, someone who has an account here already connects their Memberful
 // account to it the same way, once their password has checked out, from their profile, or as they sign
 // in: the Workspace keeps the state's digest for the callback, which connects the account to theirs.
+// Someone here with the Memberful account's address, who signs in with Memberful before connecting it, is
+// asked for their password then, which connects it (memberful-match.ts).
 //
 // The keys are the deployment's secrets, `MEMBERFUL_URL` and the rest, which take the place of any
 // others, or else the ones an administrator gives Ember in Set up Memberful, which the Workspace keeps
@@ -73,8 +76,9 @@ export async function memberfulFor(env: Env): Promise<MemberfulSetup | null> {
 /** The Memberful site whose members sign in, as `memberfulFor` has it, or null without its keys. */
 export const memberfulSiteFor = async (env: Env) => (await memberfulFor(env))?.site ?? null;
 
-/** Sends the browser back to sign in, which says why signing in with Memberful didn't work. */
-const backToSignIn = (request: Request, problem: MemberfulSignInProblem) => backToSignInWith(request, MEMBERFUL_PROBLEM_PARAM, problem);
+/** Sends the browser back to sign in, which says why signing in with Memberful didn't work, with `emailAddress` filled in when given. */
+const backToSignIn = (request: Request, problem: MemberfulSignInProblem, emailAddress?: string | null) =>
+  backToSignInWith(request, MEMBERFUL_PROBLEM_PARAM, problem, emailAddress);
 
 /** Sends the browser back to `returnPath`, a page of the workspace, which says how connecting Memberful went: `outcome`. */
 const backTo = (request: Request, returnPath: string, outcome: MemberfulSignInProblem | typeof MEMBERFUL_CONNECTED) =>
@@ -176,7 +180,8 @@ async function signedInWithMemberful(request: Request, env: Env): Promise<Respon
   const ip = clientIpOf(request, env) ?? "unknown";
   const connection = kept.connecting ? await tokenDigest(kept.state, env.SESSION_SECRET) : null;
   const [begun, signedIn] = await Promise.all([workspace(env).beginSignInElsewhere(ip, connection), authenticate(request, env)]);
-  const back = (problem: MemberfulSignInProblem) => (signedIn ? backTo(request, kept.returnPath, problem) : backToSignIn(request, problem));
+  const back = (problem: MemberfulSignInProblem, emailAddress?: string | null) =>
+    signedIn ? backTo(request, kept.returnPath, problem) : backToSignIn(request, problem, emailAddress);
   if (begun === "limited") return back("refused");
   if (begun === "expired") return back("failed");
   const member = await memberWhoSignedIn(keys, code);
@@ -195,7 +200,11 @@ async function signedInWithMemberful(request: Request, env: Env): Promise<Respon
   if (user === "joined") return redirect(new URL(welcomePath(kept.returnPath), request.url).href, sessionCookie(request, token));
   if (typeof user === "string") {
     console.warn(`${connecting === null ? "Signing in" : "Connecting an account"} with Memberful refused: ${user}`);
-    return back(user);
+    if (user !== "taken" || member.emailAddress === null) return back(user);
+    const answer = back(user, member.emailAddress);
+    // Signed in as someone else, the browser goes back to its page, which asks for no password.
+    if (signedIn) return answer;
+    return withCookies(answer, await memberfulMatchCookie(request, env, { site: keys.site, id: member.id, fullName: member.fullName, emailAddress: member.emailAddress, readAt: begunAt }));
   }
   return redirect(new URL(kept.returnPath, request.url).href, sessionCookie(request, token));
 }

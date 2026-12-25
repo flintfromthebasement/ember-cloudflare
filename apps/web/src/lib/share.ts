@@ -28,13 +28,18 @@ export async function shareFile(url: string, title = ""): Promise<Shared> {
   ready = null;
   const file = kept ?? (await download(url));
   if (!file) return "failed";
+  const data = { title, text: "", files: [file] };
+  // Firefox says here that it shares no files. The others say yes to any file, and refuse one only once it's shared.
+  if (navigator.canShare?.(data) === false) return "failed";
+  // Whether the click still counts, read before sharing uses it up.
+  const fresh = kept !== null || (navigator as Partial<Navigator>).userActivation?.isActive === true;
   try {
-    await navigator.share({ title, text: "", files: [file] });
+    await navigator.share(data);
   } catch (error) {
     if (!(error instanceof DOMException)) return "failed";
     if (error.name === "AbortError") return "opened";
     // Refused for want of a fresh click, unless it had one, as a file kept for this Share has.
-    if (error.name === "NotAllowedError" && !kept) return keep(url, file);
+    if (error.name === "NotAllowedError" && !fresh) return keep(url, file);
     return "failed";
   }
   return "opened";

@@ -294,6 +294,20 @@ export const TURNSTILE_CHECK_PATH = "/account/turnstile_check";
  */
 export const withEmailAddress = (path: string, emailAddress: string) => (emailAddress ? `${path}?email_address=${encodeURIComponent(emailAddress)}` : path);
 
+/** The query parameter that opens the sign-in page on its email and password form, even while Memberful or single sign-on is the only way in. */
+export const SIGN_IN_WAY_PARAM = "way";
+export const PASSWORD_SIGN_IN_WAY = "password";
+
+/**
+ * The sign-in page's address opening on its password form, with `emailAddress` filled in if given, as
+ * returning from resetting a password or remembering it uses so a Memberful-only or SSO-only workspace
+ * opens the password form rather than Memberful or single sign-on.
+ */
+export function signInWithPasswordPath(emailAddress = ""): string {
+  const base = `${SIGN_IN_PATH}?${SIGN_IN_WAY_PARAM}=${PASSWORD_SIGN_IN_WAY}`;
+  return emailAddress ? `${base}&email_address=${encodeURIComponent(emailAddress)}` : base;
+}
+
 /**
  * A sign-in link's address: its page, with the link's id as the fragment's `token`. Browsers never send
  * a fragment, so no request holds the id, nor any log of one, as the setup link keeps its token. Ids are

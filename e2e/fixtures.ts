@@ -176,6 +176,8 @@ export interface PushOptions {
   endpoint?: string;
   /** Whether the browser has turned notifications on already, which makes the room header's bell your level's. */
   on?: boolean;
+  /** Whether the browser has allowed notifications already, rather than as it's first asked. */
+  allowed?: boolean;
 }
 
 /** The name `download` was offered under, which WebKit on Linux suggests with an underscore for each space. */
@@ -210,21 +212,30 @@ export async function answerChanged<T>(route: Route, change: (body: T) => unknow
  * and a stand-in for the browser's push service, which headless Chromium can't reach: a subscription
  * at `endpoint` that nothing is pushed to.
  */
-export async function allowNotifications(context: BrowserContext, { endpoint = uniqueEndpoint(), on = true }: PushOptions = {}): Promise<void> {
+export async function allowNotifications(context: BrowserContext, { endpoint = uniqueEndpoint(), on = true, allowed = true }: PushOptions = {}): Promise<void> {
   await context.grantPermissions(["notifications"]);
   await context.route("**/api/bootstrap", (route) => answerChanged<Bootstrap>(route, (bootstrap) => ({ ...bootstrap, vapidPublicKey: VAPID_PUBLIC_KEY })));
-  await context.addInitScript(standInPushService, { endpoint, on, keys: PUSH_KEYS });
+  await context.addInitScript(standInPushService, { endpoint, on, allowed, keys: PUSH_KEYS });
+}
+
+/** Has every page in `context` find itself in the window of Ember installed as an app, which Playwright can't open. */
+export async function asInstalledApp(context: BrowserContext): Promise<void> {
+  await context.addInitScript(() => {
+    const matches = window.matchMedia.bind(window);
+    window.matchMedia = (query) => matches(query === "(display-mode: standalone)" ? "all" : query);
+  });
 }
 
 /** The push service `allowNotifications` stands in, for each page before the app loads. */
-function standInPushService({ endpoint, on, keys }: { endpoint: string; on: boolean; keys: typeof PUSH_KEYS }) {
+function standInPushService({ endpoint, on, allowed, keys }: Required<PushOptions> & { keys: typeof PUSH_KEYS }) {
   // Safari on an iPhone has notifications and push only for Ember on the Home Screen, so WebKit's phones,
   // which have neither, get them as Ember on the Home Screen has them.
   if (!("Notification" in window)) Object.assign(window, { Notification: class {} });
   if (!("PushManager" in window)) Object.assign(window, { PushManager: class {} });
   // The headless shell CI runs keeps notifications denied whatever the context grants.
-  Object.defineProperty(Notification, "permission", { get: () => "granted" });
-  Notification.requestPermission = async () => "granted";
+  let permission: NotificationPermission = allowed ? "granted" : "default";
+  Object.defineProperty(Notification, "permission", { get: () => permission });
+  Notification.requestPermission = async () => (permission = "granted");
   let subscription: PushSubscription | null = null;
   const subscribe = (options: PushSubscriptionOptionsInit = {}) => {
     const made = { endpoint, options, toJSON: () => ({ endpoint, expirationTime: null, keys }), unsubscribe: async () => ((subscription = null), true) };

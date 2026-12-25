@@ -17,6 +17,7 @@ import { endHang, heardSounds, joinedHang, showHang, tellOfHang, type HangContro
 import { loadPage } from "@/lib/page";
 import { badgeTheApp } from "@/test-badge";
 import { inTheDesktopApp } from "@/test-desktop-app";
+import { inAMacBrowser } from "@/test-mac-browser";
 import { PUSH_ON } from "@/test-push";
 import { startedWithout } from "./new-direct-dialog";
 import { Workspace, loadPageAhead } from "./workspace";
@@ -1728,6 +1729,43 @@ describe("Conversations sidebar", () => {
     expect(await roomHeading()).toHaveTextContent("random");
     const sidebar = screen.getAllByRole("region", { name: "Rooms" })[0]!;
     expect(within(sidebar).getByRole("link", { name: /random/ })).toHaveAttribute("aria-current", "page");
+  });
+});
+
+describe("Get the App", () => {
+  /** The offer of the Mac app within `element`, whose own tests are in get-the-app.test.tsx. */
+  const offerIn = (element: HTMLElement) => within(element).queryByRole("region", { name: "Ember for Mac" });
+
+  it("is at the foot of the conversations on a Mac, and never in the drawer that holds them on phones", async () => {
+    inAMacBrowser();
+    const { user } = showWorkspace("/rooms/general");
+    await roomHeading();
+    const conversations = screen.getByRole("complementary", { name: "Conversations" });
+    expect(offerIn(conversations)).toHaveTextContent("Analytical Engines in your Dock");
+    expect(conversations.lastElementChild).toBe(offerIn(conversations));
+
+    await user.click(screen.getByRole("button", { name: "Open conversations" }));
+    expect(offerIn(screen.getByRole("dialog", { name: "Conversations" }))).not.toBeInTheDocument();
+  });
+
+  it("still gives the address to enter in the app once they're back from community settings, whose links take the conversations' place", async () => {
+    inAMacBrowser();
+    const { user } = showWorkspace("/rooms/general");
+    await roomHeading();
+    const offer = () => offerIn(screen.getByRole("complementary", { name: "Conversations" }));
+    const link = within(offer()!).getByRole("link", { name: "Get the App" });
+    // jsdom has no way to follow it.
+    link.addEventListener("click", (event) => event.preventDefault());
+    await user.click(link);
+    expect(offer()).toHaveTextContent("When Ember opens, enter this address.");
+
+    await user.click(within(screen.getByRole("navigation", { name: "Workspace" })).getByRole("link", { name: "Workspace" }));
+    await communitySettings();
+    expect(screen.queryByRole("complementary", { name: "Conversations" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "Go Back" }));
+    expect(await roomHeading()).toHaveTextContent("general");
+    expect(offer()).toHaveTextContent("When Ember opens, enter this address.");
+    expect(within(offer()!).getByRole("link", { name: "Intel Mac? Get this one instead" })).toBeInTheDocument();
   });
 });
 

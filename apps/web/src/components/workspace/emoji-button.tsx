@@ -1,12 +1,8 @@
-import { lazy, Suspense, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Emoji } from "@/components/icons/iconoir";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { LazyEmojiPanel } from "./lazy-emoji-panel";
 import { ShortcutTooltip } from "./shortcut-tooltip";
-
-const EmojiPanel = lazy(() => import("./emoji-panel"));
-
-/** The picker's size, which it keeps while it loads. */
-const PANEL = "h-[min(380px,60dvh)] w-[300px]";
 
 interface Props {
   disabled: boolean;
@@ -48,22 +44,12 @@ export function EmojiButton({ disabled, className, onPick, onClosed }: Props) {
           leaving.current = false;
         }}
       >
-        <Suspense
-          fallback={
-            <div className={`${PANEL} flex items-center justify-center text-muted-foreground`}>
-              <span className="spinner ps-[1.5em]">
-                <span className="sr-only">Loading emoji…</span>
-              </span>
-            </div>
-          }
-        >
-          <EmojiPanel
-            onPick={(emoji) => {
-              onPick(emoji);
-              setOpen(false);
-            }}
-          />
-        </Suspense>
+        <LazyEmojiPanel
+          onPick={(emoji) => {
+            onPick(emoji);
+            setOpen(false);
+          }}
+        />
       </PopoverContent>
     </Popover>
   );

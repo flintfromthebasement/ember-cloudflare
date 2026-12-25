@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { MAX_FILE_SIZE, MAX_UNPREVIEWED_LINKS, THREAD_DELETED, type LinkPreview, type ScheduledMessage } from "@ember/protocol";
 import { hasPreview, linkedUrls, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, previewedLinks, sameLink, writtenBody } from "@ember/richtext/dom";
 import { AtSign, Microphone, Page, Send, SlashSquare, TextSquare, VideoCamera, XmarkCircle } from "@/components/icons/iconoir";
+import { MissingPart, whyMissing, type Missing } from "@/components/lazy-part";
 import { useNameOf } from "@/hooks/use-directory";
 import type { Scheduling } from "@/hooks/use-room";
 import { RoomsContext } from "@/hooks/use-rooms";
@@ -619,6 +620,8 @@ export function Composer({
   const [writingSnippet, setWritingSnippet] = useState(false);
   // The clip being recorded: a video clip in its dialog, or an audio clip over the card. Where the browser can't record one, there are no buttons for them.
   const [recordingClip, setRecordingClip] = useState<ClipKind | null>(null);
+  // Why the last clip asked for couldn't be recorded, where its recorder couldn't load.
+  const [missingRecorder, setMissingRecorder] = useState<Missing | null>(null);
   const [recordsClipsHere] = useState(recordsClips);
   const clips = files && recordsClipsHere;
   const clipButton = onCommand ? CLIP_BUTTON : CLIP_BUTTON_WITHOUT_SHORTCUT;
@@ -1017,6 +1020,15 @@ export function Composer({
     else send();
   };
 
+  // Opens a clip's recorder once it has loaded, so that one that can't leaves the card as it was.
+  const recordClip = (kind: ClipKind) => {
+    setMissingRecorder(null);
+    import("./pages").then(
+      () => setRecordingClip(kind),
+      async (error: unknown) => setMissingRecorder(await whyMissing(error)),
+    );
+  };
+
   // Puts focus back in the text as the clip's recorder goes, once the recorder, which kept the text from it, has gone.
   const closeClip = () => {
     flushSync(() => setRecordingClip(null));
@@ -1069,11 +1081,11 @@ export function Composer({
         {...(files && dropTarget(picked.add))}
       >
         <TypingIndicator typists={typing} />
-        {/* What's scheduled here, the files picked, those too large to send, and the command being written, or a / that names none, or drafts that couldn't be saved, or what couldn't be scheduled. */}
+        {/* What's scheduled here, the files picked, those too large to send, and the command being written, or a / that names none, or drafts that couldn't be saved, or what couldn't be scheduled or recorded. */}
         <div
           className={cn(
             "flex flex-wrap items-center gap-x-[1ch] gap-y-2",
-            (scheduledHere.length > 0 || picked.files.length > 0 || picked.errors.length > 0 || usage || notACommand || notSaved || notScheduled) && "pb-2",
+            (scheduledHere.length > 0 || picked.files.length > 0 || picked.errors.length > 0 || usage || notACommand || notSaved || notScheduled || missingRecorder) && "pb-2",
           )}
         >
           {scheduledHere.length > 0 && <ScheduledLine count={scheduledHere.length} place={place} onOpen={() => setListingScheduled(true)} />}
@@ -1100,6 +1112,7 @@ export function Composer({
               {notScheduled}
             </p>
           )}
+          {missingRecorder && <MissingPart {...missingRecorder} className="w-full px-3 py-2.5 text-[13px] leading-normal text-negative wrap-anywhere" />}
           {usage && <CommandUsage command={usage} />}
         </div>
         {refusal?.key === key && (
@@ -1186,7 +1199,7 @@ export function Composer({
               disabled={disabled}
               fileInputId={fileInputId}
               onSnippet={() => setWritingSnippet(true)}
-              onRecordClip={clips ? setRecordingClip : undefined}
+              onRecordClip={clips ? recordClip : undefined}
               clipsInRow={() => shownInRow(videoClipButton.current)}
               drafts={drafts}
               draftsInRow={() => shownInRow(draftsButton.current)}
@@ -1244,14 +1257,14 @@ export function Composer({
                     type="button"
                     disabled={disabled}
                     aria-label="Record video clip"
-                    onClick={() => setRecordingClip("video")}
+                    onClick={() => recordClip("video")}
                     className={cn(TOOL, clipButton)}
                   >
                     <VideoCamera className="size-[18px] opacity-70" />
                   </button>
                 </ShortcutTooltip>
                 <ShortcutTooltip label="Record audio clip">
-                  <button type="button" disabled={disabled} aria-label="Record audio clip" onClick={() => setRecordingClip("audio")} className={cn(TOOL, clipButton)}>
+                  <button type="button" disabled={disabled} aria-label="Record audio clip" onClick={() => recordClip("audio")} className={cn(TOOL, clipButton)}>
                     <Microphone className="size-[18px] opacity-70" />
                   </button>
                 </ShortcutTooltip>

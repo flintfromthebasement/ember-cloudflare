@@ -106,6 +106,9 @@
   --drag-shadow: #0002;
   /* The shadow under the bell's confirmation in a room's header, in both modes. */
   --tooltip-shadow: #0002;
+  /* The edge and the shadow of a piece of the page that lies on the frame, as Get the App does, and of the icon on it. */
+  --off-frame-edge: rgb(0 0 0 / 0.1);
+  --off-frame-shadow: rgb(0 0 0 / 0.18);
   /* Campfire's `.dialog::backdrop` (base.css), a sunset at 75%, behind the Notification setup dialog, in both modes. */
   --setup-backdrop: linear-gradient(45deg, #fff500, #ff9f00, #f00, #ec0061);
   /* Campfire's scrollbar thumb (base.css), the gray a Mac's are, in both modes. */
@@ -180,6 +183,8 @@
   --code-deleted: oklch(92.23% 0.03967766015913856 27.493308249746637);
   --search-match: #6b5313;
   --reacted: color-mix(in srgb, var(--link) 22%, var(--background));
+  --off-frame-edge: rgb(255 255 255 / 0.12);
+  --off-frame-shadow: rgb(0 0 0 / 0.5);
   color-scheme: dark;
 }
 
@@ -597,6 +602,8 @@
   --color-menu-shadow: var(--menu-shadow);
   --color-drag-shadow: var(--drag-shadow);
   --color-tooltip-shadow: var(--tooltip-shadow);
+  --color-off-frame-edge: var(--off-frame-edge);
+  --color-off-frame-shadow: var(--off-frame-shadow);
   --color-search-match: var(--search-match);
   --color-reacted: var(--reacted);
   --color-badge: var(--badge);

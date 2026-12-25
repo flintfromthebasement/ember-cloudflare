@@ -70,6 +70,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @ember/e2e exec playwright install --with-deps chromium
+      # The test servers wait for the disk as they write, and hold whatever else is asked of them meanwhile,
+      # static files too. GitHub's disk can be busy for seconds, longer than a test waits, so they keep
+      # their data in memory.
+      - run: mkdir -p e2e/.wrangler && sudo mount -t tmpfs tmpfs e2e/.wrangler
       - run: pnpm test:e2e
       - uses: actions/upload-artifact@v6
         if: failure()
@@ -94,6 +98,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @ember/e2e exec playwright install --with-deps webkit
+      # In memory, as for Chromium above.
+      - run: mkdir -p e2e/.wrangler && sudo mount -t tmpfs tmpfs e2e/.wrangler
       # GitHub's machine hands the memory of a process that crashes to a program that writes it to the
       # disk. A crashed page's 600 to 800 MB kept the disk busy for about 16 seconds, and for 34 to 71
       # where two crashed close together, and the tests that waited on it meanwhile timed out. So no

@@ -54,8 +54,8 @@ const codeIn = (email: SentEmail) => /^\s*([0-9]{4}) ([0-9]{4})\s*$/m.exec(email
 /** Asks for a code on the page `page` shows, for the address its field holds, answering the code Ember emailed. */
 async function askForCode(page: Page, emailAddress: string): Promise<string> {
   const sent = resend.sent.length;
-  await page.getByRole("button", { name: "Email me a code" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Check your email");
+  await page.getByRole("button", { name: "Request a reset code" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Choose a new password");
   await expect.poll(() => resend.sent.length).toBe(sent + 1);
   const email = resend.sent.at(-1)!;
   expect(email).toEqual(expect.objectContaining({ from: await sentFrom(page.request, FROM), to: [emailAddress], subject: expect.stringMatching(/^Reset your password at /) as unknown }));
@@ -81,7 +81,7 @@ test.describe("Reset a forgotten password with an emailed code", () => {
     await page.getByLabel("Email address").fill(mixedCase);
     await page.getByRole("link", { name: "Reset it" }).click();
     await expect(page).toHaveURL(`${baseURL}/passwords/new?email_address=${encodeURIComponent(mixedCase)}`);
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Reset your password");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Reset your Ember password");
     await expect(page.getByRole("textbox", { name: "Email address" })).toHaveValue(mixedCase);
     const code = await askForCode(page, hal);
     const codeEmail = resend.sent.at(-1)!;
@@ -92,14 +92,14 @@ test.describe("Reset a forgotten password with an emailed code", () => {
     expect(codeEmail.html).not.toMatch(/<a\b/i);
 
     // A code that's wrong is said so, keeping what was typed, and the password can be shown.
-    const codeField = page.getByRole("textbox", { name: "Code" });
+    const codeField = page.getByRole("textbox", { name: "Password reset code" });
     await codeField.fill(code === "00000000" ? "11111111" : "00000000");
-    await page.getByLabel("New password").fill("a password of my own");
+    await page.getByLabel("New Ember password").fill("a password of my own");
     await page.getByRole("button", { name: "Show password" }).click();
-    await expect(page.getByLabel("New password")).toHaveAttribute("type", "text");
+    await expect(page.getByLabel("New Ember password")).toHaveAttribute("type", "text");
     await page.getByRole("button", { name: "Reset password" }).click();
     await expect(page.getByRole("alert")).toHaveText(PASSWORD_RESET_CODE_WRONG);
-    await expect(page.getByLabel("New password")).toHaveValue("a password of my own");
+    await expect(page.getByLabel("New Ember password")).toHaveValue("a password of my own");
 
     const beforeReset = resend.sent.length;
     await codeField.fill(`${code.slice(0, 4)} ${code.slice(4)}`);

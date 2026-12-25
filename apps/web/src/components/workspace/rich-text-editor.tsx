@@ -89,6 +89,27 @@ configure({
   default: { toolbar: false, headings: ["h1", "h2", "h3"] },
 });
 
+// Lexical (0.44) takes what's typed from the `input` that says it's in the page, but reads it off the page first
+// where the `textInput` that said it was coming is over 100 ms old, as on a slow computer, since the page tells of
+// its changes once the first listener for `input` returns. Where what's typed finished some Markdown, `input`
+// then adds it again to what the Markdown made: the space after a - to the list's first item, or the last * of
+// **bold** to what follows it. So before anything else hears `input`, this says again that the text is coming.
+let textComing = false;
+window.addEventListener(
+  "textInput",
+  (event) => {
+    textComing = event.isTrusted;
+  },
+  { capture: true },
+);
+window.addEventListener(
+  "input",
+  (event) => {
+    if (textComing && (event as InputEvent).inputType === "insertText") window.dispatchEvent(new Event("textInput"));
+  },
+  { capture: true },
+);
+
 /** A `<lexxy-prompt>`, as far as this uses it. */
 type LexxyPrompt = HTMLElement & {
   /** Its list, from when it first opens. */

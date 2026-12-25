@@ -35,7 +35,7 @@ schema is in `apps/worker/search-migrations/`, which only the index applies, lis
 So far rooms keep `messages`, `boosts`, `revocations`, `room_events`, `unindexed_messages`,
 `message_deletions`, `blobs`, `waiting_calls`, `scheduled_messages` and `join_lines`, the Workspace keeps `accounts`, `users`, `sessions`, `session_addresses`, `identities`,
 `pending_identities`, `membership_checks`, `membership_catch_ups`, `push_subscriptions`, `webhooks`,
-`bans`, `email_links`, `email_link_requests`, `password_resets`, `memberful_codes`, `memberful_connection_codes`, `searches`, `recent_searches`, `rooms`, `sections`,
+`bans`, `email_links`, `email_link_requests`, `email_request_buckets`, `password_resets`, `memberful_codes`, `memberful_connection_codes`, `searches`, `recent_searches`, `rooms`, `sections`,
 `memberships`, `favorites`, `blocks`, `reports`, `pending_revocations`, `pending_purges`, `pending_reindexes`, `pending_readers`, `pending_join_lines`,
 `deleted_rooms`, `apps`, `app_sign_ins`, `own_app_sign_ins`, `agent_tools`, `outside_clients`, `outside_connections` and `outside_spent_tokens`, and the search index keeps `search_messages`, `search_mentions`, `search_rooms`, `search_keys`, `search_readers`, `search_rekeys` and the
 FTS5 table `search_index`. A room's id also
@@ -351,6 +351,9 @@ Objects, D1 or speed call for something else.
   for five minutes. It turns away a socket the Workspace let through at or before one of them, which
   was checked just before the change and slow to arrive, and any socket let through over a minute
   before it arrives, which a revocation the room has since forgotten could cover.
+  What a connected AI app sends comes by no socket, but a room turns it away in the same way: each
+  connection has a tag of its own, queued for every room its person is in as the connection ends, or
+  they're removed, banned or suspended, and one tag stands for them all as outside AI is turned off.
 - **Bans are Campfire's `bans`.** Banning someone records each address on their sessions in a `bans`
   row (workspace migration 0018), with Campfire's indexes: by address, which a room socket's check
   reads, and by person, which lifting the ban deletes. They're written in the batch that ends the
@@ -800,10 +803,13 @@ Objects, D1 or speed call for something else.
   new password deletes that person's rows, and the identity is inserted only while
   `users.password_digest` is still the one the row kept, so a new password while the callback waits
   on Memberful connects nothing either. That insert, which `identities`' unique indexes guard, runs
-  one at a time with sign-ins, then a session starts unless the browser is signed in as them. A new
-  password that replaces one deletes the person's `identities` rows too, in the same batch, before
-  the statement that saves it, so that a reset ends every way in, while a first password keeps them,
-  as does one saved without an email address, which signing in with a password takes; Disconnect
+  one at a time with sign-ins, then a session starts unless the browser is signed in as them.
+  Someone who signs in with Memberful first, and whose address there someone here has, is connected
+  by the same insert once that person's password checks out, and no table keeps the Memberful
+  account meanwhile: a cookie does, sealed under SESSION_SECRET, for ten minutes. A new password
+  that replaces one deletes the person's `identities` rows too, in the same batch, before the
+  statement that saves it, so that a reset ends every way in, while a first password keeps them, as
+  does one saved without an email address, which signing in with a password takes; Disconnect
   Memberful deletes one, with the person's other sessions, push subscriptions and
   `pending_identities` rows, each statement checking that the row is still there, `password_digest`
   is still the one the Worker checked and `email_address` is one. Each row keeps the account's name and email address as Memberful last described it
@@ -813,9 +819,15 @@ Objects, D1 or speed call for something else.
   `pending_identities`, and suspends someone outside the groups it lets in as a lapsed membership
   does, with no table of its own. The provider the Single sign-on card sets up is the account's
   `sso` setting, its client secret sealed under SESSION_SECRET, beside `sso_join` and `sso_sign_in`.
-  `users.email_verified_at` keeps when someone joined with a link emailed to their address, which
-  saving their profile with another forgets, and is what linking by an address the provider verified
-  goes by, never linking an administrator.
+  `users.email_verified_at` records proof of the current address from an emailed invitation, a link
+  to join or a completed password reset by email. Changing the address clears that proof. Linking by
+  email requires verification on both sides and never links an administrator, but by a code emailed to
+  a Memberful member while Memberful is members only, which links whoever has the address. An account
+  that never proved it becomes the member's alone then, `users.claimed_at` (workspace migration 0103)
+  says when, and a room holds what was scheduled there from a tab let in before it, which
+  `scheduled_messages.authorized_at` (room migration 0104) says, for its writer to send. Each of the
+  account's rooms has a `pending_revocations` row too, since the Workspace may have said just before
+  that a message come due, or one an AI app sent, was the account's, which the room then turns away.
   Workspace migration 0079 adds what Memberful lacks. `identities.refresh_token` keeps the refresh
   token each sign-in gave, sealed, and `refresh_due_at`, which an index serves, keeps when the
   Workspace's alarm next asks the provider with it, without a queue. Settling one checks that the
@@ -859,30 +871,36 @@ Objects, D1 or speed call for something else.
   of both kinds, in one statement. Saving one deletes, in its batch, those that have expired, which
   nobody joined with, through an index on `(kind, expires_at)` (workspace migration 0042), while
   expired invitations stay for administrators to send again. How often each address was asked for in
-  the last hour is a row in `email_link_requests` (the same migration), by its lowercase: asking
-  counts it in one batch with deleting the counts whose hour is over, through the index on
-  `counted_since`, so the table holds only the last hour's addresses. An ask past the limit, or an
-  email the provider refuses, is taken off the count it was added to, so that it counts the emails
-  sent or being sent. The codes that reset a forgotten password count there too, queued per address
-  like the Workspace's other emails, and each is a row in `password_resets` (workspace migration
+  the last hour is a row in `email_request_buckets` (workspace migration 0101, replacing
+  `email_link_requests`, kept for rollback compatibility), by kind (`join`, `password_reset`,
+  `memberful_code`, or `memberful_connection_code`) and lowercase address, so exhausting one kind
+  never blocks another: asking counts it in one batch with deleting the counts whose hour is over,
+  through the index on `counted_since`, so the table holds only the last hour's addresses. An ask
+  past the limit, or an email the provider refuses, is taken off the count it was added to, so that
+  it counts the emails sent or being sent. Pending sends are limited separately by kind and sent
+  in order per address. Workspace migration 0102 adds `counted_since` to each code table. Spending
+  a code frees one place in its original hour in the same transaction that deletes it. Older codes
+  with no recorded hour still work without changing the count. The codes that reset a forgotten
+  password count under `password_reset`. Each is a row in `password_resets` (workspace migration
   0043), one a person, by the HMAC of the code, with the canonical address it was sent to, the
   password digest the person had then, and an expiry stamped once the email provider accepts the
   message, so that changing either ends it: trying it is one batch of `UPDATE … RETURNING`
   statements (exact address, or unambiguous lowercase match) that counts the try only while the
   address, the password and the expiry still match and it has tries left. Using it reads it with the
   same exact-or-unambiguous-lowercase lookup and the digest, one at a time with the Workspace's
-  other changes that end sessions, then spends it in the batch that resets the password, which
-  deletes the person's as the recovery script's reset, a profile password change, deactivation and
-  banning do, so two at once spend it once and a password that can't be saved leaves it working.
+  other changes that end sessions, then spends it in the batch that resets the password, marks
+  `users.email_verified_at`, forgives its `password_reset` slot, and deletes the person's code as
+  the recovery script's reset, a profile password change, deactivation and banning do, so two at
+  once spend it once and a password that can't be saved leaves it working.
   Their subqueries find the person through the unique index on `users.email_address` and the
   expression index on `lower(users.email_address)` (workspace migration 0041), and saving one
   deletes those that have expired, through the index on `expires_at`. Asking for a code looks for
   the account (including passwordless accounts linked to a usable Memberful or single sign-on
   provider), and trying one counts the try, in a batch that first counts a time nobody was asked
-  for in `email_link_requests`, under a name no address is counted under, and deletes it: a Durable
+  for in `email_request_buckets`, under a kind and name no address is counted under, and deletes it: a Durable
   Object keeps an answer back until what it wrote is stored for good, so writing only for an
   address with an account, or a code, would answer later for it. The codes Ember emails Memberful's
-  members to sign in with on its own sign-in page count there too, and each is a row in
+  members to sign in with on its own sign-in page count under `memberful_code`, and each is a row in
   `memberful_codes` (workspace migration 0090), one an address, by its lowercase, with the HMAC of
   the code and the Memberful site whose member has the address, which Ember emails only once that
   site's admin API finds them, so that another site's keys end it. Trying one is the same

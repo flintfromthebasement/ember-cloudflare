@@ -254,6 +254,19 @@ export function holding<T extends object>(prototype: T, method: keyof T & string
   return { reached: (calls = 1) => until(() => arrived >= calls), go: () => void (gone = true) };
 }
 
+/** The same, but holding each call once it has its answer, rather than as it begins. */
+export function holdingAnswers<T extends object>(prototype: T, method: keyof T & string): { reached: (calls?: number) => Promise<void>; go: () => void } {
+  let [answered, gone] = [0, false];
+  const held = prototype[method] as (...args: unknown[]) => unknown;
+  vi.spyOn(prototype as Record<string, (...args: unknown[]) => unknown>, method).mockImplementation(async function (this: T, ...args: unknown[]) {
+    const answer = await held.apply(this, args);
+    answered++;
+    await until(() => gone);
+    return answer;
+  });
+  return { reached: (calls = 1) => until(() => answered >= calls), go: () => void (gone = true) };
+}
+
 /** How `ws` closes, once it does. */
 export const closeOf = (ws: WebSocket) => new Promise<CloseEvent>((resolve) => ws.addEventListener("close", resolve));
 

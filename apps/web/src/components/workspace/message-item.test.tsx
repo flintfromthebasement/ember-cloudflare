@@ -876,7 +876,7 @@ describe("Message action bar", () => {
     const named: (string | null)[] = [];
     for (const control of [...barControls(), optionsOn("Hello")]) {
       await user.hover(control);
-      named.push(screen.getByRole("tooltip").textContent);
+      named.push((await screen.findByRole("tooltip")).textContent);
     }
     expect(named).toEqual(["Thumbs up", "Clapping", "Waving hand", "More reactions", "Reply in thread", "Edit", "More actions"]);
     await user.unhover(optionsOn("Hello"));
@@ -884,7 +884,7 @@ describe("Message action bar", () => {
 
     await user.click(within(actionBar()).getByRole("button", { name: "More reactions" }));
     await user.hover(within(screen.getByRole("group", { name: "More reactions" })).getByRole("button", { name: "New boost" }));
-    expect(screen.getByRole("tooltip")).toHaveTextContent("New boost");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("New boost");
   });
 
   it("names nothing as focus reaches a button, so Escape shuts the actions at once", async () => {
@@ -1062,7 +1062,7 @@ describe("More actions on a message", () => {
     fireEvent.pointerEnter(article, { pointerType: "mouse" });
     expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
     await user.hover(options);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("More actions");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("More actions");
 
     await user.click(options);
     expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Block Ada", "Report message"]);
@@ -1357,13 +1357,13 @@ describe("More actions on a message", () => {
     withMouse();
     const { user } = show(message());
     await user.hover(optionsOn("Hello"));
-    expect(screen.getByRole("tooltip")).toHaveTextContent("More actions");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("More actions");
 
     // A reaction shuts the bar under the pointer.
     await user.click(within(actionBar()).getByRole("button", { name: "Thumbs up" }));
     await user.hover(optionsOn("Hello"));
     expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Message options");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Message options");
   });
 });
 

@@ -244,7 +244,7 @@ describe("The hang bar's microphone", () => {
     const mute = screen.getByRole("button", { name: "Mute microphone" });
     expect(mute).toHaveAttribute("aria-keyshortcuts", "Meta+Shift+Space");
     await user.hover(mute);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Mute microphone⌘⇧Space");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Mute microphone⌘⇧Space");
   });
 });
 

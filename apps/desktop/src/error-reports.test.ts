@@ -178,6 +178,21 @@ describe("framesOf", () => {
     ]);
   });
 
+  it("takes no part of a path for a function's name where the path has parentheses", () => {
+    const app = "/Users/someone/Downloads/Ember (1).app/Contents/Resources/app.asar";
+    const stack = [
+      "Error: nope",
+      `    at ${app}/node_modules/electron-updater/out/AppUpdater.js:12:34`,
+      `    at async ${app}/dist/main.js:5:6`,
+      `    at Sites.add (${app}/dist/sites.js:7:8)`,
+    ].join("\n");
+    expect(framesOf(stack).map((frame) => [frame.function, frame.filename])).toEqual([
+      ["Sites.add", "dist/sites.js"],
+      ["<anonymous>", "dist/main.js"],
+      ["<anonymous>", "node_modules/electron-updater/out/AppUpdater.js"],
+    ]);
+  });
+
   it("goes with an exception, whose message is scrubbed", () => {
     const error = new Error("down: https://chat.example.com/");
     expect(exceptionOf(error, true)).toMatchObject({ type: "Error", value: "down: <address>", stacktrace: { type: "raw" } });

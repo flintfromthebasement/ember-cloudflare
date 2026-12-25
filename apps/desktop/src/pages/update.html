@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Updating Ember</title>
+    <link rel="stylesheet" href="page.css" />
+    <link rel="stylesheet" href="update.css" />
+    <script type="module" src="update.js"></script>
+  </head>
+  <body>
+    <main>
+      <img src="ember-icon.png" alt="" width="52" height="52" />
+      <div>
+        <h1 id="title" aria-live="polite"></h1>
+        <progress aria-labelledby="title"></progress>
+        <p></p>
+        <div class="choices" hidden>
+          <button id="later" type="button">Later</button>
+          <button id="restart" type="button">Restart Now</button>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

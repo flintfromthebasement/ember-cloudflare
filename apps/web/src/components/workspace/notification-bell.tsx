@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps, type MouseEvent } from "react";
 import type { Involvement } from "@ember/protocol";
 import { Bell, BellOff, Xmark } from "@/components/icons/iconoir";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { usePush } from "@/hooks/use-push";
+import { routeOf } from "@/hooks/use-route";
 import { isSignedOut } from "@/lib/api";
 import { INVOLVEMENT_LABELS } from "@/lib/involvement";
-import type { PushNotice } from "@/lib/push";
+import { pushAllowed, type PushNotice } from "@/lib/push";
 import { cn } from "@/lib/utils";
 import { InvolvementButton } from "./involvement-button";
 import { NotificationHelp } from "./notification-help";
 import { HEADER_BUTTON } from "./page-header";
+import { DIALOG, DIALOG_BACKDROP, DIALOG_TITLE, MAIN_ACTION, OTHER_ACTION } from "./unsaved-changes";
 
 /** A notice the dialog shows, numbered, so the same one again opens the help afresh. */
 interface Shown {
@@ -129,6 +133,70 @@ function useFeedback() {
   useEffect(() => () => clearTimeout(timeout.current), []);
 
   return { feedback, show };
+}
+
+/** Where this browser remembers that it's been offered notifications. */
+const OFFERED = "ember:notifications-offered";
+
+/** Whether something else has the page: a dialog, or a hang's link, which opens the hang's preview once the rooms load. */
+function pageTaken(): boolean {
+  const route = routeOf(location.pathname);
+  return (route.page === "room" && route.hang === true) || document.querySelector("dialog[open], [role=dialog]") !== null;
+}
+
+/**
+ * Offers to turn notifications on, once in each browser, as Ember first opens as an installed app, or as
+ * installing it moves its tab into the app's window, since the bell is easily missed there. It offers
+ * only where the bell could turn them on by asking, and what else has the page then (`pageTaken`) leaves
+ * the offer for the next time Ember opens. Enable does what the bell does.
+ */
+export function NotificationOffer({ vapidPublicKey }: { vapidPublicKey: string | null }) {
+  const { on, turnOn } = usePush();
+  const installed = useMediaQuery("(display-mode: standalone)");
+  const [offering, setOffering] = useState(false);
+  const [shown, setShown] = useState<Shown | null>(null);
+
+  useEffect(() => {
+    if (on || !vapidPublicKey || !installed || !pushAllowed() || Notification.permission !== "default" || pageTaken()) return;
+    try {
+      if (localStorage.getItem(OFFERED)) return;
+      localStorage.setItem(OFFERED, "1");
+    } catch {
+      // It would offer them every time if it couldn't remember that it has.
+      return;
+    }
+    setOffering(true);
+  }, [on, vapidPublicKey, installed]);
+
+  const enable = async () => {
+    setOffering(false);
+    const notice = await turnOn();
+    if (notice) setShown({ notice, count: 1 });
+  };
+
+  if (shown) return <NotificationSetup shown={shown} />;
+  return (
+    <Dialog open={offering} onOpenChange={setOffering}>
+      {/* Offered only once, it isn't lost to a press beside it. */}
+      <DialogContent showCloseButton={false} overlayClassName={DIALOG_BACKDROP} onInteractOutside={(event) => event.preventDefault()} className={DIALOG}>
+        <div aria-hidden="true" className="mb-5 grid size-[46px] place-items-center rounded-xl border bg-surface">
+          <Bell className="size-[22px]" />
+        </div>
+        <DialogTitle className={DIALOG_TITLE}>Enable notifications?</DialogTitle>
+        <DialogDescription className="leading-[1.65]">
+          Get alerts for new messages{"setAppBadge" in navigator && " and an unread count on the app icon"}.
+        </DialogDescription>
+        <div className="mt-[26px] flex justify-end gap-2.5">
+          <button type="button" onClick={() => setOffering(false)} className={OTHER_ACTION}>
+            Not now
+          </button>
+          <button type="button" onClick={enable} className={MAIN_ACTION}>
+            Enable
+          </button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 /**

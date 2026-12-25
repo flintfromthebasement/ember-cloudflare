@@ -1,6 +1,6 @@
 import { MAX_PUSH_SUBSCRIPTIONS, type PushSubscriptions } from "@ember/protocol";
 import { devices, type Page } from "@playwright/test";
-import { administratorOn, allowNotifications, logOut, PUSH_KEYS, uniqueEndpoint, VAPID_PUBLIC_KEY } from "../../fixtures";
+import { administratorOn, allowNotifications, asInstalledApp, logOut, PUSH_KEYS, uniqueEndpoint, VAPID_PUBLIC_KEY } from "../../fixtures";
 import { expect, startDirect, test, unique } from "./fixtures";
 
 const MENTIONS = "Notifying about @ mentions";
@@ -188,6 +188,28 @@ test.describe("Turn on notifications", () => {
     await expect(help.locator("summary")).toHaveText("Check your Chrome settings");
     await expect(help.getByRole("heading", { level: 2 })).toHaveText(["Turn on notifications for this website.", "Turn on notifications for Chrome."]);
     await expect(help.getByRole("listitem").filter({ hasText: "Start" })).toHaveText("Click Start, then Settings.");
+  });
+
+  test("offers them once as Ember opens as an installed app, which turns them on as the bell does, or leaves them to it", async ({ members }) => {
+    const offer = (page: Page) => page.getByRole("dialog", { name: "Enable notifications?" });
+    const notAsked = { beforeOpen: (page: Page) => allowNotifications(page.context(), { on: false, allowed: false }) };
+    const [ada, grace] = [await members.signIn(unique("Ada"), notAsked), await members.signIn(unique("Grace"), notAsked)];
+    // Not in a browser's tab.
+    for (const { page } of [ada, grace]) {
+      await expect(offer(page)).toBeHidden();
+      await asInstalledApp(page.context());
+      await page.reload();
+    }
+
+    await offer(ada.page).getByRole("button", { name: "Enable" }).click();
+    await expect(offer(ada.page)).toBeHidden();
+    await expect(headerBell(ada.page)).toHaveAccessibleName(MENTIONS);
+
+    await offer(grace.page).getByRole("button", { name: "Not now" }).click();
+    await expect(offer(grace.page)).toBeHidden();
+    await grace.page.reload();
+    await expect(enableButton(grace.page)).toBeVisible();
+    await expect(offer(grace.page)).toBeHidden();
   });
 });
 

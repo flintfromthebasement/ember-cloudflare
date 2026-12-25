@@ -161,7 +161,7 @@ const count = async (table: string) => ((await workspaceSql(`SELECT count(*) AS 
  */
 async function countChanges(): Promise<() => Promise<number>> {
   await workspaceSql("CREATE TABLE changes_made (id INTEGER PRIMARY KEY)");
-  for (const table of ["email_link_requests", "password_resets"]) {
+  for (const table of ["email_request_buckets", "password_resets"]) {
     for (const change of ["INSERT", "UPDATE", "DELETE"]) {
       await workspaceSql(`CREATE TRIGGER count_${table}_${change} AFTER ${change} ON ${table} BEGIN INSERT INTO changes_made (id) VALUES (NULL); END`);
     }
@@ -267,7 +267,7 @@ describe("Reset a forgotten password with an emailed code", () => {
       expect(row).toMatchObject({ user_id: administrator.user.id, email_address: "ada@example.com", password_digest: await passwordDigestOf("ada@example.com"), attempts: 0 });
       expect(row!.code_digest).not.toContain(code);
       expect(Date.parse(row!.expires_at as string) - Date.parse(row!.created_at as string)).toBe(PASSWORD_RESET_CODE_MINUTES * 60 * 1000);
-      expect(await workspaceSql("SELECT email_address, count FROM email_link_requests")).toEqual([{ email_address: "ada@example.com", count: 1 }]);
+      expect(await workspaceSql("SELECT kind, email_address, count FROM email_request_buckets")).toEqual([{ kind: "password_reset", email_address: "ada@example.com", count: 1 }]);
     });
 
     it("sends the code under the workspace's name while the From address has none", async () => {
@@ -298,7 +298,7 @@ describe("Reset a forgotten password with an emailed code", () => {
         expect(await asked(emailAddress), emailAddress).toEqual([]);
       }
       expect(await count("password_resets")).toBe(0);
-      expect(await count("email_link_requests")).toBe(0);
+      expect(await count("email_request_buckets")).toBe(0);
     });
 
     it("trims whitespace and matches case-insensitively when unambiguous, emailing the stored address, and refuses ambiguous case collisions", async () => {
@@ -353,7 +353,7 @@ describe("Reset a forgotten password with an emailed code", () => {
       expect(sent[0]!.html).not.toMatch(/<a\b/i);
       expect(sent[0]!.text).toContain("signs in with Memberful rather than a password.");
       expect(await count("password_resets")).toBe(0);
-      expect(await workspaceSql("SELECT email_address, count FROM email_link_requests")).toEqual([{ email_address: "katherine@example.com", count: 1 }]);
+      expect(await workspaceSql("SELECT kind, email_address, count FROM email_request_buckets")).toEqual([{ kind: "password_reset", email_address: "katherine@example.com", count: 1 }]);
     });
 
     it("answers before it emails the code, so how soon it answers says nothing of who has an account", async () => {
@@ -387,13 +387,13 @@ describe("Reset a forgotten password with an emailed code", () => {
         // While Ada's first code is being sent, her next waits its turn, so it counts no email before it's answered.
         expect((await ask("ada@example.com")).status).toBe(202);
         await vi.waitFor(() => expect(sent).toHaveLength(1));
-        const counts = await workspaceSql("SELECT email_address, counted_since, count FROM email_link_requests");
+        const counts = await workspaceSql("SELECT kind, email_address, counted_since, count FROM email_request_buckets");
         const changed: number[] = [];
         for (const emailAddress of ["nobody@example.com", "ada@example.com"]) {
           const before = await changes();
           expect((await ask(emailAddress)).status).toBe(202);
           changed.push((await changes()) - before);
-          expect(await workspaceSql("SELECT email_address, counted_since, count FROM email_link_requests"), emailAddress).toEqual(counts);
+          expect(await workspaceSql("SELECT kind, email_address, counted_since, count FROM email_request_buckets"), emailAddress).toEqual(counts);
         }
         expect(changed[0]).toBeGreaterThan(0);
         expect(changed[1]).toBe(changed[0]);
@@ -412,9 +412,9 @@ describe("Reset a forgotten password with an emailed code", () => {
       expect((await reset("ada@example.com", second)).status).toBe(201);
     });
 
-    it(`emails an address at most ${EMAILS_PER_ADDRESS} times an hour, whoever asks, counting links to join with it`, async () => {
+    it(`emails an address at most ${EMAILS_PER_ADDRESS} times an hour per kind, separate from join links, and forgives a slot when a code is spent`, async () => {
       const administrator = await setUp();
-      // Asking to join with Ada's address at the email domains emails her where to sign in.
+      // Asking to join with Ada's address at the email domains uses the "join" bucket, not "password_reset".
       await change(administrator, { emailDomains: ["example.com"], settings: { emailDomainSignUp: true } });
       const workspace = await countAddressesToEmail();
       onTestFinished(workspace.stop);
@@ -426,11 +426,23 @@ describe("Reset a forgotten password with an emailed code", () => {
       });
       expect(joining).toMatchObject([{ subject: "You already have an account at Ember" }]);
 
+      // Unspent password reset codes still cap at EMAILS_PER_ADDRESS, unaffected by the join link.
       const sent: EmailMessageBuilder[] = [];
-      for (let n = 1; n <= EMAILS_PER_ADDRESS; n++) sent.push(...(await asked("ada@example.com")));
-      expect(sent).toHaveLength(EMAILS_PER_ADDRESS - 1);
-      expect(await workspaceSql("SELECT count FROM email_link_requests")).toEqual([{ count: EMAILS_PER_ADDRESS }]);
+      for (let n = 1; n <= EMAILS_PER_ADDRESS + 1; n++) sent.push(...(await asked("ada@example.com")));
+      expect(sent).toHaveLength(EMAILS_PER_ADDRESS);
+      expect(await workspaceSql("SELECT kind, count FROM email_request_buckets ORDER BY kind")).toEqual([
+        { kind: "join", count: 1 },
+        { kind: "password_reset", count: EMAILS_PER_ADDRESS },
+      ]);
+
+      // Spending the last reset code forgives one slot in the password_reset bucket, letting another reset email go out.
       expect((await reset("ada@example.com", codeIn(sent.at(-1)!))).status).toBe(201);
+      expect(await workspaceSql("SELECT kind, count FROM email_request_buckets ORDER BY kind")).toEqual([
+        { kind: "join", count: 1 },
+        { kind: "password_reset", count: EMAILS_PER_ADDRESS - 1 },
+      ]);
+      expect(await asked("ada@example.com")).toHaveLength(1);
+      expect(await asked("ada@example.com")).toEqual([]);
     });
 
     it("counts no email the provider refuses, which keeps no code, leaving the one sent before working", async () => {
@@ -441,7 +453,7 @@ describe("Reset a forgotten password with an emailed code", () => {
         () => new Error("the provider is down"),
       );
       expect(refused).toHaveLength(1);
-      expect(await workspaceSql("SELECT count FROM email_link_requests")).toEqual([{ count: 1 }]);
+      expect(await workspaceSql("SELECT kind, count FROM email_request_buckets")).toEqual([{ kind: "password_reset", count: 1 }]);
       expect((await reset("ada@example.com", code)).status).toBe(201);
     });
 
@@ -465,12 +477,11 @@ describe("Reset a forgotten password with an emailed code", () => {
       await withWorkspaceEnv({ EMAIL: binding }, async () => {
         for (let n = 1; n <= EMAILS_PER_ADDRESS + 2; n++) expect((await ask(n % 2 ? "ada@example.com" : "ADA@example.com")).status).toBe(202);
         await vi.waitFor(() => expect(sent).toHaveLength(1));
-        expect(
-          await runInDurableObject(
-            workspaceStub(),
-            (instance: Workspace) => (instance as unknown as { emailsOnTheirWay: Map<string, { asked: number }> }).emailsOnTheirWay.get("ada@example.com")?.asked,
-          ),
-        ).toBe(EMAILS_PER_ADDRESS);
+        const pending = await runInDurableObject(workspaceStub(), (instance: Workspace) => {
+          const { emailsOnTheirWay } = instance as unknown as { emailsOnTheirWay: Map<string, { asked: Map<string, number> }> };
+          return emailsOnTheirWay.get("ada@example.com")?.asked.get("password_reset");
+        });
+        expect(pending).toBe(EMAILS_PER_ADDRESS);
 
         // Grace's reset code is emailed right away without waiting for Ada's slow send.
         expect((await ask(grace.emailAddress)).status).toBe(202);
@@ -481,9 +492,9 @@ describe("Reset a forgotten password with an emailed code", () => {
       });
 
       expect(sent.filter(({ to }) => to === "ada@example.com")).toHaveLength(EMAILS_PER_ADDRESS);
-      expect(await workspaceSql("SELECT email_address, count FROM email_link_requests ORDER BY email_address")).toEqual([
-        { email_address: "ada@example.com", count: 0 },
-        { email_address: grace.emailAddress, count: 1 },
+      expect(await workspaceSql("SELECT kind, email_address, count FROM email_request_buckets ORDER BY email_address")).toEqual([
+        { kind: "password_reset", email_address: "ada@example.com", count: 0 },
+        { kind: "password_reset", email_address: grace.emailAddress, count: 1 },
       ]);
       // Once Ada's queue drains, she can ask again.
       expect(await asked("ada@example.com")).toHaveLength(1);
@@ -571,7 +582,41 @@ describe("Reset a forgotten password with an emailed code", () => {
       expect(notices[0]!.text).toContain("Didn't change your password? Reset it right away on the sign-in page at Ember, or contact a workspace administrator.");
 
       expect(await count("password_resets")).toBe(0);
+      expect(await workspaceSql("SELECT kind, email_address, count FROM email_request_buckets")).toEqual([{ kind: "password_reset", email_address: "ada@example.com", count: 0 }]);
+      expect(await workspaceSql("SELECT email_verified_at FROM users WHERE id = ?", administrator.user.id)).toEqual([{ email_verified_at: expect.any(String) }]);
       await expectWrong(await reset("ada@example.com", code, "another password"));
+    });
+
+    it("marks the email verified on code reset, whereas CLI recovery leaves email_verified_at and request buckets untouched", async () => {
+      await setUp();
+      const member = await joinAsGrace();
+      expect(await workspaceSql("SELECT email_verified_at FROM users WHERE id = ?", member.user.id)).toEqual([{ email_verified_at: null }]);
+
+      const codeBeforeRecovery = await codeFor(grace.emailAddress);
+      expect(await workspaceSql("SELECT kind, count FROM email_request_buckets WHERE email_address = ?", grace.emailAddress)).toEqual([{ kind: "password_reset", count: 1 }]);
+      const recovered = await apiWith({ EMBER_RECOVERY_TOKEN: RECOVERY_TOKEN }, RECOVERY_PATH, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${RECOVERY_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ emailAddress: grace.emailAddress, password: "recovered password" }),
+      });
+      expect(recovered.status).toBe(200);
+      expect(await workspaceSql("SELECT email_verified_at FROM users WHERE id = ?", member.user.id)).toEqual([{ email_verified_at: null }]);
+      expect(await workspaceSql("SELECT kind, count FROM email_request_buckets WHERE email_address = ?", grace.emailAddress)).toEqual([{ kind: "password_reset", count: 1 }]);
+      await expectWrong(await reset(grace.emailAddress, codeBeforeRecovery));
+
+      const code = await codeFor(grace.emailAddress);
+      expect(await workspaceSql("SELECT kind, count FROM email_request_buckets WHERE email_address = ?", grace.emailAddress)).toEqual([{ kind: "password_reset", count: 2 }]);
+      expect((await reset(grace.emailAddress, code, "reset via code")).status).toBe(201);
+      expect(await workspaceSql("SELECT email_verified_at FROM users WHERE id = ?", member.user.id)).toEqual([{ email_verified_at: expect.any(String) }]);
+      expect(await workspaceSql("SELECT kind, count FROM email_request_buckets WHERE email_address = ?", grace.emailAddress)).toEqual([{ kind: "password_reset", count: 1 }]);
+    });
+
+    it("never refunds a later hour for an earlier reset code", async () => {
+      await setUp();
+      const code = await codeFor(ada.emailAddress);
+      await workspaceSql("UPDATE email_request_buckets SET counted_since = ?", new Date(Date.now() + 60_000).toISOString());
+      expect((await reset(ada.emailAddress, code)).status).toBe(201);
+      expect(await workspaceSql("SELECT count FROM email_request_buckets")).toEqual([{ count: 1 }]);
     });
 
     it("keeps the code working when the new password can't be saved", async () => {
@@ -581,9 +626,13 @@ describe("Reset a forgotten password with an emailed code", () => {
       await workspaceSql("CREATE TRIGGER refuse_passwords BEFORE UPDATE OF password_digest ON users BEGIN SELECT RAISE(ABORT, 'refused'); END");
       expect((await reset("ada@example.com", code)).status).toBe(500);
       expect(await count("password_resets")).toBe(1);
+      expect(await workspaceSql("SELECT count FROM email_request_buckets")).toEqual([{ count: 1 }]);
+      expect(await workspaceSql("SELECT email_verified_at FROM users WHERE email_address = 'ada@example.com'")).toEqual([{ email_verified_at: null }]);
 
       await workspaceSql("DROP TRIGGER refuse_passwords");
       expect((await reset("ada@example.com", code)).status).toBe(201);
+      expect(await workspaceSql("SELECT count FROM email_request_buckets")).toEqual([{ count: 0 }]);
+      expect(await workspaceSql("SELECT email_verified_at FROM users WHERE email_address = 'ada@example.com'")).toEqual([{ email_verified_at: expect.any(String) }]);
       expect((await signInWith(ada.emailAddress, "difference engine")).status).toBe(201);
     });
 
@@ -622,7 +671,7 @@ describe("Reset a forgotten password with an emailed code", () => {
         expect((await changes()) - before, emailAddress).toBeGreaterThan(0);
       }
       expect(await workspaceSql("SELECT attempts FROM password_resets")).toEqual([{ attempts: 1 }]);
-      expect(await workspaceSql("SELECT email_address, count FROM email_link_requests")).toEqual([{ email_address: "ada@example.com", count: 1 }]);
+      expect(await workspaceSql("SELECT kind, email_address, count FROM email_request_buckets")).toEqual([{ kind: "password_reset", email_address: "ada@example.com", count: 1 }]);
     });
 
     it(`takes ${PASSWORD_RESET_CODE_TRIES} tries, the last of which can be right, then stops working`, async () => {

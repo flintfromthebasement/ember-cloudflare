@@ -331,7 +331,8 @@ async function signInWithSso(person: Person = provider.signingIn, { returnTo = n
 const locationOf = (response: Response) => response.headers.get("Location");
 
 /** Where the callback sends the browser back to sign in, saying why signing in with SSO didn't work. */
-const backToSignIn = (problem: string) => `${origin}/session/new?sso=${problem}`;
+const backToSignIn = (problem: string, emailAddress?: string) =>
+  `${origin}/session/new?${new URLSearchParams({ sso: problem, ...(emailAddress ? { email_address: emailAddress } : {}) })}`;
 
 /** The session a callback's answer signs the browser in with, as the app sees it. */
 async function signedInAs(response: Response): Promise<Me> {
@@ -511,8 +512,8 @@ describe("Sign in with SSO", () => {
     expect(me).toMatchObject({ name: "Katherine Johnson", administrator: false });
     expect(locationOf(response)).toBe(`${origin}/welcome?return_to=%2Frooms`);
     // With a username made from their name, as Memberful's members get, and no password.
-    expect(await workspaceSql("SELECT username, email_address, password_digest FROM users WHERE id = ?", me.id)).toEqual([
-      { username: "katherinejohnson", email_address: katherine.email, password_digest: null },
+    expect(await workspaceSql("SELECT username, email_address, email_verified_at, password_digest FROM users WHERE id = ?", me.id)).toEqual([
+      { username: "katherinejohnson", email_address: katherine.email, email_verified_at: expect.any(String), password_digest: null },
     ]);
     expect(response.headers.getSetCookie()).toContainEqual(expect.stringMatching(/sso_state=;/));
     expect(await identities()).toEqual([{ issuer: ISSUER, subject: katherine.sub, user_id: me.id }]);
@@ -694,10 +695,10 @@ describe("Sign in with SSO", () => {
   it("sends someone whose email address someone here has to sign in with their password, unless the card links verified ones", async () => {
     const administrator = await setUpWithSso();
     const member = await joinWithInvitation(administrator);
-    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken", grace.emailAddress));
     expect(await count("identities")).toBe(0);
     expect((await saveSso(administrator, { linksVerifiedEmails: true })).status).toBe(200);
-    expect(locationOf(await signInWithSso({ ...gracesAccount, email_verified: false }))).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithSso({ ...gracesAccount, email_verified: false }))).toBe(backToSignIn("taken", grace.emailAddress));
     expect((await signedInAs(await signInWithSso(gracesAccount))).id).toBe(member.user.id);
     expect(await identities()).toEqual([{ issuer: ISSUER, subject: gracesAccount.sub, user_id: member.user.id }]);
   });
@@ -707,7 +708,7 @@ describe("Sign in with SSO", () => {
     await joinWithInvitation(administrator);
     provider.idToken = { email: "someone@example.com", email_verified: true };
     const { email_verified: _, ...unverified } = gracesAccount;
-    expect(locationOf(await signInWithSso(unverified))).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithSso(unverified))).toBe(backToSignIn("taken", grace.emailAddress));
     expect(await count("identities")).toBe(0);
   });
 
@@ -724,7 +725,7 @@ describe("Sign in with SSO", () => {
   it("gives someone new no email address the provider didn't verify, keeping it with their account there", async () => {
     await setUpWithSso();
     const me = await signedInAs(await signInWithSso({ ...dorothy, email_verified: false }));
-    expect(await workspaceSql("SELECT email_address FROM users WHERE id = ?", me.id)).toEqual([{ email_address: null }]);
+    expect(await workspaceSql("SELECT email_address, email_verified_at FROM users WHERE id = ?", me.id)).toEqual([{ email_address: null, email_verified_at: null }]);
     expect(await workspaceSql("SELECT email_address FROM identities")).toEqual([{ email_address: dorothy.email }]);
   });
 
@@ -732,7 +733,7 @@ describe("Sign in with SSO", () => {
     const administrator = await setUpWithSso({ linksVerifiedEmails: true });
     // Anyone with the join link can type a colleague's address before the colleague joins.
     await joinAsGrace();
-    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken", grace.emailAddress));
     expect(await count("identities")).toBe(0);
   });
 
@@ -743,7 +744,7 @@ describe("Sign in with SSO", () => {
       const changed = await api("/api/users/me/profile", { method: "PATCH", headers: as(member), body: JSON.stringify({ name: grace.name, emailAddress, bio: "", currentPassword: grace.password }) });
       expect(changed.status, await changed.clone().text()).toBe(200);
     }
-    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken", grace.emailAddress));
   });
 
   it("never links an administrator by email address, who connects one from their profile", async () => {
@@ -751,7 +752,7 @@ describe("Sign in with SSO", () => {
     const member = await joinWithInvitation(administrator);
     const promoted = await api(`/api/account/users/${member.user.id}`, { method: "PATCH", headers: as(administrator), body: JSON.stringify({ role: "administrator" }) });
     expect(promoted.status).toBe(200);
-    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken", grace.emailAddress));
     expect(await count("identities")).toBe(0);
   });
 

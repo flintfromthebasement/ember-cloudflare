@@ -157,10 +157,13 @@ export {
   NEW_DIRECT_PATH,
   pageAfterWelcome,
   PASSWORD_RESET_PATH,
+  PASSWORD_SIGN_IN_WAY,
   PROFILE_PATH,
   PUSH_SUBSCRIPTIONS_PATH,
   SEARCHES_PATH,
+  SIGN_IN_WAY_PARAM,
   signInReturnPathIn,
+  signInWithPasswordPath,
   SIGN_UP_PATH,
   threadPath,
   THREADS_PATH,
@@ -1644,7 +1647,7 @@ export const PASSWORD_RESET_LIMITED = "Too many tries. Please wait a few minutes
 export const PASSWORD_RESET_DONE = "Your password has been reset.";
 
 /** What the sign-in page says once a new password has been chosen by someone who signs in themselves. */
-export const PASSWORD_RESET_SIGN_IN = "Your password has been reset. Sign in with it.";
+export const PASSWORD_RESET_SIGN_IN = "Your password has been reset. Sign in with your new Ember password.";
 
 /**
  * A member of the Memberful site asking Ember to email them a code to sign in with, as the sign-in page
@@ -1698,7 +1701,15 @@ export interface PasswordSignIn {
    * connect a member's account there first (`MemberfulConnection`), as Sign in with Memberful names it.
    */
   returnTo?: string;
+  /**
+   * Whether to connect the Memberful account this browser just signed in to, whose email address is this
+   * one, as the page says it will while it asks for the password (`MEMBERFUL_SIGN_IN_PROBLEMS.taken`).
+   */
+  connectMemberful?: boolean;
 }
+
+/** How many minutes a browser keeps the Memberful account it just signed in to for a password to connect (`PasswordSignIn.connectMemberful`). */
+export const MEMBERFUL_MATCH_MINUTES = 10;
 
 /** Signing in with a sign-in link (`POST /api/session/transfers`): its id, which the link's address keeps out of every request's. */
 export interface LinkSignIn {
@@ -1861,10 +1872,12 @@ export const MEMBERFUL_SIGN_IN_PROBLEMS = {
   /**
    * Someone here has the Memberful account's email address already, which matches accounts only where a
    * code Ember emailed proved it the member's, and someone other than an administrator proved it theirs
-   * here too, by joining with a link emailed to it. Anyone else connects theirs themselves, as signing in
-   * with that password does while Memberful is members only.
+   * here too, by joining with a link emailed to it or resetting their password with a code emailed to it,
+   * or whoever they are while Memberful is members only.
+   * Their password then connects the two as it signs them in (`PasswordSignIn.connectMemberful`), so it's
+   * asked for once.
    */
-  taken: "Someone here has your Memberful email address already. If that's you, sign in with your password.",
+  taken: "Your Memberful email matches an account here. Enter your Ember password once to connect Memberful to it.",
   /** The Memberful account is connected to someone else here already. */
   claimed: "That Memberful account is connected to someone else here.",
   /** Your account is connected to another account at the Memberful site already. */
@@ -2250,6 +2263,11 @@ export const SCHEDULED_GONE = "That message isn't scheduled any more.";
  * scheduled, leaving no thread to send it in, so its room's composer lists it, where it can be deleted.
  */
 export const THREAD_DELETED = "Its thread's message has been deleted.";
+/**
+ * Why the room holds a message scheduled before a code emailed to its writer's address made the account
+ * theirs alone: someone else may have written it, so it's sent only once its writer says to.
+ */
+export const SCHEDULED_BEFORE_YOURS = "This was scheduled before you proved your email address. Send it or pick a new time if you wrote it, or delete it.";
 
 /** Whether a message shows in its room's timeline: every message but a reply that was sent only to its thread. */
 export const isInRoom = (message: Pick<Message, "parentId" | "alsoSent">) => message.parentId === undefined || message.alsoSent === true;

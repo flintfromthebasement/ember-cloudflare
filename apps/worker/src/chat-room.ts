@@ -19,6 +19,7 @@ import {
   ROOM_PROTOCOL,
   SCHEDULE_AHEAD_MS,
   SCHEDULE_TIME_REFUSED,
+  SCHEDULED_BEFORE_YOURS,
   SCHEDULED_GONE,
   THREAD_DELETED,
   TOO_MANY_SCHEDULED,
@@ -118,7 +119,7 @@ import { Hang, HANG_CHECK_MS, HANG_TAG } from "./hangs/room";
 import { base36, sortableId } from "./ids";
 import { pushesInChunks, sendPushes } from "./push/delivery";
 import { urlOf } from "./request-url";
-import { addressTag, EVERYONE, heldUpTooLong, REVOCATIONS_KEPT_MS, Revocations, sessionTag, type Revocation } from "./revocations";
+import { addressTag, claimTag, EVERYONE, heldUpTooLong, REVOCATIONS_KEPT_MS, Revocations, sessionTag, type Revocation } from "./revocations";
 import { RoomLog, type RoomEvent } from "./room-log";
 import { listed, ScheduledMessages, type KeptScheduled } from "./scheduled-messages";
 import { searchIndex } from "./search-index";
@@ -135,6 +136,8 @@ interface Attachment extends Viewing {
   roomId: RoomId;
   /** The revision of the room protocol its tab speaks, as its address said. Absent on sockets let in before the room asked. */
   protocol?: number;
+  /** When the Workspace let the socket in (`AUTHORIZED_AT_HEADER`). Absent on sockets let in before the room kept it. */
+  authorizedAt?: number;
   /** Set once the room has closed the socket for a revocation, which announced that it left. */
   revoked?: true;
   /** Set when a ban blocks the IP address the socket comes from: it can read, but not change anything. */
@@ -246,6 +249,8 @@ function aboutOf(frame: ClientFrame): Pick<Extract<ServerFrame, { type: "error" 
 const isSchedulable = (time: number, now = Date.now()) => time > now && time <= now + SCHEDULE_AHEAD_MS;
 /** Whether `ws`'s tab runs an app older than the room protocol. */
 const isOutdated = (ws: WebSocket) => ((ws.deserializeAttachment() as Attachment).protocol ?? 1) < ROOM_PROTOCOL;
+/** When the Workspace let `ws` in, as the room keeps it with what its tab schedules: long ago, for one that doesn't say. */
+const authorizedAtOf = (ws: WebSocket) => new Date((ws.deserializeAttachment() as Attachment).authorizedAt ?? 0).toISOString();
 
 /**
  * Whether `message` can still take the preview of its link that its sender's tab had once it had gone
@@ -604,6 +609,7 @@ export class ChatRoom extends DurableObject<Env> {
         roomId,
         visible,
         protocol,
+        authorizedAt,
         heardAt: Date.now(),
         host,
         ...(apart && { apart }),
@@ -980,9 +986,10 @@ export class ChatRoom extends DurableObject<Env> {
    * `threadId` names, only there, if it names one, but as a reply is posted, which goes to no bot. So
    * an app calls neither a webhook, @ember nor an agent, even in a direct message with one, where a
    * message needs no mention to. Answers the message, why the room keeps nothing of it, `MESSAGE_GONE`
-   * when it has no such thread, or null once the room has heard that they were taken out of it, that it
-   * was made private, for an app that reaches only open rooms, or that it was deleted, after the
-   * Workspace checked, as it turns away a socket then.
+   * when it has no such thread, or null once the room has heard that they were taken out of it, that
+   * their account became its address's owner's (`claimTag`), that it was made private, for an app that
+   * reaches only open rooms, or that it was deleted, after the Workspace checked, as it turns away a
+   * socket then.
    */
   async createOutsideMessage(roomId: RoomId, { user, tags, authorizedAt }: OutsideSender, markup: string, threadId?: string): Promise<Message | string | null> {
     return this.serially(async () => {
@@ -1395,7 +1402,7 @@ export class ChatRoom extends DurableObject<Env> {
         if (frame.parentId === undefined && (ws.deserializeAttachment() as Attachment).postsBlocked) {
           return this.send(ws, { type: "error", message: ADMINS_POST, clientMessageId: frame.clientMessageId, failed: frame.type });
         }
-        const refused = await this.schedule(store, user, frame);
+        const refused = await this.schedule(store, user, frame, authorizedAtOf(ws));
         if (refused !== null) return this.send(ws, { type: "error", message: refused, clientMessageId: frame.clientMessageId, failed: frame.type });
         return;
       }
@@ -1404,7 +1411,7 @@ export class ChatRoom extends DurableObject<Env> {
       case "scheduled.send":
       case "scheduled.delete": {
         if (frame.type === "scheduled.edit" && isOutdated(ws)) return this.send(ws, { type: "error", message: OUTDATED, scheduledId: frame.scheduledId, failed: frame.type });
-        const refused = await this.changeScheduled(store, user, frame);
+        const refused = await this.changeScheduled(store, user, frame, authorizedAtOf(ws));
         // Their tabs hear what they have scheduled now, whatever it came to, naming the message to the tab that
         // asked for an edit the room has made. A refusal comes last, so that nothing the tab hears after its
         // answer is taken for the answer to its next edit of the message.
@@ -1598,10 +1605,10 @@ export class ChatRoom extends DurableObject<Env> {
   /**
    * Keeps the message `frame` schedules, `user`'s, to send at its time, which is to come, while they have
    * fewer than `MAX_SCHEDULED_MESSAGES` scheduled here, telling their tabs here, and has the alarm come
-   * for it. Answers why the room keeps nothing of it, if it doesn't. A frame sent again keeps its message
-   * once.
+   * for it, from a tab the Workspace let in at `authorizedAt`. Answers why the room keeps nothing of it, if
+   * it doesn't. A frame sent again keeps its message once.
    */
-  private async schedule(store: MessageStore, user: User, frame: Extract<ClientFrame, { type: "message.schedule" }>): Promise<string | null> {
+  private async schedule(store: MessageStore, user: User, frame: Extract<ClientFrame, { type: "message.schedule" }>, authorizedAt: string): Promise<string | null> {
     const sendAt = Date.parse(frame.sendAt);
     if (!isSchedulable(sendAt)) return SCHEDULE_TIME_REFUSED;
     const scheduled = this.scheduledFor(store.roomId);
@@ -1612,7 +1619,15 @@ export class ChatRoom extends DurableObject<Env> {
       const body = await this.prepare(frame.body);
       if (typeof body === "string") return body;
       const { clientMessageId, parentId, alsoSend } = frame;
-      const message = { id: crypto.randomUUID(), creatorId: user.id, clientMessageId, body: body.html, sendAt: frame.sendAt, ...(parentId !== undefined && { parentId, alsoSend: alsoSend === true }) };
+      const message = {
+        id: crypto.randomUUID(),
+        creatorId: user.id,
+        clientMessageId,
+        body: body.html,
+        sendAt: frame.sendAt,
+        authorizedAt,
+        ...(parentId !== undefined && { parentId, alsoSend: alsoSend === true }),
+      };
       await scheduled.keep(message, new Date().toISOString());
       await this.wakeInTurnAt(store.roomId, sendAt);
     }
@@ -1620,11 +1635,15 @@ export class ChatRoom extends DurableObject<Env> {
     return null;
   }
 
-  /** Edits, moves, sends or deletes the scheduled message `frame` names, if it's `user`'s, and answers why nothing changed, if nothing did. */
+  /**
+   * Edits, moves, sends or deletes the scheduled message `frame` names, if it's `user`'s, from a tab the
+   * Workspace let in at `authorizedAt`, and answers why nothing changed, if nothing did.
+   */
   private async changeScheduled(
     store: MessageStore,
     user: User,
     frame: Extract<ClientFrame, { type: "scheduled.edit" | "scheduled.reschedule" | "scheduled.send" | "scheduled.delete" }>,
+    authorizedAt: string,
   ): Promise<string | null> {
     const scheduled = this.scheduledFor(store.roomId);
     const message = await scheduled.find(frame.scheduledId);
@@ -1633,13 +1652,13 @@ export class ChatRoom extends DurableObject<Env> {
       case "scheduled.edit": {
         const body = await this.prepare(frame.body);
         if (typeof body === "string") return body;
-        await scheduled.edit(message.id, body.html);
+        await scheduled.edit(message.id, body.html, authorizedAt);
         return null;
       }
       case "scheduled.reschedule": {
         const sendAt = Date.parse(frame.sendAt);
         if (!isSchedulable(sendAt)) return SCHEDULE_TIME_REFUSED;
-        await scheduled.move(message.id, frame.sendAt);
+        await scheduled.move(message.id, frame.sendAt, authorizedAt);
         await this.wakeInTurnAt(store.roomId, sendAt);
         return null;
       }
@@ -1681,7 +1700,7 @@ export class ChatRoom extends DurableObject<Env> {
       try {
         // Asked first, for each, as the room's turn waits on nobody, and checked in its turn against revocations since.
         const authorizedAt = Date.now();
-        const writer = await workspace(this.env).scheduledWriter(roomId, message.creatorId);
+        const writer = await workspace(this.env).scheduledWriter(roomId, message.creatorId, message.authorizedAt);
         await this.serially(() => this.sendDue(roomId, message, writer, authorizedAt));
         writers.add(message.creatorId);
       } catch (error) {
@@ -1699,17 +1718,24 @@ export class ChatRoom extends DurableObject<Env> {
   /**
    * Sends `due`, a scheduled message that was due, as `writer`'s, whom the Workspace had in the room at
    * `authorizedAt`, unless it's been moved, sent or deleted since, as from its writer's tab. Forgets it once
-   * its writer isn't in the room: the Workspace had them in it no longer, or they've lost access since. The
-   * Workspace's word, held up too long to trust, as by a busy room, is asked for again later, as when the
-   * Workspace couldn't be asked, rather than taken as its writer gone.
+   * its writer isn't in the room: the Workspace had them in it no longer, or they've lost access since. Keeps
+   * one from before their account was theirs alone for them to send, as someone else may have written it,
+   * and leaves one changed from another tab since the Workspace was asked for the alarm to ask about again,
+   * as it does one whose writer's account became theirs alone since (`claimTag`). The Workspace's word, held
+   * up too long to trust, as by a busy room, is asked for again later, as when the Workspace couldn't be
+   * asked, rather than taken as its writer gone.
    */
-  private async sendDue(roomId: RoomId, due: KeptScheduled, writer: User | null, authorizedAt: number): Promise<void> {
+  private async sendDue(roomId: RoomId, due: KeptScheduled, writer: User | "claimed since" | null, authorizedAt: number): Promise<void> {
     if (await this.isDeleted()) return;
     const scheduled = this.scheduledFor(roomId);
     const message = await scheduled.find(due.id);
     if (!message || message.failure !== undefined || message.sendAt > new Date().toISOString()) return;
     if (heldUpTooLong(authorizedAt)) throw new Error("The Workspace's word on who's in the room was held up too long to trust");
-    if (!writer || (await this.revocationsFor(roomId).refuse([message.creatorId], authorizedAt))) return scheduled.remove(message.id);
+    const revocations = this.revocationsFor(roomId);
+    if (!writer || (await revocations.refuse([message.creatorId], authorizedAt))) return scheduled.remove(message.id);
+    if (message.authorizedAt !== due.authorizedAt) return;
+    if (writer === "claimed since") return scheduled.fail(message.id, SCHEDULED_BEFORE_YOURS);
+    if (await revocations.refuse([claimTag(message.creatorId)], authorizedAt)) return;
     await this.sendScheduled(this.storeFor(roomId), writer, message);
   }
 

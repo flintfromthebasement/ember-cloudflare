@@ -9,10 +9,9 @@ artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 directories:
   output: release
   buildResources: build
-# Nothing is published from here, so no package carries the feed an updater reads, nor updates itself:
-# the Desktop workflow gives main's signed Mac app Ember's downloads to update from as it packages it,
-# and publishes it there itself (README.md#publishing-the-mac-app). Left unset, electron-builder would
-# guess at GitHub releases whenever a GitHub token is about.
+# Only the Desktop workflow sets an installation feed, on main's signed Mac app. Packaged betas
+# without one still check the published version (src/app-updates.ts). Left unset, electron-builder
+# would guess at GitHub releases whenever a GitHub token is about.
 publish: null
 files:
   - dist/**

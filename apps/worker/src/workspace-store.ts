@@ -89,7 +89,7 @@ import { SPECIAL_MENTIONS, type SpecialMention } from "@ember/richtext";
 import { statement, type Db, type Statement } from "./db";
 import type { StoredPicture } from "./files/pictures";
 import { INVITATION_TTL_SECONDS, invitationPayload, messagePayload, type PushPayload } from "./push/payload";
-import { ADDRESS_TAG_PREFIX, EVERYONE, OPEN_ROOMS_ONLY, SESSION_TAG_PREFIX, taggedAddress, type Revocation } from "./revocations";
+import { ADDRESS_TAG_PREFIX, CLAIM_TAG_PREFIX, CONNECTION_TAG_PREFIX, EVERYONE, OPEN_ROOMS_ONLY, SESSION_TAG_PREFIX, taggedAddress, type Revocation } from "./revocations";
 import type { HangChange, PushedMessage, RoomEvent } from "./room-log";
 import { readersOf, type RoomReaders } from "./search-words";
 
@@ -426,14 +426,19 @@ export interface AssistantPicks {
   model: string | null;
 }
 
-/** Someone who signs in with a Memberful account, which no account here is linked to yet. */
+/** Which kind of email an address's hourly request count is for, each counted apart from the others. */
+export type EmailRequestKind = "join" | "password_reset" | "memberful_code" | "memberful_connection_code";
+
+/** Someone who signs in with an account elsewhere, which no account here is linked to yet. */
 export interface NewLinkedPerson {
   id: UserId;
   name: string;
   /** The username they start with, or null for none. */
   username: string | null;
-  /** Their Memberful account's email address, or null for one Ember can't keep. */
+  /** Their account's email address, or null for one Ember can't keep. */
   emailAddress: string | null;
+  /** Whether the address was proven theirs, by the provider or a code Ember emailed to it. */
+  emailVerified?: boolean;
 }
 
 /**
@@ -541,6 +546,7 @@ export interface SavedPasswordReset {
   codeDigest: string;
   emailAddress: string;
   passwordDigest: string;
+  countedSince: string;
   createdAt: string;
   expiresAt: string;
 }
@@ -553,6 +559,7 @@ export interface SavedMemberfulCode {
   emailAddress: string;
   codeDigest: string;
   site: string;
+  countedSince: string;
   createdAt: string;
   expiresAt: string;
 }
@@ -1148,34 +1155,42 @@ const SPEND_EMAIL_LINKS = `DELETE FROM email_links WHERE kind IN (${INVITATION},
 const FORGET_EXPIRED_EMAIL_DOMAIN_LINKS = `DELETE FROM email_links WHERE kind = ${EMAIL_DOMAIN} AND expires_at <= ?1`;
 
 /** Forgets the counts of the times addresses were asked for whose hour began at ?1 or before. */
-const FORGET_EMAIL_LINK_REQUESTS = `DELETE FROM email_link_requests WHERE counted_since <= ?1`;
+const FORGET_EMAIL_REQUEST_BUCKETS = `DELETE FROM email_request_buckets WHERE counted_since <= ?1`;
 
 /**
- * Counts a time the address ?1 was asked for, at ?2, answering how many it's had in the hour its count
- * is of, which starts again at ?2 once it began at ?3 or before, and when that hour began.
+ * Counts a time the address ?2 was asked for under kind ?1, at ?3, answering how many it's had in the
+ * hour its count is of, which starts again at ?3 once it began at ?4 or before, and when that hour began.
  */
-const COUNT_EMAIL_LINK_REQUEST = `INSERT INTO email_link_requests (email_address, counted_since, count) VALUES (lower(?1), ?2, 1)
-  ON CONFLICT (email_address) DO UPDATE SET
-    counted_since = CASE WHEN email_link_requests.counted_since > ?3 THEN email_link_requests.counted_since ELSE excluded.counted_since END,
-    count = CASE WHEN email_link_requests.counted_since > ?3 THEN email_link_requests.count + 1 ELSE 1 END
+const COUNT_EMAIL_REQUEST = `INSERT INTO email_request_buckets (kind, email_address, counted_since, count) VALUES (?1, lower(?2), ?3, 1)
+  ON CONFLICT (kind, email_address) DO UPDATE SET
+    counted_since = CASE WHEN email_request_buckets.counted_since > ?4 THEN email_request_buckets.counted_since ELSE excluded.counted_since END,
+    count = CASE WHEN email_request_buckets.counted_since > ?4 THEN email_request_buckets.count + 1 ELSE 1 END
   RETURNING count, counted_since`;
 
-/** How many times the address ?1 has been counted in the hour its count is of, if that hour began after ?2. */
-const EMAIL_LINK_REQUESTS_OF = `SELECT count FROM email_link_requests WHERE email_address = lower(?1) AND counted_since > ?2`;
+/** How many times the address ?2 has been counted under kind ?1 in the hour its count is of, if that hour began after ?3. */
+const EMAIL_REQUESTS_OF = `SELECT count FROM email_request_buckets WHERE kind = ?1 AND email_address = lower(?2) AND counted_since > ?3`;
 
-/** Takes back a time the address ?1 was counted in the hour that began at ?2, while its count is of that hour still. */
-const UNCOUNT_EMAIL_LINK_REQUEST = `UPDATE email_link_requests SET count = count - 1 WHERE email_address = lower(?1) AND counted_since = ?2 AND count > 0`;
+/** Takes back a time the address ?2 was counted under kind ?1 in the hour that began at ?3, while its count is of that hour still. */
+const UNCOUNT_EMAIL_REQUEST = `UPDATE email_request_buckets SET count = count - 1 WHERE kind = ?1 AND email_address = lower(?2) AND counted_since = ?3 AND count > 0`;
+
+/**
+ * Run just before deleting the matching code in the same batch. A replaced or spent code matches
+ * nothing, and a code from an earlier hour (or with no recorded hour) can't free a place now.
+ */
+const refundCode = (kind: Exclude<EmailRequestKind, "join">, source: string) =>
+  `UPDATE email_request_buckets SET count = count - 1 WHERE kind = '${kind}' AND count > 0
+    AND (email_address, counted_since) = (SELECT lower(email_address), counted_since FROM ${source})`;
 
 /**
  * A change that leaves what's stored as it was, for the batch of a lookup whose answer mustn't say, by
  * how soon it comes, whether it found anything to change: a Durable Object keeps its answers back until
  * what it wrote is stored for good, and D1 takes longer over a batch that writes, so a lookup that wrote
- * only for some addresses would answer those later. It counts a time nobody was asked for, under a name
- * no address is counted under, since they're counted in lowercase, and forgets it.
+ * only for some addresses would answer those later. It counts a time nobody was asked for, under a kind
+ * and name no address is counted under, since they're counted in lowercase, and forgets it.
  */
 const passingChange = (): Statement[] => [
-  statement(`INSERT OR REPLACE INTO email_link_requests (email_address, counted_since, count) VALUES ('Nobody', '', 0)`),
-  statement(`DELETE FROM email_link_requests WHERE email_address = 'Nobody'`),
+  statement(`INSERT OR REPLACE INTO email_request_buckets (kind, email_address, counted_since, count) VALUES ('Nobody', 'Nobody', '', 0)`),
+  statement(`DELETE FROM email_request_buckets WHERE kind = 'Nobody' AND email_address = 'Nobody'`),
 ];
 
 /**
@@ -1183,10 +1198,12 @@ const passingChange = (): Statement[] => [
  * they had, for the address ?3 and the password whose digest is ?4, made at ?5 and working until ?6, and
  * not tried yet—only while they are still active with that address and password.
  */
-const SAVE_PASSWORD_RESET = `INSERT INTO password_resets (user_id, code_digest, email_address, password_digest, created_at, expires_at)
-  SELECT id, ?2, ?3, ?4, ?5, ?6 FROM users WHERE id = ?1 AND status = ${ACTIVE} AND email_address = ?3 AND password_digest = ?4
+const SAVE_PASSWORD_RESET = `INSERT INTO password_resets (user_id, code_digest, email_address, password_digest, created_at, expires_at, counted_since)
+  SELECT id, ?2, ?3, ?4, ?5, ?6, ?7 FROM users WHERE id = ?1 AND status = ${ACTIVE} AND email_address = ?3 AND password_digest = ?4
   ON CONFLICT (user_id) DO UPDATE SET code_digest = excluded.code_digest, email_address = excluded.email_address, password_digest = excluded.password_digest,
-    created_at = excluded.created_at, expires_at = excluded.expires_at, attempts = 0`;
+    created_at = excluded.created_at, expires_at = excluded.expires_at, counted_since = excluded.counted_since, attempts = 0`;
+
+const REFUND_PASSWORD_RESET = refundCode("password_reset", "password_resets WHERE user_id = ?1 AND code_digest = ?2");
 
 /** Deletes the codes to reset a password that stopped working at ?1 or before, which nobody used. */
 const FORGET_EXPIRED_PASSWORD_RESETS = `DELETE FROM password_resets WHERE expires_at <= ?1`;
@@ -1226,8 +1243,9 @@ const PASSWORD_RESET_HOLDER_LOWER = `SELECT user_id, email_address FROM password
  * member of the site ?3 who has it, made at ?4 and working until ?5, in place of any the address had, and
  * not tried yet. The address is kept in lowercase, so that its case keeps no code of its own.
  */
-const SAVE_MEMBERFUL_CODE = `INSERT INTO memberful_codes (email_address, code_digest, site, created_at, expires_at) VALUES (lower(?1), ?2, ?3, ?4, ?5)
-  ON CONFLICT (email_address) DO UPDATE SET code_digest = excluded.code_digest, site = excluded.site, created_at = excluded.created_at, expires_at = excluded.expires_at, attempts = 0`;
+const SAVE_MEMBERFUL_CODE = `INSERT INTO memberful_codes (email_address, code_digest, site, created_at, expires_at, counted_since) VALUES (lower(?1), ?2, ?3, ?4, ?5, ?6)
+  ON CONFLICT (email_address) DO UPDATE SET code_digest = excluded.code_digest, site = excluded.site,
+    created_at = excluded.created_at, expires_at = excluded.expires_at, counted_since = excluded.counted_since, attempts = 0`;
 
 /** Deletes the codes to sign in with Memberful that stopped working at ?1 or before, which nobody used. */
 const FORGET_EXPIRED_MEMBERFUL_CODES = `DELETE FROM memberful_codes WHERE expires_at <= ?1`;
@@ -1236,7 +1254,9 @@ const FORGET_EXPIRED_MEMBERFUL_CODES = `DELETE FROM memberful_codes WHERE expire
 const TRY_MEMBERFUL_CODE = `UPDATE memberful_codes SET attempts = attempts + 1 WHERE email_address = lower(?1) AND expires_at > ?2 AND attempts < ?3 RETURNING code_digest, site`;
 
 /** Spends that code, if its digest is ?3, answering it if it did. */
-const SPEND_MEMBERFUL_CODE = `DELETE FROM memberful_codes WHERE email_address = lower(?1) AND expires_at > ?2 AND code_digest = ?3 RETURNING code_digest`;
+const MEMBERFUL_CODE_TO_SPEND = "memberful_codes WHERE email_address = lower(?1) AND expires_at > ?2 AND code_digest = ?3";
+const REFUND_MEMBERFUL_CODE = refundCode("memberful_code", MEMBERFUL_CODE_TO_SPEND);
+const SPEND_MEMBERFUL_CODE = `DELETE FROM ${MEMBERFUL_CODE_TO_SPEND} RETURNING code_digest`;
 
 /** The active person whose email address is exactly ?, and their password's digest, unless they have no password. */
 const PASSWORD_FOR = `SELECT id, password_digest FROM users WHERE email_address = ? AND status = ${ACTIVE} AND password_digest <> ''`;
@@ -1363,10 +1383,10 @@ const CONNECT_IDENTITY = `INSERT INTO identities (issuer, subject, user_id, chec
  * not tried yet, if they can connect one and their password's digest is still ?2, or "" without one, as it
  * was checked. The address is kept in lowercase, as a code to sign in with's is.
  */
-const SAVE_MEMBERFUL_CONNECTION_CODE = `INSERT INTO memberful_connection_codes (user_id, password_digest, email_address, code_digest, site, created_at, expires_at)
-  SELECT id, ?2, lower(?3), ?4, ?5, ?6, ?7 FROM users WHERE id = ?1 AND ${CONNECTABLE} AND coalesce(password_digest, '') = ?2
+const SAVE_MEMBERFUL_CONNECTION_CODE = `INSERT INTO memberful_connection_codes (user_id, password_digest, email_address, code_digest, site, created_at, expires_at, counted_since)
+  SELECT id, ?2, lower(?3), ?4, ?5, ?6, ?7, ?8 FROM users WHERE id = ?1 AND ${CONNECTABLE} AND coalesce(password_digest, '') = ?2
   ON CONFLICT (user_id) DO UPDATE SET password_digest = excluded.password_digest, email_address = excluded.email_address, code_digest = excluded.code_digest,
-    site = excluded.site, created_at = excluded.created_at, expires_at = excluded.expires_at, attempts = 0`;
+    site = excluded.site, created_at = excluded.created_at, expires_at = excluded.expires_at, counted_since = excluded.counted_since, attempts = 0`;
 
 /** Deletes the codes to connect a Memberful account that stopped working at ?1 or before, which nobody used. */
 const FORGET_EXPIRED_MEMBERFUL_CONNECTION_CODES = `DELETE FROM memberful_connection_codes WHERE expires_at <= ?1`;
@@ -1380,24 +1400,45 @@ const TRY_MEMBERFUL_CONNECTION_CODE = `UPDATE memberful_connection_codes SET att
   WHERE user_id = ?1 AND email_address = lower(?2) AND expires_at > ?3 AND attempts < ?4 RETURNING code_digest, site, password_digest`;
 
 /** Spends the person ?1's code to connect a Memberful account, while it works at ?2, if its digest is ?3, answering it if it did. */
-const SPEND_MEMBERFUL_CONNECTION_CODE = `DELETE FROM memberful_connection_codes WHERE user_id = ?1 AND expires_at > ?2 AND code_digest = ?3 RETURNING code_digest`;
+const CONNECTION_CODE_TO_SPEND = "memberful_connection_codes WHERE user_id = ?1 AND expires_at > ?2 AND code_digest = ?3";
+const REFUND_MEMBERFUL_CONNECTION_CODE = refundCode("memberful_connection_code", CONNECTION_CODE_TO_SPEND);
+const SPEND_MEMBERFUL_CONNECTION_CODE = `DELETE FROM ${CONNECTION_CODE_TO_SPEND} RETURNING code_digest`;
+
+/**
+ * Whether the address `address` is enough to say whose account one at `issuer` is: only one person has it,
+ * whatever its case, who can have one connected and isn't connected to another account there.
+ */
+const linkableByEmail = (address: string, issuer: string) => `lower(users.email_address) = lower(${address}) AND ${CONNECTABLE}
+    AND (SELECT count(*) FROM users AS same WHERE lower(same.email_address) = lower(${address})) = 1
+    AND NOT EXISTS (SELECT 1 FROM identities WHERE identities.user_id = users.id AND identities.issuer = ${issuer})`;
 
 /**
  * Links the account at issuer ?1 with subject ?2, signed in with by way of ?8, its membership read at ?3,
- * named ?5 with the email address ?6, at ?4, to whoever here has the address ?7, whatever its case, if
- * only one person does, and they can have one connected and aren't connected to another account there:
- * what signing in for the first time does with an address the single sign-on provider verified, while
+ * named ?5 with the email address ?6, at ?4, to whoever here has the address ?7, if it can be
+ * (`linkableByEmail`) and `whom` holds of them.
+ */
+const linkingByEmail = (whom: string) => `INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address, via)
+  SELECT ?1, ?2, users.id, ?3, ?4, ?4, ?5, ?6, ?8 FROM users WHERE ${linkableByEmail("?7", "?1")} AND ${whom}
+  RETURNING user_id`;
+
+/**
+ * What signing in for the first time does with an address the single sign-on provider verified, while
  * it's set to, or one a code Ember emailed proved the Memberful member's. Only someone who proved the
  * address is theirs here too, by joining with a link emailed to it, and hasn't changed it since, is
  * linked by it, so that nobody can claim a colleague's address ahead of them, and never an
  * administrator, who connects one from their profile, with their password.
  */
-const LINK_VERIFIED_EMAIL = `INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address, via)
-  SELECT ?1, ?2, users.id, ?3, ?4, ?4, ?5, ?6, ?8 FROM users WHERE lower(users.email_address) = lower(?7) AND ${CONNECTABLE}
-    AND users.email_verified_at IS NOT NULL AND users.role <> ${ADMINISTRATOR}
-    AND (SELECT count(*) FROM users AS same WHERE lower(same.email_address) = lower(?7)) = 1
-    AND NOT EXISTS (SELECT 1 FROM identities WHERE identities.user_id = users.id AND identities.issuer = ?1)
-  RETURNING user_id`;
+const LINK_VERIFIED_EMAIL = linkingByEmail(`users.email_verified_at IS NOT NULL AND users.role <> ${ADMINISTRATOR}`);
+
+/**
+ * The same for a code Ember emailed while Memberful is members only, when it's how everyone signs in:
+ * it links administrators too, whose password a code emailed to the same address resets anyway, and
+ * whoever `UNPROVEN_HOLDER` found, once their account is the address's owner's (`claimAccount`).
+ */
+const LINK_CODE_EMAIL = linkingByEmail(`(users.email_verified_at IS NOT NULL OR users.role = ${ADMINISTRATOR})`);
+
+/** Whoever has the address ?1, if an account at issuer ?2 can be linked by it (`linkableByEmail`), who never proved it theirs, unless they're an administrator. */
+const UNPROVEN_HOLDER = `SELECT users.id FROM users WHERE ${linkableByEmail("?1", "?2")} AND users.email_verified_at IS NULL AND users.role <> ${ADMINISTRATOR}`;
 
 /**
  * Keeps the groups ?3, as JSON or null for none known, that the account at issuer ?1 with subject ?2 is
@@ -2717,6 +2758,30 @@ const QUEUE_PERSON_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag,
 const QUEUE_OTHER_SESSION_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
   SELECT memberships.room_id, ? || sessions.id, ?, ? FROM sessions JOIN memberships ON memberships.user_id = sessions.user_id
   WHERE sessions.user_id = ? AND sessions.id <> ? RETURNING id`;
+
+/**
+ * Queues turning away, in every room someone's in, what the Workspace let through as them before their
+ * account became its address's owner's (`claimTag`), answering a row for each room.
+ */
+const QUEUE_CLAIM_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
+  SELECT room_id, ? || user_id, ?, ? FROM memberships WHERE user_id = ? RETURNING id`;
+
+/**
+ * Queues turning away, in every room its person is in, what the AI app of a connection was let send
+ * there (`connectionTag`), answering a row for each room.
+ */
+export const QUEUE_CONNECTION_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
+  SELECT memberships.room_id, ? || outside_connections.id, ?, ? FROM outside_connections JOIN memberships ON memberships.user_id = outside_connections.user_id
+  WHERE outside_connections.id = ? RETURNING id`;
+
+/** The same for every AI app connected as someone, answering a row for each in each room. */
+export const QUEUE_PERSON_CONNECTION_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
+  SELECT memberships.room_id, ? || outside_connections.id, ?, ? FROM outside_connections JOIN memberships ON memberships.user_id = outside_connections.user_id
+  WHERE outside_connections.user_id = ? RETURNING id`;
+
+/** The same for every AI app connected as anyone, by the one tag they share (`EVERY_CONNECTION`), answering a row for each room. */
+export const QUEUE_EVERY_CONNECTION_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
+  SELECT DISTINCT room_id, ?, ?, ? FROM memberships WHERE user_id IN (SELECT user_id FROM outside_connections) RETURNING id`;
 
 /** Revocations due by a time, those due longest first, up to a number of them. */
 export const DUE_REVOCATIONS = `SELECT id, room_id AS roomId, tag, code FROM pending_revocations WHERE due_at <= ? ORDER BY due_at, id LIMIT ?`;
@@ -5016,11 +5081,12 @@ export class WorkspaceStore {
   ): Promise<DirectRoom[]> {
     const results = await this.db.batch([
       statement(
-        `INSERT INTO users (id, name, username, email_address, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO users (id, name, username, email_address, email_verified_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
         person.id,
         person.name,
         person.username,
         person.emailAddress,
+        person.emailVerified && person.emailAddress !== null ? now : null,
         now,
         now,
       ),
@@ -5151,12 +5217,61 @@ export class WorkspaceStore {
    * Links `account`, at the single sign-on provider or the Memberful site, as `via` says, to whoever here
    * has `emailAddress`, which the provider says it verified, or a code Ember emailed proved the member's,
    * whatever its case, its membership read at `checkedAt`: only if one person does, who can have an
-   * account connected and isn't connected to another there. Answers whom it linked it to.
+   * account connected and isn't connected to another there, and who proved the address theirs too, or,
+   * when it's `byCodeAlone`, is an administrator. Answers whom it linked it to.
    */
-  async linkVerifiedEmail(account: LinkedAccount, via: "memberful" | "sso", emailAddress: string, checkedAt: number, now: string): Promise<UserId | null> {
+  async linkVerifiedEmail(account: LinkedAccount, via: "memberful" | "sso", emailAddress: string, checkedAt: number, now: string, byCodeAlone: boolean): Promise<UserId | null> {
     const { issuer, subject, name, emailAddress: shown } = account;
-    const [row] = await this.db.all<{ user_id: UserId }>(LINK_VERIFIED_EMAIL, issuer, subject, checkedAt, now, name, shown, emailAddress, via);
+    const link = byCodeAlone ? LINK_CODE_EMAIL : LINK_VERIFIED_EMAIL;
+    const [row] = await this.db.all<{ user_id: UserId }>(link, issuer, subject, checkedAt, now, name, shown, emailAddress, via);
     return row?.user_id ?? null;
+  }
+
+  /** Whoever has `emailAddress` without having proved it theirs, whom an account at `issuer` could be linked to by it, or null for nobody, or an administrator. */
+  async unprovenHolder(emailAddress: string, issuer: string): Promise<UserId | null> {
+    const [row] = await this.db.all<{ id: UserId }>(UNPROVEN_HOLDER, emailAddress, issuer);
+    return row?.id ?? null;
+  }
+
+  /**
+   * Makes the account of `userId`, who never proved its email address theirs, the address's owner's, who
+   * just has: marks the address verified at `now` and ends every way in that whoever typed it had, as
+   * they may have been someone else. That's its password, its sessions, whose sockets it queues closing
+   * with `code` in every room they're in, due at `dueAt`, the accounts elsewhere it's connected to, the
+   * sign-ins they made, or were making, to apps, and the AI apps connected as them, with their push
+   * subscriptions. What they scheduled in rooms waits for the owner to send it (`claimedSince`), and it
+   * queues having each room turn away what was let through as them before (`claimTag`) too. Answers
+   * whether it queued any.
+   */
+  async claimAccount(userId: UserId, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
+    const [queued] = await this.db.batch([
+      // In every room they're in, so there's one wherever there's a socket to close.
+      statement(QUEUE_CLAIM_REVOCATIONS, CLAIM_TAG_PREFIX, code, dueAt, userId),
+      // Before their sessions go, which it finds their sockets by.
+      statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
+      statement(`UPDATE users SET password_digest = NULL, email_verified_at = ?1, claimed_at = ?1, updated_at = ?1 WHERE id = ?2`, now, userId),
+      statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
+      statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
+      statement(`DELETE FROM identities WHERE user_id = ?`, userId),
+      statement(`DELETE FROM pending_identities WHERE user_id = ?`, userId),
+      statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?`, userId),
+      statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
+      statement(`DELETE FROM app_sign_ins WHERE user_id = ?`, userId),
+      statement(`DELETE FROM own_app_sign_ins WHERE user_id = ?`, userId),
+      statement(`DELETE FROM outside_spent_tokens WHERE connection_id IN (SELECT id FROM outside_connections WHERE user_id = ?)`, userId),
+      statement(`DELETE FROM outside_connections WHERE user_id = ?`, userId),
+    ]);
+    return queued!.length > 0;
+  }
+
+  /** Keeps that the account of `userId` became its address's owner's at `time` (`claimAccount`). */
+  async keepClaimedAt(userId: UserId, time: string): Promise<void> {
+    await this.db.run(`UPDATE users SET claimed_at = ? WHERE id = ?`, time, userId);
+  }
+
+  /** Whether the account of `userId` became its address's owner's at `time` or after it (`claimAccount`). */
+  async claimedSince(userId: UserId, time: string): Promise<boolean> {
+    return (await this.db.all(`SELECT 1 FROM users WHERE id = ? AND claimed_at >= ?`, userId, time)).length > 0;
   }
 
   /** The people with sessions a back-channel logout from `issuer` ends (`endLoggedOutSessions`), as it names them. */
@@ -5357,9 +5472,9 @@ export class WorkspaceStore {
     const [row] = await this.db.all<{ people: number; administrator: number; verified: number; connectable: number; connected: number }>(UNLINKABLE_EMAIL, emailAddress, issuer);
     if (!row || row.people === 0) return null;
     if (row.people > 1) return "several people have it";
-    if (row.administrator) return "an administrator has it";
     if (!row.connectable) return "its account can't have one connected";
     if (row.connected) return "its account is connected to another there";
+    if (row.administrator) return "an administrator has it";
     if (!row.verified) return "its account never proved it theirs";
     return "nothing kept it from linking";
   }
@@ -5426,26 +5541,25 @@ export class WorkspaceStore {
   }
 
   /**
-   * Counts a time someone asked Ember to email `emailAddress`, whatever its case, at `now`: a link to join
-   * with it at the email domains, or a code to reset its password or sign in with Memberful. Answers how
-   * many times it's been asked for in the hour its count is of, and when that hour began, which starts
-   * again once `since` is past, when the counts whose hour is over are forgotten.
+   * Counts a time someone asked Ember to email `emailAddress`, whatever its case, for `kind`, at `now`.
+   * Answers how many times it's been asked for that kind in the hour its count is of, and when that hour
+   * began, which starts again once `since` is past, when the counts whose hour is over are forgotten.
    */
-  async countEmailRequest(emailAddress: string, now: string, since: string): Promise<{ count: number; countedSince: string }> {
-    const [, counted] = await this.db.batch([statement(FORGET_EMAIL_LINK_REQUESTS, since), statement(COUNT_EMAIL_LINK_REQUEST, emailAddress, now, since)]);
+  async countEmailRequest(kind: EmailRequestKind, emailAddress: string, now: string, since: string): Promise<{ count: number; countedSince: string }> {
+    const [, counted] = await this.db.batch([statement(FORGET_EMAIL_REQUEST_BUCKETS, since), statement(COUNT_EMAIL_REQUEST, kind, emailAddress, now, since)]);
     const [row] = counted as Array<{ count: number; counted_since: string }>;
     return { count: row!.count, countedSince: row!.counted_since };
   }
 
-  /** How many times `countEmailRequest` has counted `emailAddress` in the hour its count is of, if that hour began after `since`, and else 0. */
-  async emailRequestsOf(emailAddress: string, since: string): Promise<number> {
-    const [row] = await this.db.all<{ count: number }>(EMAIL_LINK_REQUESTS_OF, emailAddress, since);
+  /** How many times `countEmailRequest` has counted `emailAddress` for `kind` in the hour its count is of, if that hour began after `since`, and else 0. */
+  async emailRequestsOf(kind: EmailRequestKind, emailAddress: string, since: string): Promise<number> {
+    const [row] = await this.db.all<{ count: number }>(EMAIL_REQUESTS_OF, kind, emailAddress, since);
     return row?.count ?? 0;
   }
 
-  /** Takes back a time `countEmailRequest` counted `emailAddress` in the hour that began at `countedSince`, unless its count has started again since. */
-  async uncountEmailRequest(emailAddress: string, countedSince: string): Promise<void> {
-    await this.db.run(UNCOUNT_EMAIL_LINK_REQUEST, emailAddress, countedSince);
+  /** Takes back a time `countEmailRequest` counted `emailAddress` for `kind` in the hour that began at `countedSince`, unless its count has started again since. */
+  async uncountEmailRequest(kind: EmailRequestKind, emailAddress: string, countedSince: string): Promise<void> {
+    await this.db.run(UNCOUNT_EMAIL_REQUEST, kind, emailAddress, countedSince);
   }
 
   /**
@@ -5463,10 +5577,10 @@ export class WorkspaceStore {
    * deleting in the same batch the codes that stopped working by the time it was made, which nobody
    * used, so that those don't pile up.
    */
-  async savePasswordReset({ userId, codeDigest, emailAddress, passwordDigest, createdAt, expiresAt }: SavedPasswordReset): Promise<void> {
+  async savePasswordReset({ userId, codeDigest, emailAddress, passwordDigest, createdAt, expiresAt, countedSince }: SavedPasswordReset): Promise<void> {
     await this.db.batch([
       statement(FORGET_EXPIRED_PASSWORD_RESETS, createdAt),
-      statement(SAVE_PASSWORD_RESET, userId, codeDigest, emailAddress, passwordDigest, createdAt, expiresAt),
+      statement(SAVE_PASSWORD_RESET, userId, codeDigest, emailAddress, passwordDigest, createdAt, expiresAt, countedSince),
     ]);
   }
 
@@ -5507,8 +5621,8 @@ export class WorkspaceStore {
    * deleting in the same batch the codes that stopped working by the time it was made, which nobody used,
    * so that those don't pile up.
    */
-  async saveMemberfulCode({ emailAddress, codeDigest, site, createdAt, expiresAt }: SavedMemberfulCode): Promise<void> {
-    await this.db.batch([statement(FORGET_EXPIRED_MEMBERFUL_CODES, createdAt), statement(SAVE_MEMBERFUL_CODE, emailAddress, codeDigest, site, createdAt, expiresAt)]);
+  async saveMemberfulCode({ emailAddress, codeDigest, site, createdAt, expiresAt, countedSince }: SavedMemberfulCode): Promise<void> {
+    await this.db.batch([statement(FORGET_EXPIRED_MEMBERFUL_CODES, createdAt), statement(SAVE_MEMBERFUL_CODE, emailAddress, codeDigest, site, createdAt, expiresAt, countedSince)]);
   }
 
   /**
@@ -5525,7 +5639,11 @@ export class WorkspaceStore {
 
   /** Spends the code to sign in with Memberful whose digest is `codeDigest`, while it works for `emailAddress` at `now`, answering whether it did. */
   async spendMemberfulCode(emailAddress: string, codeDigest: string, now: string): Promise<boolean> {
-    return (await this.db.all(SPEND_MEMBERFUL_CODE, emailAddress, now, codeDigest)).length > 0;
+    const [, spent] = await this.db.batch([
+      statement(REFUND_MEMBERFUL_CODE, emailAddress, now, codeDigest),
+      statement(SPEND_MEMBERFUL_CODE, emailAddress, now, codeDigest),
+    ]);
+    return spent!.length > 0;
   }
 
   /**
@@ -5534,10 +5652,10 @@ export class WorkspaceStore {
    * password has changed since it checked out, deleting in the same batch the codes that stopped working
    * by the time it was made, which nobody used.
    */
-  async saveMemberfulConnectionCode({ userId, passwordDigest, emailAddress, codeDigest, site, createdAt, expiresAt }: SavedMemberfulConnectionCode): Promise<void> {
+  async saveMemberfulConnectionCode({ userId, passwordDigest, emailAddress, codeDigest, site, createdAt, expiresAt, countedSince }: SavedMemberfulConnectionCode): Promise<void> {
     await this.db.batch([
       statement(FORGET_EXPIRED_MEMBERFUL_CONNECTION_CODES, createdAt),
-      statement(SAVE_MEMBERFUL_CONNECTION_CODE, userId, passwordDigest, emailAddress, codeDigest, site, createdAt, expiresAt),
+      statement(SAVE_MEMBERFUL_CONNECTION_CODE, userId, passwordDigest, emailAddress, codeDigest, site, createdAt, expiresAt, countedSince),
     ]);
   }
 
@@ -5556,7 +5674,11 @@ export class WorkspaceStore {
 
   /** Spends `userId`'s code to connect a Memberful account whose digest is `codeDigest`, while it works at `now`, answering whether it did. */
   async spendMemberfulConnectionCode(userId: UserId, codeDigest: string, now: string): Promise<boolean> {
-    return (await this.db.all(SPEND_MEMBERFUL_CONNECTION_CODE, userId, now, codeDigest)).length > 0;
+    const [, spent] = await this.db.batch([
+      statement(REFUND_MEMBERFUL_CONNECTION_CODE, userId, now, codeDigest),
+      statement(SPEND_MEMBERFUL_CONNECTION_CODE, userId, now, codeDigest),
+    ]);
+    return spent!.length > 0;
   }
 
   /** Whether `userId` may sign in with a password while Memberful is members only, as an active administrator, or someone who joined with an invitation, may. */
@@ -5644,6 +5766,11 @@ export class WorkspaceStore {
     return row ? storedSession(row) : null;
   }
 
+  /** Keeps `rehash`, a digest made now of the password `passwordDigest` is the digest of, in its place, unless it has changed since. */
+  async rehashPassword(userId: UserId, passwordDigest: string, rehash: string): Promise<void> {
+    await this.db.run(REHASH_PASSWORD, rehash, userId, passwordDigest);
+  }
+
   /**
    * Starts a session for someone who opened a sign-in link for them that the session `shownBy` showed
    * at `shownAt`, unless they're no longer active, or are a guest while `guests` says guests can't stay
@@ -5707,19 +5834,30 @@ export class WorkspaceStore {
    * Gives someone the password `passwordDigest` is the digest of, recording when, and ends all their
    * sessions, keeping their role and status, and forgets their push subscriptions, the accounts
    * elsewhere their old password started connecting, or connected (`UNLINK_ON_RESET`), and any
-   * code they were emailed to reset it. In the same transaction it queues closing each session's
-   * sockets with `code` in every room they're in, due at `dueAt`, as signing out does. Answers whether
-   * it queued any.
+   * code they were emailed to reset it. When `resetCodeDigest` is given (a reset with an emailed
+   * code), marks their email address verified at `now` and forgives a slot in its password-reset bucket
+   * in the same batch. In the same transaction it queues closing each session's sockets with `code` in
+   * every room they're in, due at `dueAt`, as signing out does. Answers whether it queued any.
    */
-  async resetPassword(userId: UserId, passwordDigest: string, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
+  async resetPassword(
+    userId: UserId,
+    passwordDigest: string,
+    code: CloseCode,
+    dueAt: number,
+    now: string,
+    resetCodeDigest: string | null = null,
+  ): Promise<boolean> {
     const [queued] = await this.db.batch([
       statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
       statement(UNLINK_ON_RESET, userId),
-      statement(`UPDATE users SET password_digest = ?, updated_at = ? WHERE id = ?`, passwordDigest, now, userId),
+      resetCodeDigest !== null
+        ? statement(`UPDATE users SET password_digest = ?, email_verified_at = ?, updated_at = ? WHERE id = ?`, passwordDigest, now, now, userId)
+        : statement(`UPDATE users SET password_digest = ?, updated_at = ? WHERE id = ?`, passwordDigest, now, userId),
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
       statement(`DELETE FROM pending_identities WHERE user_id = ?`, userId),
       statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?`, userId),
+      ...(resetCodeDigest !== null ? [statement(REFUND_PASSWORD_RESET, userId, resetCodeDigest)] : []),
       statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
     ]);
     return queued!.length > 0;
@@ -5727,16 +5865,18 @@ export class WorkspaceStore {
 
   /**
    * Removes someone from the workspace, in one transaction: queues closing each of their sessions'
-   * sockets with `code` in every room they're in, DMs included, due at `dueAt`, takes them out of every
-   * room but their DMs, ends their sessions, forgets their recent searches, their push subscriptions,
-   * any pending password reset code, the sign-ins they made to apps and the AI apps connected as them,
-   * and marks them removed, recording when, with `-deactivated-<uuid>` before each "@" of their email
-   * address. Their messages, boosts, DMs, role and avatar stay. Answers whether it queued any.
+   * sockets with `code` in every room they're in, DMs included, and turning away there what the AI apps
+   * connected as them were let send, due at `dueAt`, takes them out of every room but their DMs, ends
+   * their sessions, forgets their recent searches, their push subscriptions, any pending password reset
+   * code, the sign-ins they made to apps and the AI apps connected as them, and marks them removed,
+   * recording when, with `-deactivated-<uuid>` before each "@" of their email address. Their messages,
+   * boosts, DMs, role and avatar stay. Answers whether it queued any.
    */
   async removePerson(userId: UserId, uuid: string, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
-    const [queued] = await this.db.batch([
-      // Before they leave the rooms it finds their sockets in.
+    const [sockets, sends] = await this.db.batch([
+      // Before they leave the rooms, and their sessions and AI apps go, which it finds them by.
       statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
+      statement(QUEUE_PERSON_CONNECTION_REVOCATIONS, CONNECTION_TAG_PREFIX, code, dueAt, userId),
       statement(LEAVE_SHARED_ROOMS, userId),
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
       ...forgettingSearches(userId),
@@ -5747,7 +5887,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM outside_connections WHERE user_id = ?`, userId),
       statement(DEACTIVATE, `-deactivated-${uuid}@`, now, userId),
     ]);
-    return queued!.length > 0;
+    return sockets!.length > 0 || sends!.length > 0;
   }
 
   /**
@@ -5799,17 +5939,19 @@ export class WorkspaceStore {
 
   /**
    * Bans someone, in one transaction: queues closing each of their sessions' sockets with `code` in
-   * every room they're in, due at `dueAt`, blocks each of `ipAddresses`, ends their sessions, marks them
-   * banned, recording when, unless they were already, and queues deleting their messages in every room
-   * they can have written in, due then too. It queues having the rooms that can hold anyone else's
-   * sockets from those addresses tell them to reconnect, due then as well, so they come back able only
-   * to read, and forgets the sign-ins they made to apps and the AI apps connected as them. Their
-   * memberships, role and avatar stay. Answers whether it queued anything.
+   * every room they're in, and turning away there what the AI apps connected as them were let send, due
+   * at `dueAt`, blocks each of `ipAddresses`, ends their sessions, marks them banned, recording when,
+   * unless they were already, and queues deleting their messages in every room they can have written in,
+   * due then too. It queues having the rooms that can hold anyone else's sockets from those addresses
+   * tell them to reconnect, due then as well, so they come back able only to read, and forgets the
+   * sign-ins they made to apps and the AI apps connected as them. Their memberships, role and avatar
+   * stay. Answers whether it queued anything.
    */
   async banPerson(userId: UserId, ipAddresses: string[], code: CloseCode, reconnect: CloseCode, dueAt: number, now: string): Promise<boolean> {
-    const [revocations, , reconnections, , , purges] = (await this.db.batch([
-      // Before their sessions go, which it finds their sockets by.
+    const [sockets, sends, , reconnections, , , purges] = (await this.db.batch([
+      // Before their sessions and AI apps go, which it finds them by.
       statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
+      statement(QUEUE_PERSON_CONNECTION_REVOCATIONS, CONNECTION_TAG_PREFIX, code, dueAt, userId),
       statement(`INSERT INTO bans (user_id, ip_address, created_at, updated_at) SELECT ?, value, ?, ? FROM json_each(?)`, userId, now, now, JSON.stringify(ipAddresses)),
       statement(QUEUE_ADDRESS_REVOCATIONS, ADDRESS_TAG_PREFIX, reconnect, dueAt, JSON.stringify(ipAddresses), userId),
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
@@ -5820,7 +5962,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM outside_spent_tokens WHERE connection_id IN (SELECT id FROM outside_connections WHERE user_id = ?)`, userId),
       statement(`DELETE FROM outside_connections WHERE user_id = ?`, userId),
     ])) as unknown[][];
-    return revocations!.length > 0 || reconnections!.length > 0 || purges!.length > 0;
+    return [sockets, sends, reconnections, purges].some((queued) => queued!.length > 0);
   }
 
   /**
@@ -5848,22 +5990,24 @@ export class WorkspaceStore {
   /**
    * Suspends the active member `userId`, whose membership of the Memberful site `issuer` has lapsed, as
    * their account there with `subject` was read at `readAt`, in one transaction: queues closing each of
-   * their sessions' sockets with `code` in every room they're in, due at `dueAt`, as removing them does,
-   * ends their sessions, forgets their push subscriptions, marks them suspended, recording when, and
-   * records the read. Their rooms, messages, role and avatar stay, for when it's renewed. Answers whether
-   * it queued any.
+   * their sessions' sockets with `code` in every room they're in, and turning away there what the AI apps
+   * connected as them were let send, due at `dueAt`, as removing them does, ends their sessions, forgets
+   * their push subscriptions, marks them suspended, recording when, and records the read. Their rooms,
+   * messages, role and avatar stay, for when it's renewed, and so do their AI apps, which are no good
+   * until then. Answers whether it queued any.
    */
   async suspendPerson(userId: UserId, issuer: string, subject: string, readAt: number, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
-    const [queued] = await this.db.batch([
+    const [sockets, sends] = await this.db.batch([
       // Before their sessions go, which it finds their sockets by.
       statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
+      statement(QUEUE_PERSON_CONNECTION_REVOCATIONS, CONNECTION_TAG_PREFIX, code, dueAt, userId),
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
       statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
       statement(`UPDATE users SET status = ${SUSPENDED}, updated_at = ? WHERE id = ? AND status = ${ACTIVE}`, now, userId),
       statement(STAMP_MEMBERSHIPS, issuer, JSON.stringify([subject]), readAt, 1),
     ]);
-    return queued!.length > 0;
+    return sockets!.length > 0 || sends!.length > 0;
   }
 
   /**
@@ -7077,6 +7221,11 @@ export class WorkspaceStore {
   /** Whether anyone but `userId`, whatever their status, has `username`. */
   async hasUsername(username: string, userId: UserId): Promise<boolean> {
     return (await this.db.all(`SELECT 1 FROM users WHERE username = ? AND id <> ?`, username, userId)).length > 0;
+  }
+
+  /** Gives `userId` `username`, recording when, unless they have one already. */
+  async giveUsername(userId: UserId, username: string, now: string): Promise<void> {
+    await this.db.run(`UPDATE users SET username = ?, updated_at = ? WHERE id = ? AND username IS NULL`, username, now, userId);
   }
 
   /**

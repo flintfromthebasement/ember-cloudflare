@@ -1,0 +1,103 @@
+/* The update window's page, which fills its small window rather than being a card in it. */
+
+main {
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  gap: 16px;
+  align-items: center;
+  width: 100%;
+  max-width: none;
+  /* A little above the middle, as the window's title bar adds room above. */
+  padding: 0 24px 12px 20px;
+  border: 0;
+  background: none;
+}
+
+h1 {
+  margin: 0;
+  font-size: 15px;
+}
+
+p {
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-wrap: balance;
+}
+
+progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin: 10px 0 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 3px;
+  appearance: none;
+  background: var(--border);
+}
+
+progress::-webkit-progress-bar {
+  background: none;
+}
+
+/* The app hears how far a download is about once a second, so the bar takes that long to fill that far. */
+progress::-webkit-progress-value {
+  border-radius: 3px;
+  background: var(--primary);
+  transition: width 1s linear;
+}
+
+/* While it isn't known how far the app is, a glint goes along the bar and back. */
+progress:indeterminate {
+  background: linear-gradient(90deg, transparent, var(--primary) 30% 70%, transparent) 0 / 40% 100% no-repeat var(--border);
+  animation: to-and-fro 1s ease-in-out infinite alternate;
+}
+
+/* Chromium gives the bar's fill a width below nothing then, from which it would be slow to start filling. */
+progress:indeterminate::-webkit-progress-value {
+  width: 0 !important;
+}
+
+@keyframes to-and-fro {
+  to {
+    background-position-x: 100%;
+  }
+}
+
+.choices {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.choices button {
+  width: auto;
+  min-height: 30px;
+  padding: 4px 14px;
+  border-radius: 7px;
+  font-size: 13px;
+  outline-offset: 2px;
+}
+
+#later {
+  border-color: var(--border);
+  background: var(--background);
+  color: var(--foreground);
+}
+
+[hidden] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress:indeterminate {
+    animation: none;
+  }
+
+  progress::-webkit-progress-value {
+    transition: none;
+  }
+}

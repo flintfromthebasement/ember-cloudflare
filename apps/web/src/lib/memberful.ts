@@ -1,6 +1,7 @@
 import {
   MEMBERFUL_CONNECTED,
   MEMBERFUL_CONNECTED_NOTICE,
+  MEMBERFUL_MATCH_MINUTES,
   MEMBERFUL_PROBLEM_PARAM,
   MEMBERFUL_SIGN_IN_PROBLEMS,
   memberfulProblemOf,
@@ -26,6 +27,30 @@ export function forgetMemberfulOutcome(): void {
   const search = params.toString();
   history.replaceState(history.state, "", `${location.pathname}${search ? `?${search}` : ""}${location.hash}`);
 }
+
+/** What the sign-in page says while it asks for the password that connects a Memberful account, and the address it asks for it with. */
+export interface MemberfulMatch {
+  emailAddress: string;
+  text: string;
+  /** Whether the page asks for a code emailed to the address in the password's place, while one connects the account: not once a right one has asked for the password. */
+  byCode?: boolean;
+}
+
+/**
+ * The match this page's history entry keeps (`keepMemberfulMatch`), while the browser's cookie keeps the
+ * Memberful account, so that the page asks for the password, or the code, still when it's loaded again.
+ */
+export function memberfulMatchOnArrival(): MemberfulMatch | null {
+  const kept = (history.state as { memberfulMatch?: (MemberfulMatch & { until: number }) | null } | null)?.memberfulMatch;
+  return kept && kept.until > Date.now() ? { emailAddress: kept.emailAddress, text: kept.text, byCode: kept.byCode } : null;
+}
+
+/** Keeps `match` in this page's history entry for as long as the browser's cookie keeps the Memberful account, or forgets it for null. */
+export const keepMemberfulMatch = (match: MemberfulMatch | null) =>
+  history.replaceState(
+    { ...(history.state as object | null), memberfulMatch: match && { ...match, until: Date.now() + MEMBERFUL_MATCH_MINUTES * 60 * 1000 } },
+    "",
+  );
 
 /** What a page of the workspace flashes for what this page's address says a Memberful connection came to, taking it out of the address. */
 export function takeMemberfulFlash(): FlashMessage | null {

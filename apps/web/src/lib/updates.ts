@@ -1,10 +1,14 @@
 // An open tab runs the Ember it loaded for as long as it stays open, however Ember is updated meanwhile.
 // So the build names the scripts and stylesheets its page loads in app-version.json (vite.config.ts), a
 // static file the Worker leaves to Cloudflare to serve, and a page asks for it to tell whether Ember has
-// been updated since it loaded (useUpdated).
+// been updated since it loaded: as it's left open (useUpdated), as someone signs in on it (App.tsx), and
+// when a part of the app can't load (lazy-part.tsx), since an update takes the files before it away.
 
 /** Where the built app names the scripts and stylesheets its page loads. */
 export const APP_VERSION_PATH = "/app-version.json";
+
+/** How long a page waits for app-version.json, as someone signing in on it waits meanwhile. */
+const APP_VERSION_TIMEOUT_MS = 5_000;
 
 /** What app-version.json says. */
 export interface AppVersion {
@@ -51,11 +55,18 @@ export function isUpdated(page: string[], deployed: string[]): boolean {
 export async function deployedAssets(): Promise<string[] | null> {
   try {
     // Asked afresh each time, though Cloudflare answers that it hasn't changed without sending it again.
-    const response = await fetch(APP_VERSION_PATH, { cache: "no-cache" });
+    const response = await fetch(APP_VERSION_PATH, { cache: "no-cache", signal: AbortSignal.timeout(APP_VERSION_TIMEOUT_MS) });
     if (!response.ok) return null;
     const { assets } = ((await response.json()) ?? {}) as Partial<AppVersion>;
     return Array.isArray(assets) && assets.length > 0 && assets.every((path) => typeof path === "string") ? assets : null;
   } catch {
     return null;
   }
+}
+
+/** Whether Ember has been updated since this page loaded, as far as it can tell now. A page from Vite's dev server never asks. */
+export async function isOutOfDate(): Promise<boolean> {
+  if (assetsInPage().length === 0) return false;
+  const deployed = await deployedAssets();
+  return deployed !== null && isUpdated(assetsInPage(), deployed);
 }

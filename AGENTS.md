@@ -43,6 +43,7 @@ Slack-like chat on Cloudflare Workers and Durable Objects. See `docs/development
 - `.claude/skills/` holds Cloudflare's, Vercel's and Addy Osmani's agent skills, copied unmodified:
   refresh them with the commands in its README rather than editing them.
   `vercel-react-best-practices` is written for Next.js, so skip its `server-*` rules and SWR advice,
-  and use `React.lazy` where it suggests `next/dynamic`.
+  and use `lazyPart` (`apps/web/src/components/lazy-part.tsx`) where it suggests `next/dynamic`: a
+  bare `React.lazy` takes the whole page down when an update has removed the file it asks for.
 - Write code that reads like the surrounding code: small, clearly named functions, and comments
   only where the behavior is non-obvious.

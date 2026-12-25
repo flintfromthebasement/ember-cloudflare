@@ -1,6 +1,7 @@
-import type { UserId } from "@ember/protocol";
+import { CloseCode, type UserId } from "@ember/protocol";
 import { statement, type Db } from "../db";
-import { ACTIVE, setSetting } from "../workspace-store";
+import { CONNECTION_TAG_PREFIX, EVERY_CONNECTION } from "../revocations";
+import { ACTIVE, QUEUE_CONNECTION_REVOCATIONS, QUEUE_EVERY_CONNECTION_REVOCATIONS, setSetting } from "../workspace-store";
 
 // What the Workspace keeps of outside AI (migrations/0062_outside_ai.sql): the AI apps that registered
 // themselves, and each app connected as one person, from the code its person's answer sends it back
@@ -98,12 +99,21 @@ export const FORGET_SPENT_OF_FORGOTTEN = `DELETE FROM outside_spent_tokens WHERE
 export class OutsideStore {
   constructor(private readonly db: Db) {}
 
-  /** Turns outside AI on or off, recording when. Turning it off forgets every connection and every app that registered. */
-  async turn(on: boolean, now: string): Promise<void> {
-    await this.db.batch([
-      statement(SET_OUTSIDE_AI, JSON.stringify(on), now),
-      ...(on ? [] : [statement(`DELETE FROM outside_connections`), statement(`DELETE FROM outside_spent_tokens`), statement(`DELETE FROM outside_clients`)]),
-    ]);
+  /**
+   * Turns outside AI on or off, recording when. Turning it off forgets every connection and every app
+   * that registered, and queues having the rooms their people are in turn away what the apps were let
+   * send there (`EVERY_CONNECTION`), due at `dueAt`. Answers whether it queued any.
+   */
+  async turn(on: boolean, now: string, dueAt: number): Promise<boolean> {
+    const forgetting = [
+      // Before the connections go, which it finds the rooms by.
+      statement(QUEUE_EVERY_CONNECTION_REVOCATIONS, EVERY_CONNECTION, CloseCode.Reconnect, dueAt),
+      statement(`DELETE FROM outside_connections`),
+      statement(`DELETE FROM outside_spent_tokens`),
+      statement(`DELETE FROM outside_clients`),
+    ];
+    const [queued] = await this.db.batch([...(on ? [] : forgetting), statement(SET_OUTSIDE_AI, JSON.stringify(on), now)]);
+    return !on && queued!.length > 0;
   }
 
   /**
@@ -208,15 +218,13 @@ export class OutsideStore {
   }
 
   /**
-   * Forgets the connection one of whose refresh tokens, spent since, has the digest `spentDigest`:
-   * something has a copy of it. One that would have expired by `now` ends nothing, whether or not it's
-   * been forgotten yet, as any expired token is only refused.
+   * The id of the connection one of whose refresh tokens, spent since, has the digest `spentDigest`, or
+   * null. One that would have expired by `now` is nobody's, whether or not it's been forgotten yet, as
+   * any expired token is only refused.
    */
-  async forgetSpent(spentDigest: string, now: string): Promise<void> {
-    await this.db.batch([
-      statement(`DELETE FROM outside_connections WHERE id IN (SELECT connection_id FROM outside_spent_tokens WHERE digest = ? AND expires_at > ?)`, spentDigest, now),
-      statement(FORGET_SPENT_OF_FORGOTTEN),
-    ]);
+  async spentBy(spentDigest: string, now: string): Promise<string | null> {
+    const [row] = await this.db.all<{ connection_id: string }>(`SELECT connection_id FROM outside_spent_tokens WHERE digest = ? AND expires_at > ?`, spentDigest, now);
+    return row?.connection_id ?? null;
   }
 
   /** The connection whose access token has the digest `accessDigest`, while that hasn't expired, or null. */
@@ -225,23 +233,40 @@ export class OutsideStore {
     return row ? connection(row) : null;
   }
 
+  /** The connection `id`, or null, as once it has ended. */
+  async byId(id: string): Promise<StoredOutsideConnection | null> {
+    const [row] = await this.db.all<ConnectionRow>(`${CONNECTIONS} WHERE c.id = ?`, id);
+    return row ? connection(row) : null;
+  }
+
   /** Records that the app of the connection `id` asked Ember something at `now`. */
   async touch(id: string, now: string): Promise<void> {
     await this.db.batch([statement(`UPDATE outside_connections SET used_at = ? WHERE id = ?`, now, id)]);
   }
 
-  /** Forgets the connection `id`. */
-  async forget(id: string): Promise<void> {
-    await this.db.batch([statement(`DELETE FROM outside_connections WHERE id = ?`, id), statement(`DELETE FROM outside_spent_tokens WHERE connection_id = ?`, id)]);
+  /** The id of the connection of the app `clientId` one of whose tokens, expired or not, has the digest `tokenDigest`, or null. */
+  async withToken(tokenDigest: string, clientId: string): Promise<string | null> {
+    const [row] = await this.db.all<{ id: string }>(
+      `SELECT id FROM outside_connections WHERE access_digest = ?1 AND client_id = ?2
+       UNION ALL SELECT id FROM outside_connections WHERE refresh_digest = ?1 AND client_id = ?2`,
+      tokenDigest,
+      clientId,
+    );
+    return row?.id ?? null;
   }
 
-  /** Forgets the connection of the app `clientId` one of whose tokens has the digest `tokenDigest`, if there is one. */
-  async forgetByToken(tokenDigest: string, clientId: string): Promise<void> {
-    await this.db.batch([
-      statement(`DELETE FROM outside_connections WHERE access_digest = ? AND client_id = ?`, tokenDigest, clientId),
-      statement(`DELETE FROM outside_connections WHERE refresh_digest = ? AND client_id = ?`, tokenDigest, clientId),
-      statement(FORGET_SPENT_OF_FORGOTTEN),
+  /**
+   * Forgets the connection `id`, and queues having every room its person is in turn away what its app was
+   * let send there (`connectionTag`), due at `dueAt`. Answers whether it queued any.
+   */
+  async forget(id: string, dueAt: number): Promise<boolean> {
+    const [queued] = await this.db.batch([
+      // Before it goes, which it finds the rooms by.
+      statement(QUEUE_CONNECTION_REVOCATIONS, CONNECTION_TAG_PREFIX, CloseCode.Reconnect, dueAt, id),
+      statement(`DELETE FROM outside_connections WHERE id = ?`, id),
+      statement(`DELETE FROM outside_spent_tokens WHERE connection_id = ?`, id),
     ]);
+    return queued!.length > 0;
   }
 
   /** The apps connected as `userId`, newest first: the ones that exchanged their code, whose refresh token hasn't expired. */
@@ -252,14 +277,5 @@ export class OutsideStore {
       now,
     );
     return rows.map(connection);
-  }
-
-  /** Forgets the connection `id` of `userId`'s: answers whether they had it. */
-  async disconnect(userId: UserId, id: string): Promise<boolean> {
-    const [forgotten] = (await this.db.batch([
-      statement(`DELETE FROM outside_connections WHERE id = ? AND user_id = ? RETURNING id`, id, userId),
-      statement(FORGET_SPENT_OF_FORGOTTEN),
-    ])) as [unknown[], unknown[]];
-    return forgotten.length > 0;
   }
 }

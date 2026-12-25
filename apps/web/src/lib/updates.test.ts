@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { APP_VERSION_PATH, assetsInHtml, assetsInPage, deployedAssets, isUpdated } from "./updates";
+import { APP_VERSION_PATH, assetsInHtml, assetsInPage, deployedAssets, isOutOfDate, isUpdated } from "./updates";
 
 /** A page as Vite builds it: the appearance script, the app's script, its runtime and its stylesheet. */
 const BUILT_PAGE = `<!doctype html>
@@ -25,6 +25,7 @@ const STYLESHEET = "/assets/index-jmMX1D1c.css";
 afterEach(() => {
   document.head.innerHTML = "";
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("assetsInHtml", () => {
@@ -77,10 +78,12 @@ describe("deployedAssets", () => {
     return fetch;
   };
 
-  it("reads what the page deployed now loads, asking afresh", async () => {
+  it("reads what the page deployed now loads, asking afresh, for five seconds at most", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
     const fetch = serve(200, JSON.stringify({ assets: [STYLESHEET, SCRIPT] }));
     expect(await deployedAssets()).toEqual([STYLESHEET, SCRIPT]);
-    expect(fetch).toHaveBeenCalledWith(APP_VERSION_PATH, { cache: "no-cache" });
+    expect(timeout).toHaveBeenCalledWith(5_000);
+    expect(fetch).toHaveBeenCalledWith(APP_VERSION_PATH, { cache: "no-cache", signal: timeout.mock.results[0]!.value });
   });
 
   it("can't say where there's no such file, as under Vite's dev server, or it says nothing it can read", async () => {
@@ -100,5 +103,31 @@ describe("deployedAssets", () => {
   it("can't say while it's offline", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
     expect(await deployedAssets()).toBeNull();
+  });
+});
+
+describe("isOutOfDate", () => {
+  /** Opens the built page while app-version.json answers with `answer`. */
+  const open = (answer: () => Response) => {
+    document.head.innerHTML = new DOMParser().parseFromString(BUILT_PAGE, "text/html").head.innerHTML;
+    vi.stubGlobal("fetch", vi.fn(async () => answer()));
+  };
+
+  it("is true once Ember has been updated since the page loaded", async () => {
+    open(() => Response.json({ assets: [STYLESHEET, "/assets/index-Dk2o9XyZ.js"] }));
+    expect(await isOutOfDate()).toBe(true);
+  });
+
+  it("is false while the page is Ember as it's deployed, or what's deployed can't be read", async () => {
+    open(() => Response.json({ assets: [STYLESHEET, SCRIPT] }));
+    expect(await isOutOfDate()).toBe(false);
+    open(() => new Response("Not found", { status: 404 }));
+    expect(await isOutOfDate()).toBe(false);
+  });
+
+  it("is false on a page from Vite's dev server, which asks nothing", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    expect(await isOutOfDate()).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

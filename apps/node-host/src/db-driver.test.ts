@@ -1874,9 +1874,10 @@ describe("Row mapping, SQLite features, EXPLAIN QUERY PLAN reset hazard & atomic
     const s2 = createSyncSqlStorage({ filename: corruptPath, wal: true });
     try {
       s2.exec("PRAGMA locking_mode = EXCLUSIVE; CREATE TABLE t (x INT); INSERT INTO t VALUES (2);");
+      // On a poisoned path the reset waits SQLite's 5 s for its own lock, where a busy runner's disk can take half a second.
       const t0 = performance.now();
       s2.reset?.();
-      expect(performance.now() - t0).toBeLessThan(500);
+      expect(performance.now() - t0).toBeLessThan(2_500);
     } finally {
       s2.close?.();
     }
@@ -1916,7 +1917,7 @@ describe("Row mapping, SQLite features, EXPLAIN QUERY PLAN reset hazard & atomic
         s4.exec("PRAGMA locking_mode = EXCLUSIVE; INSERT INTO t VALUES (3);");
         const t0 = performance.now();
         s4.reset?.();
-        expect(performance.now() - t0).toBeLessThan(500);
+        expect(performance.now() - t0).toBeLessThan(2_500);
       } finally {
         s4.close?.();
       }

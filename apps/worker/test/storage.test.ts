@@ -23,6 +23,7 @@ const TABLES: Record<Exclude<Scope, "search">, string[]> = {
     "deleted_rooms",
     "email_link_requests",
     "email_links",
+    "email_request_buckets",
     "favorites",
     "identities",
     "memberful_codes",
@@ -496,6 +497,30 @@ describe("Durable Object SQLite or D1", () => {
       { session_id: "phone", ip_address: "2001:db8::7" },
     ]);
     expect(forgotten).toEqual([{ session_id: "phone", ip_address: "2001:db8::7" }]);
+  });
+
+  it.each([false, true])("keeps a changed invitation address unverified on upgrade (another verified address: %s)", async (otherVerified) => {
+    const room = await freshRoom("invited-email-" + otherVerified);
+    const rows = await runInDurableObject(roomStub(room), (_room, state: DurableObjectState) => {
+      const { sql } = state.storage;
+      sql.exec("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)");
+      for (const { name, sql: migration } of MIGRATIONS.filter(({ scope, name }) => scope === "workspace" && name < "0102")) {
+        sql.exec(migration);
+        sql.exec("INSERT INTO d1_migrations (name) VALUES (?)", name);
+      }
+      sql.exec(
+        `INSERT INTO users (id, name, email_address, invited_by, email_verified_at, created_at, updated_at) VALUES
+          ('admin', 'Ada', 'ada@example.com', NULL, ?, '2026-01-01', '2026-03-01'),
+          ('invited', 'Grace', 'changed@example.com', 'admin', NULL, '2026-02-01', '2026-04-01')`,
+        otherVerified ? "2026-03-01" : null,
+      );
+      migrate(state.storage, "workspace");
+      return sql.exec("SELECT id, email_verified_at FROM users ORDER BY id").toArray();
+    });
+    expect(rows).toEqual([
+      { id: "admin", email_verified_at: otherVerified ? "2026-03-01" : null },
+      { id: "invited", email_verified_at: null },
+    ]);
   });
 
   it("gives a search index from before its indexes by room those, so a search of filters alone finds what it held", async () => {

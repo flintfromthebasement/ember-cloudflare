@@ -910,7 +910,7 @@ describe("What a ban blocks", () => {
     const token = new URL(link!).hash.slice("#token=".length);
     const everything = () =>
       Promise.all(
-        ["accounts", "bans", "email_link_requests", "email_links", "favorites", "memberful_codes", "memberful_connection_codes", "memberships", "password_resets", "rooms", "sessions", "users"].map((table) =>
+        ["accounts", "bans", "email_link_requests", "email_links", "email_request_buckets", "favorites", "memberful_codes", "memberful_connection_codes", "memberships", "password_resets", "rooms", "sessions", "users"].map((table) =>
           workspaceSql(`SELECT * FROM ${table} ORDER BY rowid`),
         ),
       );

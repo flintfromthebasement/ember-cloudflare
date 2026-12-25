@@ -124,6 +124,7 @@ import {
   roomSocketQuery,
   sameName,
   signInSaying,
+  signInWithPasswordPath,
   signsUpOpenly,
   signsUpWithEmailDomain,
   startingInvolvement,
@@ -1612,6 +1613,9 @@ describe("Reset a forgotten password with an emailed code", () => {
   it("links to its page, and back to sign in, with the email address typed", () => {
     expect(withEmailAddress(PASSWORD_RESET_PATH, "ada+ember@example.com")).toBe("/passwords/new?email_address=ada%2Bember%40example.com");
     expect(withEmailAddress("/session/new", "")).toBe("/session/new");
+    expect(signInWithPasswordPath("ada+ember@example.com")).toBe("/session/new?way=password&email_address=ada%2Bember%40example.com");
+    expect(signInWithPasswordPath("")).toBe("/session/new?way=password");
+    expect(signInWithPasswordPath()).toBe("/session/new?way=password");
   });
 });
 

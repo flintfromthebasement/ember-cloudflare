@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { destinationOf, mayBeMoving, mayBeSigningIn, onwardPassageOf, passageOf } from "./navigation.ts";
+import { destinationOf, isSignInPage, isSignInStart, mayBeMoving, mayBeSigningIn, onwardPassageOf, passageOf } from "./navigation.ts";
 
 const SITE = "https://chat.example.com";
 const MEMBERFUL = "https://fernwood.memberful.com";
@@ -27,6 +27,42 @@ describe("destinationOf", () => {
   it("keeps the site it's passing through as someone signs in there in the window, but no other", () => {
     expect(destinationOf(`${MEMBERFUL}/oauth?state=1`, SITE, MEMBERFUL)).toBe("window");
     expect(destinationOf("https://example.com/", SITE, MEMBERFUL)).toBe("outside");
+  });
+});
+
+describe("isSignInPage", () => {
+  it("recognizes the site's sign-in page, with any query or fragment", () => {
+    for (const url of [`${SITE}/session/new`, `${SITE}/session/new?memberful=taken`, `${SITE}/session/new?email_address=ada%40example.com#form`]) {
+      expect(isSignInPage(url, SITE)).toBe(true);
+    }
+  });
+
+  it("rejects other pages, other origins and non-URLs", () => {
+    for (const url of [`${SITE}/`, `${SITE}/rooms/1`, `${SITE}/session/new/`, `${SITE}/passwords/new`, `${MEMBERFUL}/session/new`, "not a url"]) {
+      expect(isSignInPage(url, SITE)).toBe(false);
+    }
+    expect(isSignInPage(`${SITE}/session/new`, "")).toBe(false);
+  });
+});
+
+describe("isSignInStart", () => {
+  it("recognizes the site's Memberful and SSO sign-in start paths, with any query", () => {
+    for (const url of [`${SITE}/auth/memberful`, `${SITE}/auth/memberful?return_to=%2Frooms%2F1`, `${SITE}/auth/sso`, `${SITE}/auth/sso?return_to=%2F`]) {
+      expect(isSignInStart(url, SITE)).toBe(true);
+    }
+  });
+
+  it("rejects callbacks, other pages, other origins and non-URLs", () => {
+    for (const url of [
+      `${SITE}/auth/memberful/callback?code=1&state=2`,
+      `${SITE}/auth/sso/callback?code=1&state=2`,
+      `${SITE}/session/new`,
+      `${MEMBERFUL}/auth/memberful`,
+      "not a url",
+    ]) {
+      expect(isSignInStart(url, SITE)).toBe(false);
+    }
+    expect(isSignInStart(`${SITE}/auth/memberful`, "")).toBe(false);
   });
 });
 
