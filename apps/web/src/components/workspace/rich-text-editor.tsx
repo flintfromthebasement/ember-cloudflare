@@ -309,6 +309,111 @@ function closeListOnNoMatch(lexxy: LexxyEditor, prompt: LexxyPrompt): MutationOb
   });
 }
 
+/** Where the @ prompt finds the people it lists, as far as this uses it: Lexxy looks `buildListItems` up each time it asks. */
+type MentionSource = { buildListItems(filter?: string): Promise<Element[]> };
+
+/** How long a Tab or Enter pressed before the @ prompt's list caught up waits for it, after which it's let go. */
+const MENTION_WAIT_MS = 3000;
+
+/**
+ * Has Tab and Enter pick from the @ prompt's list only once it lists the people for all that follows the @.
+ * Lexxy (0.9.24) asks for the people for what's typed only once typing pauses (50 ms, then 200 ms more, then
+ * the fetch), and Tab and Enter pick whoever the list shows selected, so a quick "@flint" and Tab picked the
+ * first of the list for "@" alone, everyone by name; and before the list first shows, Tab took focus out of
+ * the text and Enter sent the "@flint" as it was. Pressed early, the key waits for the list for what's typed
+ * and then picks its first, or nobody where it says No matches, or is let go once something else is typed,
+ * the list closes, or MENTION_WAIT_MS pass. Answers its `keyDown`, which says whether it took the key, and
+ * what stops it.
+ */
+function pickFromCurrentMentions(lexxy: LexxyEditor, prompt: LexxyPrompt): { keyDown(event: KeyboardEvent): boolean; stop(): void } {
+  const typed = () => lexxy.contents.textBackUntil("@");
+  // Lexxy's searches are debounced, so only the latest asked ever answers, but one already fetching can
+  // answer after a later one is asked, and Lexxy shows each answer it gets: `listed` is the last shown.
+  let asked = 0;
+  let answered = 0;
+  let listed: string | null = null;
+  // Escape closes the list, and with it what a search still under way was for.
+  let dismissed = false;
+  let awaited: { query: string; until: number } | null = null;
+  let frame = 0;
+  let followed: MentionSource | null = null;
+
+  /** Has the prompt's source say what each list it finds is for, once for each source Lexxy gives it as it connects. */
+  const follow = () => {
+    const source = prompt.source as MentionSource | null | undefined;
+    if (!source || source === followed || typeof source.buildListItems !== "function") return;
+    followed = source;
+    const build = source.buildListItems.bind(source);
+    source.buildListItems = async (filter = "") => {
+      const search = ++asked;
+      dismissed = false;
+      try {
+        const items = await build(filter);
+        listed = filter;
+        return items;
+      } finally {
+        if (search === asked) answered = search;
+        // After Lexxy has drawn the answer, which it does as this returns, and shown the list, a frame on.
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(settle);
+      }
+    };
+  };
+
+  const shownList = () => {
+    const list = prompt.popoverElement;
+    return list?.classList.contains(LIST_SHOWN) ? list : null;
+  };
+
+  /** Picks for the key that's waiting once the list shows the people for what it was pressed after. */
+  const settle = () => {
+    if (!awaited) return;
+    if (typed() !== awaited.query || Date.now() > awaited.until) {
+      awaited = null;
+      return;
+    }
+    if (asked !== answered || listed !== awaited.query) return;
+    const list = shownList();
+    if (!list) {
+      frame = requestAnimationFrame(settle);
+      return;
+    }
+    awaited = null;
+    if (list.classList.contains(LIST_EMPTY)) return;
+    // As Tab does, picking the first, which Lexxy selects as it draws the list.
+    lexxy.editor.dispatchCommand(Lexical.KEY_TAB_COMMAND, new KeyboardEvent("keydown", { key: "Tab" }));
+  };
+
+  follow();
+  return {
+    keyDown(event) {
+      follow();
+      if (event.key === "Escape") dismissed = true;
+      if (event.key !== "Tab" && event.key !== "Enter") {
+        if (!["Shift", "Control", "Alt", "Meta"].includes(event.key)) awaited = null;
+        return false;
+      }
+      if (event.isComposing || !followed) return false;
+      const query = typed();
+      const shown = shownList() !== null;
+      // A list this hasn't seen found is left to Lexxy, as one for what's typed is.
+      if (shown && (listed === null || listed === query)) return false;
+      // Before the list first shows, a search under way for an @ just typed is the list on its way.
+      const opening = !shown && !dismissed && asked !== answered && lexxy.contents.containsTextBackUntil("@");
+      if (!shown && !opening) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      awaited = { query, until: Date.now() + MENTION_WAIT_MS };
+      settle();
+      return true;
+    },
+    stop() {
+      cancelAnimationFrame(frame);
+      awaited = null;
+    },
+  };
+}
+
 /** The editors whose room mentions `showRoomsAsTheyAre` is changing, which changes nobody's writing. */
 const showingRooms = new WeakSet<HTMLElement>();
 
@@ -408,9 +513,14 @@ type LexxyEditor = HTMLElement &
     /**
      * What's written, as Lexxy reads it: `textBackUntil` is what follows the last `text` before the cursor, to
      * the end of its word, which `replaceTextBackUntil` replaces, from `text` on, with `nodes`, and a space
-     * where nothing follows, putting the cursor after them.
+     * where nothing follows, putting the cursor after them. `containsTextBackUntil` is whether there's a
+     * `text` before the cursor in its line of text at all.
      */
-    readonly contents: FormattedEditor["contents"] & { textBackUntil(text: string): string; replaceTextBackUntil(text: string, nodes: LexicalNode[]): void };
+    readonly contents: FormattedEditor["contents"] & {
+      textBackUntil(text: string): string;
+      containsTextBackUntil(text: string): boolean;
+      replaceTextBackUntil(text: string, nodes: LexicalNode[]): void;
+    };
     readonly selection: FormattedEditor["selection"] & { placeCursorAtTheEnd(): void };
     /** Its Lexical editor. */
     readonly editor: LexicalEditor;
@@ -786,6 +896,8 @@ export default function RichTextEditor({
       { once: true },
     );
     lexxy.addEventListener("lexxy:insert-link", (event) => linkPasted((event as CustomEvent<PastedLink>).detail));
+    // Tab and Enter wait for the @ prompt's list to catch up with what's typed, once the prompt's connected.
+    let mentions: ReturnType<typeof pickFromCurrentMentions> | undefined;
     // Before Lexical's own handlers, which are on the contenteditable inside, and only for the text's keys.
     const keyDown = (event: KeyboardEvent) => {
       if (!lexxy.editorContentElement?.contains(event.target as Node)) return;
@@ -798,6 +910,7 @@ export default function RichTextEditor({
         event.stopPropagation();
         return;
       }
+      if (mentions?.keyDown(event)) return;
       keyPressed(event);
     };
     lexxy.addEventListener("keydown", keyDown, { capture: true });
@@ -830,7 +943,10 @@ export default function RichTextEditor({
     }
     editor.current = lexxy;
     host.current!.append(lexxy);
+    // Lexxy gives a prompt where it finds its items as it connects, with the editor, just now.
+    if (mentionsPrompt.current) mentions = pickFromCurrentMentions(lexxy, mentionsPrompt.current);
     return () => {
+      mentions?.stop();
       for (const observer of following) observer.disconnect();
       unfollow?.();
       unkeep?.();
