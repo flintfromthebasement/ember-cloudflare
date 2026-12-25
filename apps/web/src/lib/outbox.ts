@@ -156,9 +156,10 @@ function deliver(outbox: Outbox): void {
 }
 
 /** What sends `message` as its view would have: a reply to its thread, and to the room too if it was asked to go there. */
-function createFrame({ clientMessageId, body, parentId, alsoSent }: PendingMessage): ClientFrame {
-  if (parentId === undefined) return { type: "message.create", clientMessageId, body };
-  return { type: "message.create", clientMessageId, body, parentId, alsoSend: alsoSent === true };
+function createFrame({ clientMessageId, body, parentId, alsoSent, unpreviewed }: PendingMessage): ClientFrame {
+  const some = unpreviewed ? { unpreviewed } : {};
+  if (parentId === undefined) return { type: "message.create", clientMessageId, body, ...some };
+  return { type: "message.create", clientMessageId, body, parentId, alsoSend: alsoSent === true, ...some };
 }
 
 /**

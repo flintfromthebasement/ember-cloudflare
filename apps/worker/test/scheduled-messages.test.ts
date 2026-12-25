@@ -1,7 +1,9 @@
 import {
+  CloseCode,
   MAX_SCHEDULED_MESSAGES,
   SCHEDULE_AHEAD_MS,
   SCHEDULE_TIME_REFUSED,
+  SCHEDULED_BEFORE_YOURS,
   SCHEDULED_GONE,
   THREAD_DELETED,
   TOO_MANY_SCHEDULED,
@@ -13,7 +15,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY, MESSAGE_GONE, type ChatRoom } from "../src/chat-room";
 import type { Env } from "../src/env";
-import { AUTHORIZATION_TTL_MS } from "../src/revocations";
+import { AUTHORIZATION_TTL_MS, claimTag } from "../src/revocations";
 import { SCHEDULED_SENT_AT_ONCE, type ScheduledMessages } from "../src/scheduled-messages";
 import { api, connect, createRoom, freshDeploy, freshRoom, post, reconnect, roomSql, roomStub, settle, signIn, workspaceSql, type Socket } from "./support";
 
@@ -63,6 +65,10 @@ async function marked(room: RoomId): Promise<string[]> {
   const rows = await workspaceSql("SELECT users.name FROM memberships JOIN users ON users.id = memberships.user_id WHERE room_id = ? AND unread_at IS NOT NULL ORDER BY users.name", room);
   return rows.map((row) => (row as { name: string }).name);
 }
+
+/** Room `room`'s own hold on what's scheduled in it, to use only from inside the room. */
+const scheduledIn = (room: RoomId) =>
+  runInDurableObject(roomStub(room), (instance: ChatRoom) => (instance as unknown as { scheduledFor(room: RoomId): ScheduledMessages }).scheduledFor(room));
 
 /** How many due messages room `room`'s alarm finds each time it looks, from now on. */
 async function batchesOf(room: RoomId): Promise<number[]> {
@@ -296,6 +302,115 @@ describe("Send what's due", () => {
     const sendAt = fromNow(MINUTE);
     ada.send({ type: "scheduled.reschedule", scheduledId: reply.id, sendAt });
     expect(await listed(ada)).toEqual([{ ...reply, sendAt }]);
+  });
+
+  /**
+   * Has the account named `name` become its email address's owner's, as a code emailed there does
+   * (`Store.claimAccount`), leaving the tabs let in before open. Answers once the clock has moved on, as it
+   * has by the time the owner's browser hears that they're signed in: a tab let in at that very time counts
+   * as from before.
+   */
+  const claim = async (name: string) => {
+    const claimedAt = Date.now();
+    await workspaceSql("UPDATE users SET claimed_at = ? WHERE name = ?", new Date(claimedAt).toISOString(), name);
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(claimedAt), { interval: 1 });
+  };
+
+  /** What `client` hears next that its person has scheduled, by its text, and why the room holds each. */
+  const holding = async (client: Socket) => Object.fromEntries((await listed(client)).map(({ body, failure }) => [body, failure]));
+
+  it("holds what was scheduled from a tab let in before its writer's account was theirs alone, saying why, until they send or move it", async () => {
+    const room = await freshRoom("claimed");
+    const before = await connect(room, "Ada");
+    const first = await schedule(before, "<p>First</p>");
+    const second = await schedule(before, "<p>Second</p>");
+    await claim("Ada");
+    // Its socket is still open, as until the room hears that its session has ended.
+    await schedule(before, "<p>Third</p>");
+    const owner = await connect(room, before.session);
+    const theirs = await schedule(owner, "<p>Theirs</p>");
+
+    await comeDue(room);
+    expect(await runDurableObjectAlarm(roomStub(room))).toBe(true);
+    expect((await created(owner, theirs.clientMessageId)).body).toBe("<p>Theirs</p>");
+    expect(await holding(owner)).toEqual({ "<p>First</p>": SCHEDULED_BEFORE_YOURS, "<p>Second</p>": SCHEDULED_BEFORE_YOURS, "<p>Third</p>": SCHEDULED_BEFORE_YOURS });
+    expect(owner.pending("message.created")).toEqual([]);
+    expect(await alarmOf(room)).toBeNull();
+
+    owner.send({ type: "scheduled.send", scheduledId: first.id });
+    expect((await created(owner, first.clientMessageId)).body).toBe("<p>First</p>");
+    owner.send({ type: "scheduled.reschedule", scheduledId: second.id, sendAt: fromNow(MINUTE) });
+    await vi.waitFor(async () => expect(await holding(owner)).toEqual({ "<p>Second</p>": undefined, "<p>Third</p>": SCHEDULED_BEFORE_YOURS }));
+    await roomSql(room, "UPDATE scheduled_messages SET send_at = ? WHERE id = ?", fromNow(-1000), second.id);
+    expect(await runDurableObjectAlarm(roomStub(room))).toBe(true);
+    expect((await created(owner, second.clientMessageId)).body).toBe("<p>Second</p>");
+    expect(await kept(room)).toEqual(["<p>Third</p>"]);
+  });
+
+  it("takes a message as its writer's own once they've edited it, and as nobody's in particular once a tab from before has", async () => {
+    const room = await freshRoom("edited");
+    const before = await connect(room, "Ada");
+    const first = await schedule(before, "<p>First</p>");
+    await claim("Ada");
+    const owner = await connect(room, before.session);
+    const second = await schedule(owner, "<p>Second</p>");
+    owner.send({ type: "scheduled.edit", scheduledId: first.id, body: "<p>First, as the owner has it</p>" });
+    await vi.waitFor(async () => expect(await kept(room)).toContain("<p>First, as the owner has it</p>"));
+    before.send({ type: "scheduled.edit", scheduledId: second.id, body: "<p>Second, as someone else has it</p>" });
+    await vi.waitFor(async () => expect(await kept(room)).toContain("<p>Second, as someone else has it</p>"));
+
+    await comeDue(room);
+    expect(await runDurableObjectAlarm(roomStub(room))).toBe(true);
+    expect((await created(owner, first.clientMessageId)).body).toBe("<p>First, as the owner has it</p>");
+    await vi.waitFor(async () => expect(await holding(owner)).toEqual({ "<p>Second, as someone else has it</p>": SCHEDULED_BEFORE_YOURS }));
+  });
+
+  it("asks about a message again when its writer moves it while the Workspace is asked, rather than holding it by what it said of before", async () => {
+    const room = await freshRoom("moved-meanwhile");
+    const before = await connect(room, "Ada");
+    const scheduled = await schedule(before, "<p>Mine after all</p>");
+    await claim("Ada");
+    const owner = await connect(room, before.session);
+    const inRoom = await scheduledIn(room);
+    const said: unknown[] = [];
+    // As the owner's tab moves it, to a time that has come before the Workspace's word has.
+    const restore = await answeringWhoIsIn(room, async (asIs) => {
+      const word = await asIs();
+      if (said.push(word) === 1) await inRoom.move(scheduled.id, fromNow(-1000), fromNow(0));
+      return word;
+    });
+
+    await comeDue(room);
+    expect(await runDurableObjectAlarm(roomStub(room))).toBe(true);
+    await runDurableObjectAlarm(roomStub(room));
+    expect((await created(owner, scheduled.clientMessageId)).body).toBe("<p>Mine after all</p>");
+    expect(said).toEqual(["claimed since", expect.objectContaining({ name: "Ada" })]);
+    expect(await kept(room)).toEqual([]);
+    await restore();
+  });
+
+  it("asks about the owner's own message again when the room hears only meanwhile that the account became theirs, and sends it", async () => {
+    const room = await freshRoom("heard-late");
+    const before = await connect(room, "Ada");
+    await claim("Ada");
+    const owner = await connect(room, before.session);
+    const scheduled = await schedule(owner, "<p>Mine</p>");
+    const inRoom = await runInDurableObject(roomStub(room), (instance: ChatRoom) => instance);
+    const said: unknown[] = [];
+    // As when the room couldn't be reached as the owner signed in, so the Workspace's alarm tells it later.
+    const restore = await answeringWhoIsIn(room, async (asIs) => {
+      const word = await asIs();
+      if (said.push(word) === 1) await inRoom.revoke(room, [{ tag: claimTag(owner.me.id), code: CloseCode.Reconnect }], Date.now());
+      return word;
+    });
+
+    await comeDue(room);
+    expect(await runDurableObjectAlarm(roomStub(room))).toBe(true);
+    await runDurableObjectAlarm(roomStub(room));
+    expect((await created(owner, scheduled.clientMessageId)).body).toBe("<p>Mine</p>");
+    expect(said.length).toBeGreaterThan(1);
+    expect(await kept(room)).toEqual([]);
+    await restore();
   });
 
   it("forgets a message its writer has left the room by the time it's due, sending nothing", async () => {

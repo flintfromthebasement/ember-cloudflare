@@ -38,7 +38,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { credentialsFor, newSessionToken } from "../src/auth";
 import { toHex } from "../src/encoding";
 import type { Env } from "../src/env";
-import type { Workspace } from "../src/workspace";
+import type { OutsideReach, OutsideSender, Workspace } from "../src/workspace";
 import type { WorkspaceStore } from "../src/workspace-store";
 import {
   api,
@@ -50,6 +50,7 @@ import {
   openWorkspaceSocket,
   origin,
   pushBrowser,
+  roomStub,
   shown,
   signIn,
   withWorkspaceEnv,
@@ -245,7 +246,8 @@ async function signInWithMemberful({ returnTo = null, ip = IP }: { returnTo?: st
 const locationOf = (response: Response) => response.headers.get("Location");
 
 /** Where the callback sends the browser back to sign in, saying why signing in with Memberful didn't work. */
-const backToSignIn = (problem: string) => `${origin}/session/new?memberful=${problem}`;
+const backToSignIn = (problem: string, emailAddress?: string) =>
+  `${origin}/session/new?${new URLSearchParams({ memberful: problem, ...(emailAddress ? { email_address: emailAddress } : {}) })}`;
 
 /** The session a callback's answer signs the browser in with, as the app sees it. */
 async function signedInAs(response: Response): Promise<Me> {
@@ -278,6 +280,8 @@ const account = (memberful: Partial<Pick<Account, "memberfulJoin" | "memberfulSi
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
   joinMessages: true,
+  collapseLongMessages: false,
+  collapseLongMessagesLines: 16,
   logo: null,
   customDomain: null,
   joinLink: true,
@@ -544,7 +548,10 @@ describe("Sign in with Memberful", () => {
       await setUpWithMemberful({ membersOnly: false });
       await joinAsGrace();
       fakeMemberful(gracesAccount);
-      expect(locationOf(await signInWithMemberful())).toBe(backToSignIn("taken"));
+      const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(locationOf(await signInWithMemberful())).toBe(backToSignIn("taken", grace.emailAddress));
+      // Memberful's page doesn't say the address is verified, so nothing tried to link by it.
+      expect(warnings).toHaveBeenCalledWith(expect.stringContaining("as Memberful didn't say the address was verified, so linking by it wasn't tried"));
       expect((await signInWithPassword({ emailAddress: grace.emailAddress, password: grace.password })).status).toBe(201);
       expect(await identities()).toEqual([]);
     });
@@ -660,10 +667,19 @@ describe("Sign in with Memberful", () => {
 
       const user = await signedInAs(response);
       expect(user).toEqual({ id: expect.any(String), name: "Katherine Johnson", administrator: false });
-      const [stored] = (await workspaceSql("SELECT name, username, email_address, password_digest, role, status, guest FROM users WHERE id = ?", user.id)) as Array<
+      const [stored] = (await workspaceSql("SELECT name, username, email_address, email_verified_at, password_digest, role, status, guest FROM users WHERE id = ?", user.id)) as Array<
         Record<string, unknown>
       >;
-      expect(stored).toEqual({ name: "Katherine Johnson", username: "katherinejohnson", email_address: "katherine@example.com", password_digest: null, role: 0, status: 0, guest: 0 });
+      expect(stored).toEqual({
+        name: "Katherine Johnson",
+        username: "katherinejohnson",
+        email_address: "katherine@example.com",
+        email_verified_at: null,
+        password_digest: null,
+        role: 0,
+        status: 0,
+        guest: 0,
+      });
       expect(await identities()).toEqual([{ issuer: SITE, subject: "4242", user_id: user.id }]);
       expect(await workspaceSql("SELECT ip_address, user_agent FROM sessions WHERE user_id = ?", user.id)).toEqual([
         { ip_address: IP, user_agent: "Katherine's laptop" },
@@ -721,10 +737,27 @@ describe("Sign in with Memberful", () => {
       await setUpWithMemberful();
       fakeMemberful({ email: ada.emailAddress });
       const response = await signInWithMemberful();
-      expect(locationOf(response)).toBe(backToSignIn("taken"));
-      expect(response.headers.getSetCookie()).toEqual(["__Host-memberful_state=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"]);
+      expect(locationOf(response)).toBe(backToSignIn("taken", ada.emailAddress));
+      expect(response.headers.getSetCookie()).toEqual([
+        expect.stringMatching(/^__Host-memberful_match=v1\.[\w.-]+; Path=\/; Max-Age=600; HttpOnly; SameSite=Lax; Secure$/),
+        "__Host-memberful_state=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure",
+      ]);
       expect(await count("users")).toBe(1);
       expect(await count("identities")).toBe(0);
+    });
+
+    it("connects the account of someone here with the address, an administrator too, as they sign in with their password next, when the page asks", async () => {
+      const administrator = await setUpWithMemberful();
+      fakeMemberful({ email: ada.emailAddress });
+      const taken = await signInWithMemberful();
+      const signedIn = await withKeys("/api/session", {
+        method: "POST",
+        headers: { "CF-Connecting-IP": IP, Cookie: taken.headers.getSetCookie()[0]!.split(";")[0]! },
+        body: JSON.stringify({ emailAddress: ada.emailAddress, password: ada.password, connectMemberful: true }),
+      });
+      expect(signedIn.status, await signedIn.clone().text()).toBe(201);
+      expect(await identities()).toEqual([{ issuer: SITE, subject: "4242", user_id: administrator.user.id }]);
+      expect((await signedInAs(await signInWithMemberful())).id).toBe(administrator.user.id);
     });
 
     it("tells someone without an active membership so, and creates nothing", async () => {
@@ -1234,6 +1267,38 @@ describe("Memberful memberships", () => {
         expect(session.user.id).toBe(id);
         const { rooms } = (await (await api("/api/sidebar", { headers: as(session) })).json()) as Sidebar;
         expect(rooms.map(({ id }) => id)).toContain(room.id);
+      }),
+    );
+
+    it(
+      "has rooms turn away what an AI app connected as a suspended member had on its way there, and lets it into none until their membership is renewed",
+      hearingWebhooks(async () => {
+        const administrator = await setUpWithMemberful();
+        const site = fakeMemberful();
+        const { id } = (await memberfulSession()).user;
+        const room = (await createRoom("launch", { as: administrator })).id;
+        await workspaceSql(
+          `INSERT INTO outside_connections (id, user_id, client_id, client_name, redirect_uri, scope, code_digest, code_challenge, code_expires_at, created_at)
+           VALUES ('claude', ?, 'an-app', 'Claude', 'https://claude.example', 'read write', 'digest', 'challenge', '2999-01-01T00:00:00.000Z', '')`,
+          id,
+        );
+        const app: OutsideReach = { connectionId: "claude", userId: id, scopes: ["read", "write"] };
+        const sender = (await workspaceStub().outsideSender(app, room)) as OutsideSender;
+        expect(sender.user.id).toBe(id);
+
+        site.member = { ...katherine, subscriptions: [{ active: false }] };
+        await webhook(subscriptionChanged(katherine));
+        await checked();
+        expect(await statusOf(administrator, id)).toBe("suspended");
+        await vi.waitFor(async () => expect(await workspaceSql("SELECT * FROM pending_revocations")).toEqual([]), { timeout: 5_000 });
+        expect(await roomStub(room).createOutsideMessage(room, sender, "<p>Still here</p>")).toBeNull();
+        expect(await workspaceStub().outsideSender(app, room)).toBeNull();
+
+        site.member = katherine;
+        await webhook(subscriptionChanged(katherine, "subscription.renewed"));
+        await checked();
+        const renewed = (await workspaceStub().outsideSender(app, room)) as OutsideSender;
+        expect(await roomStub(room).createOutsideMessage(room, renewed, "<p>Back again</p>")).toMatchObject({ creator: { id }, plainText: "Back again" });
       }),
     );
 
@@ -2037,13 +2102,13 @@ describe("A new password", () => {
     expect(await identities()).toEqual([]);
     expect(await signsIn(member)).toBe(true);
     // Memberful knows her account, but it's connected to nobody here, and her email address is hers.
-    expect(locationOf(await signInWithMemberful())).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithMemberful())).toBe(backToSignIn("taken", grace.emailAddress));
 
     await connectGrace(member, "a new password");
     await runInDurableObject(workspaceStub(), (workspace: Workspace) => workspace.resetPassword(grace.emailAddress, "recovery digest"));
     expect(await identities()).toEqual([]);
     expect(await signsIn(member)).toBe(false);
-    expect(locationOf(await signInWithMemberful())).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithMemberful())).toBe(backToSignIn("taken", grace.emailAddress));
     void site;
   });
 
@@ -2157,7 +2222,7 @@ describe("Disconnect Memberful", () => {
     expect(await subscriptions()).toEqual([{ user_id: member.user.id, endpoint: endpointOf("desk") }]);
 
     // Memberful signs her in no more, until she connects an account again, which she can.
-    expect(locationOf(await signInWithMemberful())).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithMemberful())).toBe(backToSignIn("taken", grace.emailAddress));
     const again = await disconnect(member, { currentPassword: grace.password });
     expect(again.status).toBe(404);
     expect(await again.json()).toEqual({ error: MEMBERFUL_NOT_CONNECTED });

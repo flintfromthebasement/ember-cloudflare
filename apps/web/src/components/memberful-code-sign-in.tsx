@@ -142,8 +142,8 @@ interface CodeEntryProps extends StepProps {
   onSignedIn: (me: Me) => void;
   /** Goes back to ask for another code, at this address or another. */
   onAskAgain: () => void;
-  /** Called with why, once the address is someone's here already whom the code doesn't sign in, as they never proved it theirs, so their password does. */
-  onTaken: (refusal: string) => void;
+  /** The code checked out but couldn't sign in the account here that has this address. */
+  onTaken: () => void;
 }
 
 /**
@@ -172,12 +172,11 @@ export function MemberfulCodeEntry({ logo, emailAddress, onSignedIn, onAskAgain,
       keepMemberfulCodeAsked(null);
       // A new page, as Memberful's own sign-in comes back to, where someone new chooses how people here see them.
       if ("joined" in answer) return loadPage(welcomePath(takeReturnPath() ?? "/"));
-      working(false);
       onSignedIn(answer.user);
     } catch (error) {
       working(false);
       if (!(error instanceof ApiError)) return onProblem(NO_CONNECTION);
-      if (error.field === "password") return onTaken(error.message);
+      if (error.status === 403 && error.field === "password") return onTaken();
       if (!REFUSALS.has(error.status)) return onProblem(failureOf(error, SIGN_IN_FAILED));
       setRefusal(error.message);
       onRefused();
@@ -189,8 +188,7 @@ export function MemberfulCodeEntry({ logo, emailAddress, onSignedIn, onAskAgain,
   return (
     <>
       <AuthHeading title="Check your email" logo={logo}>
-        If a Memberful account has {emailAddress}, Ember emailed it a code that works for {PASSWORD_RESET_CODE_MINUTES} minutes. If it hasn't arrived soon, look in your spam
-        folder.
+        Check {emailAddress} for an {PASSWORD_RESET_CODE_DIGITS}-digit code. Use the latest one within {PASSWORD_RESET_CODE_MINUTES} minutes.
       </AuthHeading>
       <form
         className={AUTH_FORM}
@@ -200,7 +198,7 @@ export function MemberfulCodeEntry({ logo, emailAddress, onSignedIn, onAskAgain,
         }}
       >
         {refusal && <Refusal>{refusal}</Refusal>}
-        <Field id="code" label="Code">
+        <Field id="code" label="Sign-in code">
           <Input
             ref={codeInput}
             id="code"
@@ -214,7 +212,7 @@ export function MemberfulCodeEntry({ logo, emailAddress, onSignedIn, onAskAgain,
         </Field>
         <SubmitButton disabled={busy}>Sign in</SubmitButton>
       </form>
-      <AuthAlternative question="Didn't get it?" action="Send another code" onClick={onAskAgain} disabled={busy} />
+      <AuthAlternative question="Didn't get it?" action="Request another code" onClick={onAskAgain} disabled={busy} />
       <AuthAlternative question="Prefer Memberful's page?" action="Continue with Memberful" href={memberfulSignInPath(returnPath())} />
     </>
   );

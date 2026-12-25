@@ -29,9 +29,11 @@ test("the search box and its results fit the phone, with recent searches, chips 
   for (const query of [uniqueWord("difference engine"), uniqueWord("bernoulli"), uniqueWord("jacquard loom")]) {
     await field.fill(query);
     await field.press("Enter");
-    await expect(page.getByRole("heading", { name: "No messages found" })).toBeVisible();
     // The results page's search opens the box with it, to change it.
-    await header.getByRole("button", { name: /^Change search: / }).tap();
+    const change = header.getByRole("button", { name: `Change search: in:${room.name} ${query}` });
+    await expect(change).toBeVisible();
+    await expect(page.getByRole("heading", { name: "No messages found" })).toBeVisible();
+    await change.tap();
   }
   const found = page.getByRole("region", { name: "Search results" }).getByRole("listitem");
   await expect(async () => {

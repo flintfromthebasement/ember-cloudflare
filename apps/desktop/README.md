@@ -1,13 +1,15 @@
 # Ember for desktop
 
 Ember's app for Mac, Windows and Linux. It opens each Ember server's own web app in windows of its own,
-so an Ember lives in the Dock or taskbar, with menus, huddles, notifications and a count of what's
+so an Ember lives in the Dock or taskbar, with menus, hangs, notifications and a count of what's
 unread, wherever the server is hosted. The
 app holds no Ember of its own: each server serves its pages as it does to a browser, so the app shows
 each server as up to date as the server is.
 
-**It isn't released yet.** Once NYLLON LLC sets them up, its Mac app is downloaded, signed and
-notarized, from Ember's downloads, and updates itself from there ([Publishing the Mac app](#publishing-the-mac-app)).
+**It's in beta.** Its Mac app is downloaded, signed and notarized, from Ember's downloads, and updates
+itself from there ([Publishing the Mac app](#publishing-the-mac-app)). Every version before its full
+release, 1.0.0, calls itself a beta, as "Ember 0.1.0 beta", in its About window and as it updates, while
+its number stays plain, so that the betas and the full release are offered by the same feed.
 Windows' and Linux's aren't signed yet, so there's no download of them, and the builds GitHub Actions
 makes of them are for trying a change. None is released on this repository's Releases page, which is
 Ember's ([Releasing](../../docs/development.md#releasing)).
@@ -24,6 +26,10 @@ removes the one in front, which forgets its address and your sign-in there.
   the app names the server, with **Sign into a different server**, which asks for another server's
   address, as **Add Server…** does. The app draws it itself, so it shows whatever version of Ember the
   server runs, in the server's colors.
+- On a Mac, the server's pages reach the top of its window, with the window's buttons in Ember's top
+  bar, as Slack's are, so the workspace's theme colors the whole window, its sign-in page included. A
+  page that doesn't draw the window's title bar itself, such as a sign-in the window passes through, or
+  any page of a server running Ember 0.8.0 beta 7 or older, gets one the app draws.
 - Each server keeps its sign-in, storage and permissions apart from every other server's, as a browser
   profile would.
 - Closing a server's window puts it out of sight, still running, so its notifications keep coming until
@@ -46,19 +52,39 @@ removes the one in front, which forgets its address and your sign-in there.
   Memberful's members a code itself asks for it on its own sign-in page, with no link to follow, so
   signing in stays on the server. A server that moves to its custom domain is followed there. A page of
   the server that opens in a new tab opens in a window of its own, which is the server's too.
-- The server's own pages may use the camera, microphone and speakers for huddles, notifications, the
+- The server's own pages may use the camera, microphone and speakers for hangs, notifications, the
   clipboard, full screen and keeping the screen awake, and nothing else. On a Mac, macOS asks once whether Ember
   may use the camera and microphone, and the app says where in System Settings to allow them if not.
 - Downloads ask where to save, starting in your Downloads folder.
 - Ember's icon follows your system's appearance: macOS 26 draws it light, dark or tinted, as it does
   its own apps' icons, and on Windows and Linux the icon of each of the app's windows turns dark with
   the system while the app runs. Older macOS, and the Start menu, desktop and installer, show it light.
-- The Mac app from Ember's downloads keeps itself up to date. It looks for a new version a little after
-  it starts and every four hours while it runs, downloads it, and installs it as it quits, or as soon
-  as you click the notification that says it's ready. **Check for Updates…** in the Ember menu looks
-  now, and turns into **Restart to Update** once a version is ready. Other builds are updated by hand.
+- Every packaged beta checks for updates 30 seconds after startup and every four hours while it runs.
+  **Check for Updates…** in the Ember menu on a Mac, or Help on Windows and Linux, checks right away.
+  The signed Mac app downloads a new version and installs it at quit, or sooner if
+  you choose **Restart to Update**. When you check yourself, a small window shows how far the download
+  is, then offers **Restart Now** or **Later**. You can close it while the version downloads, and
+  **Downloading Update…** in the menu shows it again. Test builds without an installation feed notify
+  you when a new desktop version is published. Click the notification to get the signed Mac app or find
+  Windows and Linux test builds in GitHub Actions. Running from source skips update checks.
 
-Not yet: sharing a screen in a huddle, and links that open the app.
+Not yet: sharing a screen in a hang, and links that open the app.
+
+## Error reports
+
+The Mac app from Ember's downloads sends NYLLON LLC reports of what goes wrong in it, through PostHog, so
+that it can be fixed: errors the app doesn't catch, crashes of the processes that show pages, and pages
+and updates that fail to load, each with the app's version, the system's and the error's stack within
+the app. A report says what went wrong, never where: no server's address, page, email address, IP
+address or message goes with it, nor the name of your home folder, and each copy of the app is known
+only by a random id of its own. Errors in a server's own pages aren't reported, as those are the
+server's. **Help → Send Error Reports** turns them off, and on again. No other build sends any.
+
+To give the app the PostHog project to send them to, add its **Project API key**, which starts `phc_`
+and is public, as the variable `POSTHOG_KEY` in the `desktop-signing` environment
+([Signing the Mac app](#signing-the-mac-app)). The app sends to PostHog's US cloud. Each Mac app signed
+from then on sends reports, `$exception` events whose `source` says where they came from, which
+PostHog's **Error tracking** lists.
 
 ## Opening a build that isn't signed
 
@@ -119,18 +145,21 @@ The code calls each server added to the app a site, as `sites.ts` keeps them, an
 one Add Site. It is in `src/`: `main.ts` starts the app, `site-window.ts` opens each site's window and keeps it
 to the site (with `navigation.ts`), `site-session.ts` keeps each site's session and what it may use
 (`permissions.ts`), `site-check.ts` checks an address is an Ember, and `pages/` holds the app's own
-pages, Add Site and the page a window shows when its site doesn't answer. A site's pages hand the app
+pages, Add Site and the update window's, which `page-window.ts` opens windows for, and the page a
+site's window shows when the site doesn't answer. A site's pages hand the app
 what Ember's workspace socket says a push would show, since no push service reaches Electron, and how
 many conversations are unread, through `preload/site.cts` and `site-bridge.ts`, which match Ember's
 `apps/web/src/lib/desktop-app.ts`, and the same preload draws the server bar on the site's signed-out
 pages (`server-bar.ts`); `site-notifications.ts` shows the notifications, `app-badge.ts`
 counts the unread on the app's icon (drawn by `badge-image.ts` on Windows), `tray.ts` keeps the
 tray's icon, `app-icon.ts` gives the windows the app's icon in the system's appearance on Windows
-and Linux, and `app-updates.ts` keeps the app up to date where it was packaged with a feed to update
-from, as the Mac app published to Ember's downloads is. Electron's security checklist holds throughout: every window is sandboxed with context
-isolation and no Node, and only two kinds of page have a preload: Add Site's, which exposes one
-function, and the sites' windows', whose bridge, and the server bar's button, the app heeds only from
-the site's own pages, and the button only as someone clicks it.
+and Linux, `app-updates.ts` installs updates from the packaged feed, whose downloads `update-window.ts`
+shows, and checks the published version
+at `https://update.nyllon.com/ember/mac/latest-mac.yml` for betas without one. `error-reports.ts` sends error reports where it was
+packaged with a PostHog project's key ([Error reports](#error-reports)). Electron's security checklist holds throughout: every window is sandboxed with context
+isolation and no Node, and only three kinds of page have a preload: Add Site's, which exposes one
+function, the update window's, which exposes two, and the sites' windows', whose bridge, and the server
+bar's button, the app heeds only from the site's own pages, and the button only as someone clicks it.
 
 GitHub Actions' **Desktop** workflow type-checks, tests and packages the app on macOS, Windows and
 Linux whenever a pull request changes it, checks that the Mac app starts, and keeps each system's
@@ -209,7 +238,8 @@ The Desktop workflow publishes main's, signed and notarized as above, when it's 
 - each chip's zip and disk image, named with the version, such as `Ember-1.0.0-mac-arm64.zip`, with their
   block maps, which let an update download only what's changed;
 - the disk images again as `Ember-mac-arm64.dmg`, for Apple silicon, and `Ember-mac-x64.dmg`, for Intel,
-  whose addresses don't change, for a download page to link to;
+  whose addresses don't change, since every Ember links to them from **Get the App**, which it offers
+  people using it in a browser on a Mac (`apps/web/src/lib/mac-app.ts`);
 - and last the feed, `latest-mac.yml`, which offers the version to every copy of the app.
 
 Every signed build updates itself from the downloads once the workflow has their address, the ones kept

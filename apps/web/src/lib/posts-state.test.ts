@@ -36,12 +36,6 @@ describe("postsReducer", () => {
     expect(ids(postsReducer(older, { type: "frame", frame: { type: "posts", before: null, posts: [post("p4")], hasMore: true } }))).toEqual(["p4"]);
   });
 
-  it("leaves a join line out of the feed", () => {
-    const state = loaded([post("p1")]);
-    const joined = { ...message("p2"), joined: true as const };
-    expect(ids(postsReducer(state, { type: "frame", frame: { type: "message.created", message: joined, seq: 1 } }))).toEqual(["p1"]);
-  });
-
   it("puts a new post on top, and moves a post up with a reply only once the reader asks", () => {
     // Ids sort by when they were made, as the room's do.
     let state = loaded([post("02"), post("01", ["03", "04"])].sort((a, b) => (a.activeId < b.activeId ? 1 : -1)));
@@ -59,6 +53,19 @@ describe("postsReducer", () => {
     // A reply to a comment leaves the post's newest comments as they are.
     state = postsReducer(state, { type: "frame", frame: { type: "message.created", message: { ...message("07", "01"), replyToId: "04" }, seq: 3 } });
     expect(state.posts.find((p) => p.message.id === "01")!.replies.map((r) => r.id)).toEqual(["03", "04"]);
+  });
+
+  it("never shows a join line or a huddle card as a post, however it arrives", () => {
+    const state = loaded([post("p1")]);
+    const joined: Message = { ...message("p2"), body: "<p>joined the room</p>", joined: true };
+    const huddle: Message = { ...message("p3"), huddle: { startedAt: "2026-11-10T12:00:00.000Z" } };
+    for (const system of [joined, huddle]) {
+      const next = postsReducer(state, { type: "frame", frame: { type: "message.created", message: system, seq: 1 } });
+      // Untouched, not even marked stale or moved, so nothing asks the room again.
+      expect(next).toBe(state);
+    }
+    // A message that's neither still shows.
+    expect(ids(postsReducer(state, { type: "frame", frame: { type: "message.created", message: message("p4"), seq: 2 } }))).toEqual(["p4", "p1"]);
   });
 
   it("asks again when a reply comes to a post it doesn't have", () => {

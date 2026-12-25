@@ -20,6 +20,8 @@ const fileOf = (share: ReturnType<typeof vi.fn>, call: number) => (share.mock.ca
 
 afterEach(() => {
   delete (navigator as Partial<Navigator>).share;
+  delete (navigator as Partial<Navigator>).canShare;
+  delete (navigator as { userActivation?: unknown }).userActivation;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -29,6 +31,7 @@ describe("Download and share files", () => {
     const share = vi.fn().mockRejectedValueOnce(tooLate()).mockResolvedValue(undefined);
     const fetch = vi.fn().mockResolvedValue(moon());
     stub(share, fetch);
+    Object.defineProperty(navigator, "canShare", { value: () => true, configurable: true });
 
     expect(await shareFile(MOON)).toBe("ready");
     expect(await shareFile(MOON)).toBe("opened");
@@ -64,6 +67,33 @@ describe("Download and share files", () => {
     expect(await shareFile(MOON)).toBe("failed");
     expect(await shareFile(MOON)).toBe("failed");
     expect(share).not.toHaveBeenCalled();
+  });
+
+  it("doesn't ask for another click when the browser can't share the file", async () => {
+    const share = vi.fn().mockRejectedValue(tooLate());
+    const canShare = vi.fn().mockReturnValue(false);
+    stub(share, vi.fn().mockResolvedValue(moon()));
+    Object.defineProperty(navigator, "canShare", { value: canShare, configurable: true });
+
+    expect(await shareFile(MOON, "Moon")).toBe("failed");
+    expect(canShare).toHaveBeenCalledWith({ title: "Moon", text: "", files: [expect.any(File)] });
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it("asks for another click only once the first has expired, for a browser that says it can share any file", async () => {
+    // As Chrome says it can share a program, and refuses it right in the click.
+    const share = vi.fn().mockRejectedValueOnce(new DOMException("Permission denied", "NotAllowedError")).mockRejectedValueOnce(tooLate()).mockResolvedValue(undefined);
+    let clicked = true;
+    stub(share, vi.fn().mockResolvedValue(moon()));
+    Object.defineProperty(navigator, "canShare", { value: () => true, configurable: true });
+    Object.defineProperty(navigator, "userActivation", { value: { get isActive() { return clicked; } }, configurable: true });
+
+    expect(await shareFile(MOON)).toBe("failed");
+    clicked = false;
+    expect(await shareFile(MOON)).toBe("ready");
+    clicked = true;
+    expect(await shareFile(MOON)).toBe("opened");
+    expect(share).toHaveBeenCalledTimes(3);
   });
 
   it("fails for a file the browser won't share, even one kept for a fresh click", async () => {

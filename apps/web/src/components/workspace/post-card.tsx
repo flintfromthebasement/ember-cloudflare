@@ -98,7 +98,7 @@ export function PostCard({ post, roomName, frames, me, actions, editing, editors
 
   return (
     <article aria-label={`Post by ${message.creator.name}`} className={CARD}>
-      <MessageItem message={message} me={me} threaded={false} editing={editing.has(message.id)} actions={actions} editors={editors} post />
+      <MessageItem message={message} me={me} threaded={false} editing={editing.has(message.id)} actions={actions} editors={editors} post focused={alone} />
 
       <div className="mx-5 mt-1 flex items-center gap-3 border-t pt-2 text-[13px] text-message-muted max-md:mx-3">
         <span className="flex items-center gap-1.5">
@@ -144,6 +144,7 @@ export function PostCard({ post, roomName, frames, me, actions, editing, editors
             frames={frames}
             postId={message.id}
             focused={comment.id === focusId}
+            focusId={focusId}
             closed={closed}
           />
         ))}
@@ -177,11 +178,13 @@ interface CommentProps {
   frames: RoomFrames;
   postId: string;
   focused: boolean;
+  /** The comment or reply a permalink names, so a long one opens folded-out. */
+  focusId?: string;
   closed: boolean;
 }
 
 /** A comment, Reply under it, and its replies, opened in place, oldest first, with a reply box where the reader replies. */
-function Comment({ comment, state, me, actions, editing, editors, place, replying, onReply, onCloseReply, onSent, onLoadReplies, frames, postId, focused, closed }: CommentProps) {
+function Comment({ comment, state, me, actions, editing, editors, place, replying, onReply, onCloseReply, onSent, onLoadReplies, frames, postId, focused, focusId, closed }: CommentProps) {
   const row = useRef<HTMLDivElement>(null);
   const replies = state.replies[comment.id];
   const shownReplies = replies?.open ? replies.replies : [];
@@ -199,14 +202,14 @@ function Comment({ comment, state, me, actions, editing, editors, place, replyin
 
   return (
     <div ref={row} data-comment-id={comment.id} className={cn(focused && "bg-mention/10")}>
-      <MessageItem message={comment} me={me} threaded={false} editing={editing.has(comment.id)} actions={actions} editors={editors} thread={place} />
+      <MessageItem message={comment} me={me} threaded={false} editing={editing.has(comment.id)} actions={actions} editors={editors} thread={place} focused={focused} />
       {!comment.deleted && !closed && <ReplyLink onClick={() => onReply()} />}
 
       {(shownReplies.length > 0 || hidden > 0 || replying) && (
         <div className={REPLIES}>
           {shownReplies.map((reply) => (
             <div key={reply.id} data-comment-id={reply.id}>
-              <MessageItem message={reply} me={me} threaded={false} editing={editing.has(reply.id)} actions={actions} editors={editors} thread={place} />
+              <MessageItem message={reply} me={me} threaded={false} editing={editing.has(reply.id)} actions={actions} editors={editors} thread={place} focused={reply.id === focusId} />
               {!closed && <ReplyLink onClick={() => onReply(reply)} />}
               {box(reply)}
             </div>
@@ -244,10 +247,11 @@ function mentionMarkup(person: User, people: People): string {
 }
 
 /** Sends `body` as a comment on `postId`, or a reply to `replyToId`, answering whether it went. */
-function sendComment(frames: RoomFrames, postId: string, body: string, replyToId?: string): AddPreview | null {
+function sendComment(frames: RoomFrames, postId: string, body: string, replyToId?: string, unpreviewed: string[] = []): AddPreview | null {
   if (isTooLong(body, writtenBody(body).plainText)) return null;
   const clientMessageId = crypto.randomUUID();
-  const sent = frames.send({ type: "message.create", clientMessageId, body, parentId: postId, ...(replyToId !== undefined && { replyToId }) });
+  const some = unpreviewed.length > 0 ? { unpreviewed } : {};
+  const sent = frames.send({ type: "message.create", clientMessageId, body, parentId: postId, ...(replyToId !== undefined && { replyToId }), ...some });
   return sent ? previewAdderOf(frames.send, clientMessageId) : null;
 }
 
@@ -282,7 +286,7 @@ function CommentBox({ roomId, postId, me, frames, autoFocus }: { roomId: string;
         threadId={postId}
         posts
         placeholder="Write a comment…"
-        onSend={(body) => sendComment(frames, postId, body)}
+        onSend={(body, _alsoSend, unpreviewed) => sendComment(frames, postId, body, undefined, unpreviewed)}
         onSendFiles={(files) => {
           for (const file of files) void uploadFile(roomId, file, crypto.randomUUID(), () => {}, { parentId: postId, alsoSend: false }).catch(() => {});
         }}
@@ -316,8 +320,8 @@ function ReplyBox({ roomId, postId, commentId, to, me, frames, onClose, onSent }
         posts
         files={false}
         placeholder={mention ? `Reply to ${mention.name}…` : "Write a reply…"}
-        onSend={(body) => {
-          const sent = sendComment(frames, postId, body, commentId);
+        onSend={(body, _alsoSend, unpreviewed) => {
+          const sent = sendComment(frames, postId, body, commentId, unpreviewed);
           if (sent) onSent();
           return sent;
         }}

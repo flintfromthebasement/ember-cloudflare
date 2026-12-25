@@ -9,6 +9,9 @@ import { isSecure } from "./site-address.ts";
 /** Where the site's window goes for an address: to it, outside the app, or nowhere. */
 export type Destination = "window" | "outside" | "nowhere";
 
+/** Where Ember's sign-in page is. */
+const SIGN_IN_PAGE = "/session/new";
+
 /** Where Ember's sign-in page sends Sign in with Memberful and SSO, which the site redirects to its Memberful site or single sign-on provider. */
 export const SIGN_IN_PATHS = ["/auth/memberful", "/auth/sso"];
 
@@ -26,14 +29,26 @@ export function destinationOf(url: string, site: string, passingThrough: string 
   return OUTSIDE.has(to.protocol) ? "outside" : "nowhere";
 }
 
+/** Whether `url` is the sign-in page of the site at `site`, an origin. */
+export function isSignInPage(url: string, site: string): boolean {
+  const to = URL.parse(url);
+  return to !== null && to.origin === site && to.pathname === SIGN_IN_PAGE;
+}
+
+/** Whether `url` starts signing in with Memberful or SSO on the site at `site`, an origin. */
+export function isSignInStart(url: string, site: string): boolean {
+  const to = URL.parse(url);
+  return to !== null && to.origin === site && SIGN_IN_PATHS.includes(to.pathname);
+}
+
 /**
  * The origin a window of the site at `site` passes through as someone signs in, as the site redirects
  * its Sign in with Memberful or SSO, `from`, to its Memberful site or single sign-on provider, `to`; or
  * null for any other redirect.
  */
 export function passageOf(from: string, to: string, site: string): string | null {
-  const [leaving, arriving] = [URL.parse(from), URL.parse(to)];
-  if (leaving?.origin !== site || !SIGN_IN_PATHS.includes(leaving.pathname)) return null;
+  if (!isSignInStart(from, site)) return null;
+  const arriving = URL.parse(to);
   return arriving !== null && isSecure(arriving) && arriving.origin !== site ? arriving.origin : null;
 }
 

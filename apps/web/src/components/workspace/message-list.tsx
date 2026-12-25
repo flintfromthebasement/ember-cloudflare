@@ -421,6 +421,7 @@ export function MessageList({
                     thread={thread?.place}
                     open={message.id === openThread}
                     roomName={roomName}
+                    focused={message.id === state.focus?.messageId}
                   />
                 </div>
               );

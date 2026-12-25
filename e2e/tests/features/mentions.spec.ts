@@ -126,6 +126,73 @@ test.describe("@-mention people", () => {
     await expect(mention(zed.composer(), `Bea ${tag}`)).toHaveCount(2);
   });
 
+  test("picks with a quick Tab or Enter from the list for all that's typed, waiting for it, not from the list for less", async ({ members, participant }) => {
+    const tag = newTag();
+    await participant(`Ann ${tag}`);
+    await participant(`Zoe ${tag}flint`);
+    const mo = await members.signIn(`Mo ${tag}`);
+    // The answer for all of it comes slowly, as on a slow connection, so the key comes while the list is still Lexxy's for less.
+    await mo.page.route(
+      (url) => url.pathname === "/api/autocompletable/users" && url.searchParams.get("filter") === `${tag}flint`,
+      async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        await route.continue();
+      },
+    );
+
+    for (const key of ["Tab", "Enter"]) {
+      await typeMention(mo.composer(), tag);
+      await expect(offered(mo)).toHaveText([`Ann ${tag}`, `Mo ${tag}`, `Zoe ${tag}flint`]);
+      await mo.composer().pressSequentially("flint");
+      await mo.composer().press(key);
+      await listClosed(mo);
+    }
+    await expect(mention(mo.composer(), `Zoe ${tag}flint`)).toHaveCount(2);
+    await expect(mention(mo.composer(), `Ann ${tag}`)).toHaveCount(0);
+    await expect(mo.page.getByRole("article")).toHaveCount(0);
+  });
+
+  test("picks with a Tab or Enter pressed before the list first shows once it does, keeping focus and sending nothing", async ({ members, participant }) => {
+    const tag = newTag();
+    await participant(`Ann ${tag}`);
+    await participant(`Zoe ${tag}flint`);
+    const mo = await members.signIn(`Mo ${tag}`);
+    await mo.page.route("**/api/autocompletable/users?**", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await route.continue();
+    });
+
+    // The list is hidden until then, so the mention's what says it's been picked.
+    for (const [index, key] of ["Tab", "Enter"].entries()) {
+      await mo.composer().pressSequentially(`@${tag}flint`);
+      await mo.composer().press(key);
+      await expect(mention(mo.composer(), `Zoe ${tag}flint`)).toHaveCount(index + 1);
+      await listClosed(mo);
+    }
+    await expect(mo.composer()).toBeFocused();
+    await expect(mo.page.getByRole("article")).toHaveCount(0);
+  });
+
+  test("leaves a Tab or Enter to the list once it's for all that's typed, and to the text once Escape's closed it", async ({ members, participant }) => {
+    const tag = newTag();
+    await participant(`Bea ${tag}`);
+    const zed = await members.signIn(`Zed ${tag}`);
+
+    await typeMention(zed.composer(), tag);
+    await expect(offered(zed)).toHaveText([`Bea ${tag}`, `Zed ${tag}`]);
+    await zed.composer().press("ArrowDown");
+    await zed.composer().press("Enter");
+    await listClosed(zed);
+    await expect(mention(zed.composer(), `Zed ${tag}`)).toBeVisible();
+
+    await typeMention(zed.composer(), `zz${tag}`);
+    await expect(prompt(zed)).toHaveText("No matches");
+    await zed.composer().press("Escape");
+    await listClosed(zed);
+    await zed.composer().press("Enter");
+    await expect(zed.message(`zz${tag}`)).toBeVisible();
+  });
+
   test("lists someone whose username starts with what follows @ too, showing it after their name", async ({ members, participant, request }) => {
     const tag = newTag();
     const grace = await participant(`Grace ${tag}`);

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { api, apiWith, builtPages, cookieOf, freshDeploy } from "./support";
 
-const manifest = async (path = "/webmanifest.json") => (await (await api(path)).json()) as Record<string, unknown>;
+// Without a short name, whatever wrangler.jsonc's vars say.
+const manifest = async (path = "/webmanifest.json") => (await (await apiWith({ EMBER_APP_SHORT_NAME: undefined }, path)).json()) as Record<string, unknown>;
 
 beforeEach(freshDeploy);
 
@@ -49,6 +50,12 @@ describe("Web app manifest", () => {
         { src: "/screenshots/dark-mode.png", sizes: "1080x2400", form_factor: "narrow", label: "Full support for dark mode, customizable to your brand." },
       ],
     });
+  });
+
+  it("gives the app a short name only when EMBER_APP_SHORT_NAME sets one", async () => {
+    expect(await manifest()).not.toHaveProperty("short_name");
+    expect(await (await apiWith({ EMBER_APP_SHORT_NAME: " Engines " }, "/webmanifest.json")).json()).toMatchObject({ name: "Ember", short_name: "Engines" });
+    expect(await (await apiWith({ EMBER_APP_SHORT_NAME: " " }, "/webmanifest.json")).json()).not.toHaveProperty("short_name");
   });
 
   it("answers at /webmanifest too, and refuses any format but JSON", async () => {

@@ -140,17 +140,52 @@ describe("Posts rooms", () => {
     expect(last.posts.map(({ message }) => message.id)).toEqual([made[1]!.id]);
   });
 
-  it("leaves join lines out of its posts", async () => {
-    const room = await freshRoom("posts-join-lines");
-    const ada = await connect(room, "Ada");
-    const hello = await post(ada, "<p>Hello</p>");
-    const line = await post(ada, "<p>joined the room</p>");
-    await roomSql(room, "UPDATE messages SET joined = 1 WHERE id = ?", line.id);
-    expect((await postsOf(ada)).posts.map(({ message }) => message.id)).toEqual([hello.id]);
-  });
-
   it("answers an empty room with no posts", async () => {
     const ada = await connect(await freshRoom("posts-empty"), "Ada");
+    expect(await postsOf(ada)).toEqual({ type: "posts", before: null, posts: [], hasMore: false });
+  });
+});
+
+describe("System messages in a posts room", () => {
+  const HUDDLE = JSON.stringify({ startedAt: "2026-12-17T12:00:00.000Z" });
+
+  it("leaves join lines and huddle cards out of the feed and out of single posts, a legacy huddle with a thread too, so pages stay full", async () => {
+    const room = (await createRoom("squelched", { posts: true })).id;
+    const ada = await connect(room, "Ada");
+    const first = await post(ada, "<p>First</p>");
+    const huddle = await post(ada, "<p>Huddle</p>");
+    const line = await post(ada, "<p>joined the room</p>");
+    const second = await post(ada, "<p>Second</p>");
+    const third = await post(ada, "<p>Third</p>");
+    // Before the room was a posts room the huddle had a thread, whose reply is now the newest activity there is.
+    const legacy = await reply(ada, huddle, "<p>Who's in?</p>");
+    await roomSql(room, "UPDATE messages SET huddle = ? WHERE id = ?", HUDDLE, huddle.id);
+    await roomSql(room, "UPDATE messages SET joined = 1 WHERE id = ?", line.id);
+
+    // Two to a page, as the room asks for three: were the huddle's thread or the cards counted, a page would come short or have no more after it.
+    const newest = await postsOf(ada, undefined, 2);
+    expect(newest.posts.map(({ message }) => message.id)).toEqual([third.id, second.id]);
+    expect(newest.hasMore).toBe(true);
+    const oldest = await postsOf(ada, newest.posts.at(-1)!.activeId, 2);
+    expect(oldest.posts.map(({ message }) => message.id)).toEqual([first.id]);
+    expect(oldest.hasMore).toBe(false);
+    const all = await postsOf(ada, undefined, 3);
+    expect(all.posts.map(({ message }) => message.id)).toEqual([third.id, second.id, first.id]);
+    expect(all.hasMore).toBe(false);
+
+    for (const system of [huddle, line, legacy]) {
+      ada.send({ type: "post.open", postId: system.id });
+      expect(await ada.next("post")).toEqual({ type: "post", postId: system.id, post: null });
+    }
+    ada.send({ type: "post.open", postId: first.id });
+    expect((await ada.next("post")).post?.message.id).toBe(first.id);
+  });
+
+  it("leaves nothing but its cards out of a feed that has only them", async () => {
+    const room = (await createRoom("only-cards", { posts: true })).id;
+    const ada = await connect(room, "Ada");
+    const line = await post(ada, "<p>joined the room</p>");
+    await roomSql(room, "UPDATE messages SET joined = 1 WHERE id = ?", line.id);
     expect(await postsOf(ada)).toEqual({ type: "posts", before: null, posts: [], hasMore: false });
   });
 });

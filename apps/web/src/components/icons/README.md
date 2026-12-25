@@ -35,6 +35,8 @@ Both are small, as browsers fetch the favicon while the page loads: in Lighthous
 delayed a room's largest paint by about 390 ms on mobile and 80 ms on desktop. For the same reason,
 while the workspace has a logo the app points both at the logo's 192-pixel variant, and only the Apple
 touch icon at its 512-pixel one (`hooks/use-account-logo.ts`).
+Get the App (`workspace/get-the-app.tsx`) shows the squares themselves, their corners rounded, the light
+one or the dark one as Ember's own appearance has it.
 The desktop app's icons are drawn from the same squares: `apps/desktop/build/icon.png` (1024px) and
 `apps/desktop/src/icons/` (256px, light and dark) as the home-screen icon is, and the Mac's Icon
 Composer icon, `apps/desktop/build/icon.icon`, from each square's flame, with a white one for macOS's

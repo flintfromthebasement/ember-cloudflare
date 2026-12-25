@@ -9,6 +9,7 @@ import {
   type DirectRoom,
   type Directory,
   type Me,
+  type MessageHang,
   type NewWorkspace,
   type RoomId,
   type SearchResults,
@@ -77,6 +78,16 @@ async function newKeyFor(administrator: Session, bot: BotSettings): Promise<BotS
   expect(response.status, await response.clone().text()).toBe(200);
   return ((await response.json()) as BotAnswer).bot;
 }
+
+/** `text` as a pattern that matches it alone. */
+const literally = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The address the bot API gives `bot` for room `room`'s file at `url`: the file's address under the
+ * room's address for bots, with a key for that file alone where the bot's own goes.
+ */
+const botFileAddress = (room: RoomId, bot: Pick<BotSettings, "id">, url: string) =>
+  expect.stringMatching(new RegExp(`^${literally(`${origin}/rooms/${room}/${bot.id}-`)}[0-9a-f]{32}${literally(`/files/${url.split("/").slice(3).join("/")}`)}$`));
 
 /** Sets Ember up with a bot, which is in first run's general room. */
 async function withBot() {
@@ -176,6 +187,8 @@ interface ListedMessage {
   creator: { id: string; name: string; role: string; avatar_url: string };
   room: { id: RoomId };
   url: string;
+  joined?: true;
+  huddle?: MessageHang;
 }
 
 async function listedBy(key: string, room: RoomId, query = ""): Promise<ListedMessage[]> {
@@ -669,6 +682,47 @@ describe("Bots read messages", () => {
     expect(text).toContain("Shipped 🚀");
   });
 
+  it("marks a join line with joined: true and a hang's card with its huddle, in the room's page, its thread and a bot's own answers, and no other message with either key", async () => {
+    const { administrator, bot, general } = await withBot();
+    const inRoom = await connect(general, administrator);
+    inRoom.send({ type: "message.create", clientMessageId: "ada-1", body: "<p>Hello</p>" });
+    const { message: human } = await inRoom.next("message.created");
+    const line = await posted(bot.key, general, "joined the room");
+    const card = await posted(bot.key, general, "Started a huddle");
+    const regular = await posted(bot.key, general, "Regular");
+    const hang: MessageHang = { startedAt: "2026-12-17T12:00:00.000Z", endedAt: "2026-12-17T12:30:00.000Z", people: [administrator.user].map(({ id, name }) => ({ id, name })) };
+    await roomSql(general, "UPDATE messages SET joined = 1 WHERE id = ?", line);
+    await roomSql(general, "UPDATE messages SET huddle = ? WHERE id = ?", JSON.stringify(hang), card);
+
+    const text = await (await readAs(bot.key, general)).text();
+    const listed = JSON.parse(text) as ListedMessage[];
+    expect(listed.map(({ id }) => id)).toEqual([human.id, line, card, regular]);
+    expect(listed[1]!.joined).toBe(true);
+    expect(listed[1]).not.toHaveProperty("huddle");
+    expect(listed[2]!.huddle).toEqual(hang);
+    expect(listed[2]).not.toHaveProperty("joined");
+    for (const message of [listed[0]!, listed[3]!]) {
+      expect(Object.keys(message)).toEqual(["id", "created_at", "body", "creator", "room", "url"]);
+    }
+    // A hang still going has no end or people yet.
+    await roomSql(general, "UPDATE messages SET huddle = ? WHERE id = ?", JSON.stringify({ startedAt: hang.startedAt }), card);
+    expect((await listedBy(bot.key, general))[2]!.huddle).toEqual({ startedAt: hang.startedAt });
+
+    // A thread read leads with its message, so a huddle card that has a thread and a join line read as one carry their flags there too.
+    const reply = await api(botPath(general, bot.key, `?thread=${card}`), { method: "POST", body: "Who's in?", headers: FORM_TYPE });
+    expect(reply.status).toBe(201);
+    const thread = await listedBy(bot.key, general, `?thread=${card}`);
+    expect(thread[0]).toMatchObject({ id: card, huddle: { startedAt: hang.startedAt } });
+    expect(thread[1]).not.toHaveProperty("huddle");
+    expect(thread[1]).not.toHaveProperty("joined");
+    const joinedThread = await listedBy(bot.key, general, `?thread=${line}`);
+    expect(joinedThread[0]).toMatchObject({ id: line, joined: true });
+
+    // An answer to the bot's own edit is written as the list writes it.
+    const edited = await editAs(bot.key, general, regular, "Regular, edited");
+    expect(Object.keys((await edited.json()) as object)).toEqual(["id", "created_at", "body", "creator", "room", "url"]);
+  });
+
   it("writes a file message with its file's name as its plain text and no HTML, as Campfire writes a message without rich text", async () => {
     const { administrator, bot, general } = await withBot();
     const message = await upload(administrator, general, "moon.jpg", recordedImage("moon-thumb.jpg"));
@@ -687,21 +741,61 @@ describe("Bots read messages", () => {
     expect(first).not.toHaveProperty("attachment");
     expect(second).toMatchObject({
       id: message.id,
-      attachment: { filename: "moon.jpg", content_type: "image/jpeg", byte_size: message.attachment.byteSize, url: `${origin}${message.attachment.url}` },
+      attachment: { filename: "moon.jpg", content_type: "image/jpeg", byte_size: message.attachment.byteSize, url: botFileAddress(general, bot, message.attachment.url) },
     });
     expect(Object.keys(second!)).toEqual(["id", "created_at", "body", "attachment", "creator", "room", "url"]);
-    expect(second!.attachment!.url).not.toContain(bot.key);
-    expect(body).not.toContain(bot.key);
+    expect(body).not.toContain(tokenOf(bot));
 
     const file = await apiWith({}, second!.attachment!.url);
     expect(file.status).toBe(200);
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(recordedImage("moon-thumb.jpg"));
+    // Where people open it, it opens only for someone signed in.
+    expect((await api(message.attachment.url, { redirect: "manual" })).status).toBe(302);
 
     // A bot reads no file in a room it isn't in, as it reads nothing there.
     const secrets = await createRoom("Secrets", { closedTo: [administrator.user.id], as: administrator });
     await upload(administrator, secrets.id, "plans.jpg", recordedImage("moon-thumb.jpg"));
     const refused = await readAs(bot.key, secrets.id);
     expect([refused.status, await refused.text()]).toEqual([404, ""]);
+  });
+
+  it("opens a file for a bot with its address's key for that file, which opens nothing else, only while the key it was given with does", async () => {
+    const { administrator, bot, general } = await withBot();
+    const room = await createRoom("Launch", { closedTo: [administrator.user.id, bot.id], as: administrator });
+    const moon = await upload(administrator, room.id, "moon.jpg", recordedImage("moon-thumb.jpg"));
+    const earth = await upload(administrator, room.id, "earth.png", recordedImage("earth-thumb.png"));
+    const addressFor = async (key: string, { id }: { id: string }) => (await listedBy(key, room.id)).find((message) => message.id === id)!.attachment!.url;
+    const moonAddress = await addressFor(bot.key, moon);
+    const fileKey = new URL(moonAddress).pathname.split("/")[3]!;
+    const shown = await apiWith({}, moonAddress);
+    expect(shown.status).toBe(200);
+    // As a browser's file goes: without a page's policy, which Chrome's PDF viewer is particular about, or Campfire's version.
+    expect([shown.headers.has("Content-Security-Policy"), shown.headers.has("X-Version"), shown.headers.get("Cache-Control")]).toEqual([false, false, "max-age=3600, private"]);
+    const head = await apiWith({}, moonAddress, { method: "HEAD" });
+    expect([head.status, head.headers.get("Content-Length")]).toEqual([200, String(moon.attachment.byteSize)]);
+
+    // It's no key to the room's messages, nor to its other files, nor to the file under another room's address.
+    expect((await readAs(fileKey, room.id)).status).toBe(401);
+    expect((await postAs(fileKey, room.id, "Hello")).status).toBe(401);
+    const earthAddress = await addressFor(bot.key, earth);
+    expect((await apiWith({}, earthAddress.replace(/^(.+?\/rooms\/[^/]+\/)[^/]+/, `$1${fileKey}`))).status).toBe(401);
+    expect((await apiWith({}, moonAddress.replace(`/rooms/${room.id}/`, `/rooms/${general}/`))).status).toBe(404);
+    const unsigned = await apiWith({}, moonAddress.replace(/\/[^/]+\/moon\.jpg$/, "/signature/moon.jpg"));
+    expect([unsigned.status, await unsigned.text()]).toEqual([404, ""]);
+
+    // Once the bot has a new key, its old key's addresses open nothing, and its new key's do.
+    const renewed = await newKeyFor(administrator, bot);
+    const stale = await apiWith({}, moonAddress);
+    expect([stale.status, await stale.json()]).toEqual([401, { error: "Unknown bot key" }]);
+    const renewedAddress = await addressFor(renewed.key, moon);
+    expect(renewedAddress).not.toBe(moonAddress);
+    expect((await apiWith({}, renewedAddress)).status).toBe(200);
+
+    // Nor once it's taken out of the room.
+    const takeBotOut = JSON.stringify({ kind: "closed", memberIds: [administrator.user.id] });
+    expect((await api(`/api/rooms/${room.id}`, { method: "PATCH", headers: { Cookie: administrator.cookie }, body: takeBotOut })).status).toBe(200);
+    const out = await apiWith({}, renewedAddress);
+    expect([out.status, await out.text()]).toEqual([404, ""]);
   });
 
   it("gives addresses on the host each request came to", async () => {
@@ -1008,6 +1102,8 @@ describe("Bot keys in logs", () => {
     const twice = withoutBotKeys("/rooms/1/5-Ab3xK9mQz1Rt/messages and /rooms/2/6-Cd4yL0nR2St7/messages.json");
     expect(twice).toBe("/rooms/1/[FILTERED]/messages and /rooms/2/[FILTERED]/messages.json");
     expect(withoutBotKeys("DELETE /rooms/1/5-Ab3xK9mQz1Rt/messages/9/boosts/11")).toBe("DELETE /rooms/1/[FILTERED]/messages/9/boosts/11");
+    // A file's key for a bot, in its key's place.
+    expect(withoutBotKeys("GET /rooms/1/5-0123456789abcdef0123456789abcdef/files/abc/def/moon.jpg")).toBe("GET /rooms/1/[FILTERED]/files/abc/def/moon.jpg");
     for (const path of ["/rooms/1", "/rooms/1/@5", "/api/rooms/1/socket", "/rooms/1/messages"]) expect(withoutBotKeys(path)).toBe(path);
   });
 

@@ -1,25 +1,29 @@
-import { memo, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useContext, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { CardAction, EphemeralMessage, Me, Message, User } from "@ember/protocol";
 import { isAllEmoji } from "@ember/richtext/dom";
 import { NavArrowRight } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
-import { useAccount } from "@/hooks/use-account";
+import { useAccount, useCollapsedLines } from "@/hooks/use-account";
 import { BlockingContext } from "@/hooks/use-blocking";
 import { ReportingContext } from "@/hooks/use-reporting";
 import { PeopleContext } from "@/hooks/use-directory";
+import { useHold } from "@/hooks/use-hold";
 import { usePersonCard } from "@/hooks/use-person-card";
-import { messagePath, permalinkOf, personPath, threadPath } from "@/hooks/use-route";
+import { messagePath, navigate, permalinkOf, personPath, threadPath } from "@/hooks/use-route";
 import { cardsQuote, dateTimeLabel, lastReplyLabel, timeLabel } from "@/lib/messages";
 import { isPending, type PendingMessage } from "@/lib/room-state";
 import { cn } from "@/lib/utils";
 import { AgentBadge, isAgent } from "./agent-badge";
+import { MemberBadgeOf } from "./member-badge";
 import { Attachment } from "./attachment";
 import { BotCards } from "./bot-card";
-import { HuddleShown, HuddleSummary, HuddleTile, HuddleTitle, isLive } from "./huddle-message";
+import { HangShown, HangSummary, HangTile, HangTitle, isLive } from "./hang-message";
+import { LongMessage } from "./long-message";
 import { MessageActionsMenu, type MessageActionsHandle } from "./message-actions-menu";
-import { MessageBody, shownBody } from "./message-body";
+import { MessageBody, PreviewRemoval, previewsApart, shownBody } from "./message-body";
 import { MessageBoosts } from "./message-boosts";
 import { FixedMessageEditor, MessageEditor, type MessageEditorHandle } from "./message-editor";
+import { matchesIn, SearchMarks } from "./search-marks";
 import { UploadCard } from "./upload-card";
 import { AvatarLink, UserAvatar } from "./user-avatar";
 
@@ -32,6 +36,8 @@ export interface MessageActions {
   edit: (messageId: string, body: string) => boolean;
   /** Returns whether the deletion was sent. */
   remove: (messageId: string) => boolean;
+  /** Takes the message's preview of `url` out, without marking it edited. Returns whether that was sent. */
+  unpreview: (messageId: string, url: string) => boolean;
   /** Clicks a button that acts on one of a message's cards, answering whether its bot took the click, once the room says. */
   click: (messageId: string, action: CardAction) => Promise<boolean>;
 }
@@ -52,6 +58,17 @@ export interface MessageEditors {
   /** Writes a reply in the composer, starting with `quote`, in place of what's written there. */
   reply: (quote: string) => void;
 }
+
+/**
+ * What a finger holding a message may be holding in place of the message: what it can press, which may
+ * answer a hold of its own, as a reaction does, the message's actions, and pictures and players, which
+ * the phone has a menu of its own for.
+ */
+const HELD_ON_ITS_OWN = [
+  "a[href], button, input, select, textarea, label, summary, [contenteditable], [role=button], [role=slider]",
+  "[data-slot=message-actions]",
+  "img, audio, video, iframe",
+].join(", ");
 
 /** The room a thread's panel shows beside, as the reader reads its name, and whether it's a DM. */
 export interface ThreadPlace {
@@ -75,10 +92,12 @@ interface Props {
   thread?: ThreadPlace;
   /** Whether the message's thread is open beside its room, which marks it there, as Slack does. */
   open?: boolean;
-  /** The name of the room the message is in, which a join line says its author joined, unless `thread` names it. */
-  roomName?: string;
   /** Whether it's a post in a posts room, whose card shows its replies in place of its thread's summary. */
   post?: boolean;
+  /** The name of the room the message is in, which a join line says its author joined, unless `thread` names it. */
+  roomName?: string;
+  /** Whether it's the message a permalink goes to, which shows a long message whole. */
+  focused?: boolean;
 }
 
 /**
@@ -95,6 +114,11 @@ function UnrenderableMessage() {
     </article>
   );
 }
+
+/** A phone or tablet, where tapping a message in a room opens its thread, as Slack's apps do. */
+const TAP_OPENS_THREAD = "(hover: none) and (pointer: coarse)";
+/** What a tap does something with already, so tapping it never opens the thread too. */
+const TAPPABLE = 'a, button, input, textarea, select, label, summary, video, audio, img, [contenteditable], [role="button"], [role="link"], [role="menuitem"]';
 
 /** How many replies a thread has, as its summary and its panel say it. */
 export const repliesLabel = (count: number) => (count === 1 ? "1 reply" : `${count} replies`);
@@ -224,7 +248,7 @@ function BlockedMessage({ onShow, ...place }: StandInProps & { onShow: () => voi
 
 /**
  * The author's name as the people directory lists them now, which runs to an ellipsis rather than wrap,
- * linking to their page and opening their card, as Slack's does, then the agent badge for an AI agent.
+ * linking to their page and opening their card, as Slack's does, then the agent badge for an AI agent, or their membership badge.
  */
 function Author({ user }: { user: User }) {
   const listed = useContext(PeopleContext).get(user.id) ?? user;
@@ -237,6 +261,7 @@ function Author({ user }: { user: User }) {
         </PageLink>
       </strong>
       {isAgent(listed) && <AgentBadge />}
+      <MemberBadgeOf user={listed} className="self-center" />
     </>
   );
 }
@@ -304,11 +329,11 @@ function JoinedRoom({ roomName, className }: { roomName: string | undefined; cla
 }
 
 /**
- * One message: a 36px avatar gutter, author and time, then the body. A huddle's message shows its huddle
- * where its author and its text would be (./huddle-message.tsx), and a join line says that its author
+ * One message: a 36px avatar gutter, author and time, then the body. A hang's message shows its hang
+ * where its author and its text would be (./hang-message.tsx), and a join line says that its author
  * joined the room in place of its text.
  */
-export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open, roomName, post }: Props) {
+export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open, post, roomName, focused = false }: Props) {
   const article = useRef<HTMLElement>(null);
   const menu = useRef<MessageActionsHandle>(null);
   const attachEditor = useCallback((editor: MessageEditorHandle | null) => editors.attach(message.id, editor), [editors, message.id]);
@@ -316,12 +341,25 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   const upload = isPending(message) ? message.upload : undefined;
   // The editor shows only while the message can still be changed.
   const editing = editorOpen && actions !== null && !pending;
+  // Whether the message has its actions, which a finger holding it opens with More actions showing, as
+  // Slack's apps open a message's menu, so where there's no mouse, as the bar's for fingers then, its text
+  // can't be selected.
+  const actionable = actions !== null && !pending && !editing;
+  const hold = useHold(
+    () => menu.current?.openActions(),
+    (event) => !(event.target as Element).closest(HELD_ON_ITS_OWN),
+  );
   const [customizing, setCustomizing] = useState(false);
   const customField = useRef<HTMLInputElement>(null);
   // The Custom reaction form goes as the editor opens, as the editor replaces the whole message.
   if (customizing && (editing || !actions)) setCustomizing(false);
   const mine = message.creator.id === me.id;
-  // Someone you've blocked's messages collapse until you show them, but for a huddle's and a join line, which are the room's.
+  // Its writer, or an administrator, as they can edit it, can take a preview out of it once it has gone.
+  const removePreview = useMemo(
+    () => (actions && !pending && !message.cards && (mine || me.administrator) ? (url: string) => void actions.unpreview(message.id, url) : null),
+    [actions, pending, message.cards, message.id, mine, me.administrator],
+  );
+  // Someone you've blocked's messages collapse until you show them, but for a hang's and a join line, which are the room's.
   const blocking = useContext(BlockingContext);
   const openReport = useContext(ReportingContext);
   const blocked = !mine && blocking.blocked.has(message.creator.id);
@@ -341,6 +379,15 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   );
   // A message's plain text holds its cards', which never show large.
   const allEmoji = !message.cards && isAllEmoji(message.plainText);
+  // A long message's text folds where the workspace has them fold, but for emoji, which show large, and
+  // where a search's results mark what it matched, which folding could hide.
+  const collapsedLines = useCollapsedLines();
+  const marks = useContext(SearchMarks);
+  const marked = useMemo(() => marks !== null && shown !== null && matchesIn(shown, marks).size > 0, [marks, shown]);
+  // Its link previews show whole under the folded text, and don't count toward its length. A message
+  // that's only previews has nothing to fold.
+  const apart = useMemo(() => previewsApart(shown ?? []), [shown]);
+  const foldsAfter = allEmoji || marked || apart.text.length === 0 ? null : collapsedLines;
   // A reply says where it's from, or where else it went, under its author's name, so it never follows on
   // without one.
   const context = message.parentId !== undefined && (!thread || message.alsoSent) && <ReplyContext message={message} thread={thread} />;
@@ -368,6 +415,17 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
     </PageLink>
   );
 
+  // A tap on what's only text or space in a message opens its thread, though not a tap on a link, button
+  // or file, nor one that ends a selection, nor in a thread's panel, a posts room, or the editor.
+  const tapToThread = !thread && !post && !pending && !editing && actions !== null && !message.huddle && !message.joined;
+  const tapped = (event: MouseEvent<HTMLElement>) => {
+    if (!tapToThread || event.defaultPrevented || !matchMedia(TAP_OPENS_THREAD).matches) return;
+    const target = event.target as Element;
+    if (target !== article.current && !target.closest("[data-body-content]")) return;
+    if (target.closest(TAPPABLE) || getSelection()?.isCollapsed === false) return;
+    navigate(threadPath(message.roomId, message.parentId ?? message.id));
+  };
+
   if (message.deleted) return <DeletedMessage message={message} thread={thread} open={open} post={post} />;
   if (blocked && !shownAnyway && !message.huddle && !message.joined) return <BlockedMessage message={message} thread={thread} open={open} post={post} onShow={() => setShownAnyway(true)} />;
   if (shown === null) return <UnrenderableMessage />;
@@ -375,8 +433,17 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   return (
     <article
       ref={article}
+      onClick={tapToThread ? tapped : undefined}
       // An upload stays busy until it's failed, so screen readers say why it failed but not every step it takes.
       aria-busy={(pending && !upload?.error) || undefined}
+      {...(actionable ? hold.handlers : {})}
+      // The click a phone may end a hold with would shut the actions it opened. The hold's handlers are off
+      // while the message can't be acted on, as while it's edited, so no click there ends one from before.
+      onClickCapture={(event) => {
+        if (!actionable || !hold.endedBy(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
       className={cn(
         "group/message relative grid grid-cols-[36px_minmax(0,1fr)] gap-x-2 px-5 hover:bg-message-hover max-md:grid-cols-[30px_minmax(0,1fr)] max-md:gap-x-2.5 max-md:px-3",
         // A message that starts a run has 4px more above it, so a new author starts 12px below the
@@ -385,21 +452,22 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
         // Where Message options is 44px, each message is at least as tall as it, so the buttons of short
         // messages in a row don't overlap.
         "touch:min-h-11",
+        actionable && "[@media_not_all_and_(hover:hover)_and_(pointer:fine)]:select-none",
         pending && !upload && "opacity-60",
-        // A huddle that's going on tints its message green, as Slack's does, unless its thread is open beside the room.
+        // A hang that's going on tints its message green, as Slack's does, unless its thread is open beside the room.
         message.huddle && isLive(message.huddle) && !open && "bg-positive/8 hover:bg-positive/8",
         open && "bg-hover",
       )}
     >
       {/* The avatar sits 8px down, level with the author's name, and 4px below where the editor starts. */}
-      {!threaded && (message.huddle ? <HuddleTile huddle={message.huddle} /> : <AvatarLink user={message.creator} square card className="mt-2 size-9 max-md:size-[30px]" />)}
+      {!threaded && (message.huddle ? <HangTile hang={message.huddle} /> : <AvatarLink user={message.creator} square card className="mt-2 size-9 max-md:size-[30px]" />)}
 
       {editing && (message.attachment || message.cards || message.huddle || message.joined) ? (
         <FixedMessageEditor ref={attachEditor} onDelete={() => actions.remove(message.id) && editors.returnFocus()} onClose={() => editors.close(message.id)}>
           {message.attachment ? (
             <Attachment file={message.attachment} />
           ) : message.huddle ? (
-            <HuddleShown huddle={message.huddle} roomId={message.roomId} meId={me.id} />
+            <HangShown hang={message.huddle} roomId={message.roomId} meId={me.id} />
           ) : message.joined ? (
             <JoinedRoom roomName={thread?.roomName ?? roomName} />
           ) : (
@@ -434,7 +502,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
             <h3 className="contents text-[15px]">{permalink}</h3>
           ) : (
             <h3 className="flex min-h-[22px] items-baseline gap-2 text-[15px] leading-[22px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-0.5 max-md:pr-[22px]">
-              {message.huddle ? <HuddleTitle huddle={message.huddle} /> : <Author user={message.creator} />}
+              {message.huddle ? <HangTitle hang={message.huddle} /> : <Author user={message.creator} />}
               {permalink}
               {edited}
             </h3>
@@ -444,14 +512,16 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
           {/* A grouped message has no header, so its mark follows the text, or the file a bot replaced. Where
               Message options is 44px, the text stops 32px short of the row's end, clear of it. A file message
               shows its file in place of its text, and its upload's
-              card until the room has it, a huddle's message what it says of its huddle, and a join line
-              that its author joined. A bot's cards follow, with no text before them where it sent none. */}
+              card until the room has it, a hang's message what it says of its hang, and a join line
+              that its author joined. Long text folds behind Show more where the workspace has it fold
+              (`LongMessage`), its link previews, cards, reactions and thread's summary showing under it. A bot's
+              cards follow, with no text before them where it sent none. */}
           {upload ? (
             <div className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}>
               <UploadCard upload={upload} />
             </div>
           ) : message.huddle ? (
-            <HuddleSummary huddle={message.huddle} roomId={message.roomId} meId={me.id} />
+            <HangSummary hang={message.huddle} roomId={message.roomId} meId={me.id} />
           ) : message.joined ? (
             <JoinedRoom roomName={thread?.roomName ?? roomName} className="touch:pr-8" />
           ) : message.attachment ? (
@@ -461,13 +531,24 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
             </div>
           ) : (
             (message.body !== "" || !message.cards) && (
-              <MessageBody
-                nodes={shown}
-                mentions={message.mentions}
-                emoji={allEmoji}
-                trailing={(threaded && edited) || undefined}
-                className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}
-              />
+              <PreviewRemoval.Provider value={removePreview}>
+                {foldsAfter === null ? (
+                  <MessageBody
+                    nodes={shown}
+                    mentions={message.mentions}
+                    emoji={allEmoji}
+                    trailing={(threaded && edited) || undefined}
+                    className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}
+                  />
+                ) : (
+                  <>
+                    <LongMessage lines={foldsAfter} opened={focused} className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}>
+                      <MessageBody nodes={apart.text} mentions={message.mentions} trailing={(threaded && edited) || undefined} />
+                    </LongMessage>
+                    {apart.previews.length > 0 && <MessageBody nodes={apart.previews} mentions={message.mentions} className={threaded ? "col-start-1" : "touch:pr-8"} />}
+                  </>
+                )}
+              </PreviewRemoval.Provider>
             )
           )}
 
@@ -496,7 +577,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
         </div>
       )}
 
-      {actions && !pending && !editing && (
+      {actionable && (
         <MessageActionsMenu
           ref={menu}
           message={message}

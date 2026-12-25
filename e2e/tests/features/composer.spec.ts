@@ -72,6 +72,18 @@ const pressAsSelectionMoves = (member: Member, alter: "extend" | "move", letters
     { alter, letters, key },
   );
 
+/** Presses `key` in the text, which the browser says is coming 150 ms before it says it's there, as a slow computer's does. */
+async function pressSlowly(member: Member, key: string) {
+  await member.page.evaluate(() => {
+    const beBusy = () => {
+      const until = performance.now() + 150;
+      while (performance.now() < until);
+    };
+    document.addEventListener("textInput", beBusy, { once: true });
+  });
+  await member.composer().press(key);
+}
+
 /** Tells the editor the page's selection moved, as the page does a moment after the text under it's redrawn, though not always before the next key. */
 const pageTellsTheEditor = (member: Member) => member.page.evaluate(() => document.dispatchEvent(new Event("selectionchange")));
 
@@ -776,6 +788,28 @@ test.describe("Formatting row", () => {
     await ada.composer().pressSequentially("--- Below the line");
     await ada.composer().press("Enter");
     await expect(grace.message("Below the line").locator(".message-content hr")).toHaveCount(1);
+  });
+
+  test("types the key that finishes Markdown only once on a slow computer", async ({ members }) => {
+    const ada = await members.signIn("Ada");
+    const grace = await members.signIn("Grace");
+    await ada.composer().pressSequentially("```");
+    await pressSlowly(ada, "Space");
+    await ada.composer().pressSequentially("let slow = true");
+    await ada.composer().press("Enter");
+    const code = grace.message("let slow").locator(".message-content pre");
+    await expect(code).toBeVisible();
+    expect(await code.textContent()).toBe("let slow = true");
+
+    await ada.composer().pressSequentially("-");
+    await pressSlowly(ada, "Space");
+    await ada.composer().pressSequentially("Bring **cake*");
+    await pressSlowly(ada, "*");
+    await ada.composer().pressSequentially(" to the party");
+    await ada.composer().press("Enter");
+    const item = grace.message("to the party").locator(".message-content li");
+    await expect(item.locator("strong")).toHaveText("cake");
+    expect(await item.textContent()).toBe("Bring cake to the party");
   });
 
   test("scrolls rather than wraps on a phone, where it's hidden to begin with, its buttons fingertip-sized", async ({ members }) => {

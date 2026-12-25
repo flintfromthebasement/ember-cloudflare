@@ -31,6 +31,7 @@ import { AccountContext, useAccount } from "@/hooks/use-account";
 import { PeopleContext, type People } from "@/hooks/use-directory";
 import { agentSettingsPath, navigate } from "@/hooks/use-route";
 import { ApiError } from "@/lib/api";
+import { botAvatarVariantOf } from "@/lib/previews";
 import { AGENTS_PATH } from "./agent-list";
 import { toolsExplained } from "./agent-tools";
 import { searchTurnedOff } from "./assistant-setup";
@@ -54,7 +55,10 @@ import {
 import { aroundExplained, cautionFor } from "./prompt-preview";
 import { CHANGES_SAVED } from "./settings-page";
 
-vi.mock("@/lib/previews", () => ({ avatarVariantOf: vi.fn(async () => new Blob(["variant"], { type: "image/webp" })) }));
+vi.mock("@/lib/previews", () => ({
+  avatarVariantOf: vi.fn(async () => new Blob(["variant"], { type: "image/webp" })),
+  botAvatarVariantOf: vi.fn(async () => ({ variant: new Blob(["variant"], { type: "image/webp" }), darkMonochrome: false })),
+}));
 
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 /** @ember's avatar while it's Ember's flame, and once an administrator has uploaded a picture. */
@@ -100,6 +104,7 @@ const on = (model: string, most: AnswerLevels = TOP_LEVELS, others: string[] = [
   welcomes: true,
   avatarUrl: FLAME,
   avatar: false,
+  avatarResized: false,
 });
 
 type Answer<T = void> = (given: T) => Response | Promise<Response>;
@@ -115,9 +120,9 @@ function serve({
   changed = ({ model, ...levels }) => Response.json({ assistant: on(model ?? "@cf/zai-org/glm-4.7-flash", { ...TOP_LEVELS, ...levels }) }),
   removed = () => Response.json({ assistant: on("@cf/zai-org/glm-4.7-flash") }),
   added = ({ model }) => Response.json({ assistant: on("anthropic/claude-sonnet-5.5", TOP_LEVELS, [model]), greeting: "Hello! I'm here to help." }),
-  pictured = () => Response.json({ assistant: { ...on("anthropic/claude-sonnet-5.5"), avatarUrl: UPLOADED, avatar: true } }),
+  pictured = () => Response.json({ assistant: { ...on("anthropic/claude-sonnet-5.5"), avatarUrl: UPLOADED, avatar: true, avatarResized: true } }),
   unpictured = () => Response.json({ assistant: on("anthropic/claude-sonnet-5.5") }),
-  read = () => Response.json({ assistant: { ...on("anthropic/claude-sonnet-5.5"), avatarUrl: UPLOADED, avatar: true } }),
+  read = () => Response.json({ assistant: { ...on("anthropic/claude-sonnet-5.5"), avatarUrl: UPLOADED, avatar: true, avatarResized: true } }),
   offered = () => Response.json(OFFERED),
 }: {
   stopped?: Answer;
@@ -531,7 +536,7 @@ describe("Avatar", () => {
   const avatar = () => within(card()).getByRole("img", { name: "@ember's avatar" });
   const useTheFlame = () => within(card()).queryByRole("button", { name: "Use Ember's flame" });
   const SONNET = on("anthropic/claude-sonnet-5.5");
-  const PICTURED: Assistant = { ...SONNET, avatarUrl: UPLOADED, avatar: true };
+  const PICTURED: Assistant = { ...SONNET, avatarUrl: UPLOADED, avatar: true, avatarResized: true };
   const moon = () => new File(["moon"], "moon.jpg", { type: "image/jpeg" });
   /** What each picture saved sent, in order. */
   const uploads = () =>
@@ -717,6 +722,48 @@ describe("Avatar", () => {
     expect(await within(card()).findByRole("button", { name: "Use Ember's flame" })).toBeEnabled();
     expect(within(card()).getByRole("radio", { name: "High" })).toBeChecked();
     expect(reads()).toBe(2);
+  });
+
+  it("sends invertDark when uploading a dark monochrome picture, and lets administrators toggle Invert in dark mode for an uploaded avatar", async () => {
+    vi.mocked(botAvatarVariantOf).mockResolvedValueOnce({ variant: new Blob(["variant"], { type: "image/webp" }), darkMonochrome: true });
+    serve({
+      pictured: () => Response.json({ assistant: { ...PICTURED, avatarInvertDark: true } }),
+      changed: ({ avatarInvertDark }) => Response.json({ assistant: avatarInvertDark ? { ...PICTURED, avatarInvertDark: true } : PICTURED }),
+    });
+    const { user } = showLiveCard(SONNET, listed(FLAME));
+    expect(within(card()).queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull();
+
+    await user.upload(picker(), moon());
+    await waitFor(() => expect(uploads()).toHaveLength(1));
+    expect(uploads()[0]!.get("invertDark")).toBe("true");
+
+    const box = await within(card()).findByRole("checkbox", { name: "Invert in dark mode" });
+    expect(box).toBeChecked();
+    expect(avatar()).toHaveClass("dark:invert");
+    expect(document.querySelector('[data-avatar-preview="dark"] img')).toHaveClass("invert");
+
+    await user.click(box);
+    await waitFor(() => expect(box).not.toBeChecked());
+    expect(avatar()).not.toHaveClass("dark:invert");
+    expect(asked()).toContain("PATCH /api/account/assistant");
+    expect(reads()).toBe(0);
+  });
+
+  it("offers no Invert in dark mode for an uploaded picture that wasn't resized, which shows the flame", () => {
+    serve();
+    showLiveCard({ ...PICTURED, avatarResized: false }, listed(UPLOADED));
+    expect(useTheFlame()).toBeInTheDocument();
+    expect(within(card()).queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull();
+  });
+
+  it("reads Ember AI again when another tab changes @ember's dark-mode avatar inversion", async () => {
+    serve({ read: () => Response.json({ assistant: { ...PICTURED, avatarInvertDark: true } }) });
+    const { showPeople } = showLiveCard(PICTURED, listed(UPLOADED));
+    expect(within(card()).getByRole("checkbox", { name: "Invert in dark mode" })).not.toBeChecked();
+
+    showPeople(new Map([[ASSISTANT_ID, { id: ASSISTANT_ID, name: "Ember", bio: null, role: "bot", status: "active", avatarUrl: UPLOADED, avatarInvertDark: true }]]));
+    await waitFor(() => expect(within(card()).getByRole("checkbox", { name: "Invert in dark mode" })).toBeChecked());
+    expect(reads()).toBe(1);
   });
 });
 

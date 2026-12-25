@@ -27,6 +27,8 @@ export interface FakeEmber extends FakeSite {
   redirectsTo: string | null;
   /** Where its Sign in with Memberful sends people: a Memberful site's origin. */
   memberful: string | null;
+  /** Where `/auth/memberful/callback` redirects instead of signing in at `/`, such as `/session/new?memberful=taken`. */
+  memberfulCallback: string | null;
   /** Where its Sign in with SSO sends people: a single sign-on provider's origin, or null while it has none. */
   sso: string | null;
   /** How many times it's been asked where its Sign in with Memberful goes. */
@@ -88,7 +90,9 @@ export async function fakeEmber(name: string): Promise<FakeEmber> {
           site.signInsAsked++;
           return void signInHeld.then(() => redirect(response, `${site.memberful}/oauth?client_id=ember&state=1&site=${encodeURIComponent(url.origin)}`));
         case "/auth/memberful/callback":
-          return redirect(response, "/", "session=ada-from-memberful; Path=/; HttpOnly; Max-Age=86400");
+          return site.memberfulCallback === null
+            ? redirect(response, "/", "session=ada-from-memberful; Path=/; HttpOnly; Max-Age=86400")
+            : redirect(response, site.memberfulCallback);
         case "/auth/sso":
           return redirect(response, site.sso === null ? "/?sso=off" : ssoSignInAt(site.sso, url.origin, "3"));
         case "/auth/sso/callback":
@@ -119,6 +123,7 @@ export async function fakeEmber(name: string): Promise<FakeEmber> {
       customDomain: null,
       redirectsTo: null,
       memberful: null,
+      memberfulCallback: null,
       sso: null,
       signInsAsked: 0,
       holdSignIn() {
@@ -131,13 +136,37 @@ export async function fakeEmber(name: string): Promise<FakeEmber> {
   return site;
 }
 
+/** A Memberful site whose sign-in can persist a cookie and silently auto-approve on return, as Memberful does. */
+export interface FakeMemberful extends FakeSite {
+  /** When true, Allow sets a persistent cookie and later `/oauth` visits with it redirect straight back. */
+  rememberSignIn: boolean;
+  /** The `Cookie` header received on each `/oauth` visit. */
+  cookiesSeen: (string | undefined)[];
+  /** How many `/oauth` visits auto-approved via a persisted cookie without showing Memberful's page. */
+  autoApproved: number;
+}
+
 /** A Memberful site, whose sign-in page sends people back to the Ember site they came from, or to its terms elsewhere. */
-export function fakeMemberful(): Promise<FakeSite> {
-  return serve((_request, response, url) => {
-    if (url.pathname !== "/oauth") return html(response, "<title>Not found</title>", 404);
-    const back = `${url.searchParams.get("site")}/auth/memberful/callback?code=1&state=${url.searchParams.get("state")}`;
-    html(response, `<title>Sign in</title><h1>Sign in to Fernwood's Memberful</h1><a href="${back}">Allow</a> <a href="https://example.com/terms">Terms</a>`);
-  });
+export async function fakeMemberful(): Promise<FakeMemberful> {
+  const site: FakeMemberful = Object.assign(
+    await serve((request, response, url) => {
+      if (url.pathname === "/allow") {
+        const back = url.searchParams.get("back") ?? "/";
+        return redirect(response, back, site.rememberSignIn ? "memberful_user=ada; Path=/; HttpOnly; Max-Age=3600" : undefined);
+      }
+      if (url.pathname !== "/oauth") return html(response, "<title>Not found</title>", 404);
+      site.cookiesSeen.push(request.headers.cookie);
+      const back = `${url.searchParams.get("site")}/auth/memberful/callback?code=1&state=${url.searchParams.get("state")}`;
+      if (site.rememberSignIn && request.headers.cookie?.includes("memberful_user=")) {
+        site.autoApproved++;
+        return redirect(response, back);
+      }
+      const allow = site.rememberSignIn ? `/allow?back=${encodeURIComponent(back)}` : back;
+      html(response, `<title>Sign in</title><h1>Sign in to Fernwood's Memberful</h1><a href="${allow}">Allow</a> <a href="https://example.com/terms">Terms</a>`);
+    }),
+    { rememberSignIn: false, cookiesSeen: [], autoApproved: 0 },
+  );
+  return site;
 }
 
 /** The sign-in at the single sign-on provider at `provider` for the Ember site at `site`, with `state`, as Ember sends people there. */

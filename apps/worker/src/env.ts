@@ -56,6 +56,20 @@ export interface Env {
   EMBER_SETUP_NAME_PLACEHOLDER?: string;
   /** What the Set up Ember form suggests for their email address in place of "kevin@kevinrose.com". */
   EMBER_SETUP_EMAIL_PLACEHOLDER?: string;
+  /** The installed app's home screen label (the manifest's `short_name`), for a workspace name too long to fit. */
+  EMBER_APP_SHORT_NAME?: string;
+  /**
+   * A folder of the built app's files, such as /logos/acme, holding the deployment's own app icon as
+   * app-icon.png (512), app-icon-192.png and apple-touch-icon.png (180), for the installed app, the
+   * favicon and pushes, apart from the workspace's logo that the pages show. Unset, the logo is the icon.
+   */
+  EMBER_APP_ICONS?: string;
+  /**
+   * The membership badges shown after people's names (member-badges.ts): a JSON object, or its text,
+   * with the single sign-on provider's issuer, the staff's badge for the accounts there it lists, and the
+   * others, highest first, each with the groups there that earn it. Unset, nobody has one.
+   */
+  EMBER_MEMBER_BADGES?: string | object;
   /** The Node host sets this so setup always requires an installation credential, even on loopback. */
   REQUIRE_SETUP_CREDENTIAL?: true;
   /**
@@ -152,9 +166,9 @@ export interface Env {
    */
   EMBER_MODELS_URL?: string;
   /**
-   * Where the Realtime SFU's API is, which huddles run through, for the browser tests' stand-in, which only
+   * Where the Realtime SFU's API is, which hangs run through, for the browser tests' stand-in, which only
    * a loopback address can be: `http://127.0.0.1:8794` has Ember ask
-   * `http://127.0.0.1:8794/v1/apps/<id>/...` (huddles/sfu.ts).
+   * `http://127.0.0.1:8794/v1/apps/<id>/...` (hangs/sfu.ts).
    */
   REALTIME_SFU_URL?: string;
   /**

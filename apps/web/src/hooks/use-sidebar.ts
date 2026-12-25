@@ -4,7 +4,7 @@ import {
   parseServerFrame,
   type Account,
   type DirectoryUser,
-  type HuddleSounds,
+  type HangSounds,
   type Me,
   type RoomId,
   type SectionId,
@@ -16,7 +16,7 @@ import {
 } from "@ember/protocol";
 import { fetchMe, fetchSidebar, isSignedOut, workspaceSocketUrl, type SidebarCopy } from "@/lib/api";
 import { desktopApp } from "@/lib/desktop-app";
-import type { InvitationsChange } from "@/lib/huddle-invitations";
+import type { InvitationsChange } from "@/lib/hang-invitations";
 import { activeStore, watchUse } from "@/lib/presence";
 import { reconnectingSocket } from "@/lib/reconnecting-socket";
 import { NO_ROOM_LIST, roomListReducer, type RoomAnswer } from "@/lib/room-list";
@@ -90,7 +90,7 @@ const isSame = (you: Me, me: Me) => you.id === me.id && you.name === me.name && 
  * it wasn't connected reached it. Meanwhile the socket brings rooms as they're made, changed and
  * deleted, and as this person is put in them and taken out, marks rooms unread and read, moves DMs as
  * messages come in them, and brings the stars saved in any of their tabs, whom they've blocked in any of
- * them, the welcome card dismissed in any of them, which of a huddle's sounds they hear, as a switch in
+ * them, the welcome card dismissed in any of them, which of a hang's sounds they hear, as a switch in
  * any of them leaves them, and for an administrator, how many reports are open. It loads again when the
  * tab is shown after more than a minute hidden too, as
  * `refresh-room:visible` reloads it (Campfire's users/sidebar_helper.rb), which Campfire does on a
@@ -104,7 +104,8 @@ const isSame = (you: Me, me: Me) => you.id === me.id && you.name === me.name && 
  *
  * Once the socket is let in, it says whether this tab is in use, and again whenever that changes
  * (`watchUse`), and keeps who's `active` in the workspace as it hears (`activeStore`). `reportsHeard`
- * counts the times the count of open reports has come, with a list or from the socket.
+ * counts the times the count of open reports has come, with a list or from the socket, and `listsHeard`
+ * the times a list has come, though it's the same as before.
  *
  * `onSessionChanged` hears when who the browser's session signs in changes: null once it has expired,
  * whoever another tab signed in as, or `me` as they are now, once they've been made an administrator,
@@ -112,12 +113,12 @@ const isSame = (you: Me, me: Me) => you.id === me.id && you.name === me.name && 
  * socket says has changed, or says this person is no longer told of, as an AI agent kept to
  * administrators' direct messages is. `onAccountChanged` hears the workspace as the socket says it is,
  * each time it connects and whenever an administrator changes it. `onGone` hears of each room the
- * socket says is gone as it leaves the list. `onInvitation` hears of each invitation into a huddle the
+ * socket says is gone as it leaves the list. `onInvitation` hears of each invitation into a hang the
  * socket brings this person, and of each that's over: one they've answered, in this tab or another,
  * and one into a room the socket says is gone.
  *
- * `huddleChanges` counts each time it loads everything again, and each time the socket says that the
- * huddles that are over have changed, which the Huddles page loads its list again by.
+ * `hangChanges` counts each time it loads everything again, and each time the socket says that the
+ * hangs that are over have changed, which the Hangs page loads its list again by.
  */
 export function useSidebar(
   me: Me,
@@ -137,18 +138,21 @@ export function useSidebar(
   // How many times the sidebar has refreshed or the socket has said followed threads changed, which the
   // Threads page reloads on: a reply in an already-unread thread or during a disconnect can leave counts unchanged.
   const [threadsHeard, setThreadsHeard] = useState(0);
+  // How many lists the server has sent, which notifications of the rooms read are closed again by: a push
+  // can be shown after its room was read, as when a phone was put away.
+  const [listsHeard, setListsHeard] = useState(0);
   // Whether a list the server sent has come, rather than only the empty one a failed first load leaves.
   const [answered, setAnswered] = useState(false);
   // How many of the workspace socket's frames have said what became of a room or of this person's level
   // in it, and the number of the last to speak of each room.
   const roomFrames = useRef({ count: 0, lastOf: new Map<RoomId, number>() });
-  // How many of them have said which of a huddle's sounds this person hears.
+  // How many of them have said which of a hang's sounds this person hears.
   const soundFrames = useRef(0);
   // How many of them have said what became of this person.
   const youFrames = useRef(0);
   // How many of them have said which theme this person chose.
   const themeFrames = useRef(0);
-  const [huddleChanges, huddlesChanged] = useReducer((heard: number) => heard + 1, 0);
+  const [hangChanges, hangsChanged] = useReducer((heard: number) => heard + 1, 0);
   const [refresh] = useState(() => {
     // The last list the server sent, which it says is still current rather than send again.
     let copy: SidebarCopy | null = null;
@@ -159,6 +163,7 @@ export function useSidebar(
         change({ type: "loaded", list: copy.sidebar });
         setReportsHeard((heard) => heard + 1);
         setThreadsHeard((heard) => heard + 1);
+        setListsHeard((heard) => heard + 1);
         setAnswered(true);
       } catch (error) {
         change({ type: "unanswered" });
@@ -209,7 +214,7 @@ export function useSidebar(
       waiting = undefined;
       reloadPeople();
       reloadRooms();
-      huddlesChanged();
+      hangsChanged();
     };
     const reloadRoomsSoon = () => {
       waiting ??= setTimeout(() => {
@@ -230,7 +235,7 @@ export function useSidebar(
     };
 
     // Tells the Workspace whether the tab is shown, unless its socket's address or an earlier frame said
-    // so already, since an invitation into a huddle is pushed to whoever has Ember in view nowhere. It's
+    // so already, since an invitation into a hang is pushed to whoever has Ember in view nowhere. It's
     // told as that changes, where a room hears once the change has lasted: a phone can stop a tab soon
     // after hiding it. Until the Workspace lets the socket in, the welcome tells it.
     const shown = () => document.visibilityState === "visible";
@@ -269,7 +274,7 @@ export function useSidebar(
         case "room.gone":
           heardOf(frame.roomId);
           gone(frame.roomId);
-          // An invitation into its huddle goes with it, though this tab's rooms never had the room.
+          // An invitation into its hang goes with it, though this tab's rooms never had the room.
           invitation({ type: "over", roomId: frame.roomId });
           return change({ type: "gone", roomId: frame.roomId });
         case "room.unread":
@@ -279,16 +284,16 @@ export function useSidebar(
         case "room.active":
           return change({ type: "active", roomId: frame.roomId, at: frame.at });
         case "room.huddle":
-          return change({ type: "huddle", roomId: frame.roomId, huddle: frame.huddle });
+          return change({ type: "hang", roomId: frame.roomId, hang: frame.huddle });
         case "huddle.invited":
           return invitation({ type: "invited", roomId: frame.roomId, by: frame.by, at: Date.now() });
         case "huddle.answered":
           return invitation({ type: "over", roomId: frame.roomId });
         case "huddle.sounds":
           soundFrames.current++;
-          return change({ type: "huddle sounds", sounds: frame.sounds });
+          return change({ type: "hang sounds", sounds: frame.sounds });
         case "huddles.changed":
-          return huddlesChanged();
+          return hangsChanged();
         case "user.updated":
           if (!isSomeoneElse(frame.user)) {
             youFrames.current++;
@@ -405,15 +410,15 @@ export function useSidebar(
   }, []);
 
   /**
-   * Called as a switch saves which of a huddle's sounds this person hears: what keeps the sounds the
+   * Called as a switch saves which of a hang's sounds this person hears: what keeps the sounds the
    * server answers, unless the workspace socket has said which they hear since, which the answer could
    * undo, as with a sound turned on or off in another tab just after. The socket brings this change too,
    * in its turn.
    */
-  const askForHuddleSounds = useCallback(() => {
+  const askForHangSounds = useCallback(() => {
     const asked = soundFrames.current;
-    return (sounds: HuddleSounds) => {
-      if (soundFrames.current === asked) change({ type: "huddle sounds", sounds });
+    return (sounds: HangSounds) => {
+      if (soundFrames.current === asked) change({ type: "hang sounds", sounds });
     };
   }, []);
 
@@ -446,5 +451,5 @@ export function useSidebar(
     };
   }, [onSessionChanged]);
 
-  return { list, answered, change, refresh, askForRoom, askForHuddleSounds, askForYou, askForTheme, active, huddleChanges, reportsHeard, threadsHeard, threadFollows };
+  return { list, answered, change, refresh, askForRoom, askForHangSounds, askForYou, askForTheme, active, hangChanges, reportsHeard, threadsHeard, threadFollows, listsHeard };
 }

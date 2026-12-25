@@ -32,9 +32,8 @@ export function GuestSignIn({ logo, onSignedIn, onUsePassword }: { logo: string 
           try {
             onSignedIn(await signInAsGuest(name));
           } catch (e) {
-            setError(e instanceof Error ? e.message : "Couldn't sign in");
-          } finally {
             setBusy(false);
+            setError(e instanceof Error ? e.message : "Couldn't sign in");
           }
         }}
       >

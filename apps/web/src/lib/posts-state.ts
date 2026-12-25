@@ -39,9 +39,9 @@ function changed(posts: Post[], id: string, change: (message: Message) => Messag
 
 /** The feed with `message` in it: a new post, or a reply under its post, which it brings to the top. */
 function received(state: PostsState, message: Message): PostsState {
+  // A join line or a huddle card is no post, as the room's feed leaves them out (`POSTS_ACTIVITY`), so none is added to it live either.
+  if (message.joined || message.huddle !== undefined) return state;
   const { parentId } = message;
-  // A join line is no post.
-  if (message.joined) return state;
   if (parentId === undefined) {
     if (state.posts.some((post) => post.message.id === message.id)) return state;
     return { ...state, posts: byActivity([{ message, replies: [], activeId: message.id }, ...state.posts]) };

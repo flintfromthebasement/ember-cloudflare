@@ -1,4 +1,4 @@
-import { HISTORY_PAGE_SIZE, MAX_SEARCH_LENGTH, MESSAGE_TOO_LONG, type BotAnswer, type Me, type Message, type NewWorkspace, type ProfileAnswer, type RoomId, type WorkspaceSettings } from "@ember/protocol";
+import { CloseCode, HISTORY_PAGE_SIZE, MAX_SEARCH_LENGTH, MESSAGE_TOO_LONG, type BotAnswer, type Me, type Message, type NewWorkspace, type ProfileAnswer, type RoomId, type WorkspaceSettings } from "@ember/protocol";
 import {
   MAX_OUTSIDE_CONNECTIONS,
   OUTSIDE_ASK_REFUSED,
@@ -10,6 +10,7 @@ import {
   type OutsideAnswered,
   type OutsideAsk,
   type OutsideAsked,
+  type OutsideConnection,
   type YourOutsideAi,
 } from "@ember/protocol/outside";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +19,8 @@ import { ChatRoom } from "../src/chat-room";
 import { toBase64url } from "../src/encoding";
 import { MAX_SHOWN_LENGTH, MESSAGES_FOUND, SENDING_TOO_FAST, TOO_MUCH_MARKDOWN } from "../src/outside/tools";
 import { SearchIndex } from "../src/search-index";
-import { MAX_OUTSIDE_CLIENTS, OUTSIDE_SENDS_PER_MINUTE } from "../src/workspace";
+import { MAX_OUTSIDE_CLIENTS, OUTSIDE_SENDS_PER_MINUTE, Workspace } from "../src/workspace";
+import { QUEUE_CONNECTION_REVOCATIONS, QUEUE_EVERY_CONNECTION_REVOCATIONS, QUEUE_PERSON_CONNECTION_REVOCATIONS } from "../src/workspace-store";
 import { api, connect, cookieOf, createRoom, direct, freshDeploy, holding, origin, post, roomSql, settle, shown, signIn, upload, workspaceSql, type Session, type Socket } from "./support";
 
 // Outside AI: an AI app connects to Ember over the Model Context Protocol, at `/mcp`, and signs in
@@ -115,12 +117,12 @@ const exchange = (clientId: string, code: string, more: Record<string, string> =
 const refresh = (clientId: string, refreshToken: string) => api("/oauth/token", form({ grant_type: "refresh_token", client_id: clientId, refresh_token: refreshToken }));
 
 /** Connects the app as `session`, from registering to its tokens, asking as `more` has it, which `session` allows but for `without`, ticking `ticked`. */
-async function connected(session: Session, more: Partial<OutsideAsk> = {}, without?: unknown, ticked?: unknown): Promise<{ clientId: string; tokens: Tokens }> {
+async function connected(session: Session, more: Partial<OutsideAsk> = {}, without?: unknown, ticked?: unknown): Promise<{ clientId: string; code: string; tokens: Tokens }> {
   const clientId = await registered();
-  const back = await allowed(session, askOf(clientId, more), without, ticked);
-  const response = await exchange(clientId, back.searchParams.get("code")!);
+  const code = (await allowed(session, askOf(clientId, more), without, ticked)).searchParams.get("code")!;
+  const response = await exchange(clientId, code);
   expect(response.status, await response.clone().text()).toBe(200);
-  return { clientId, tokens: await response.json() };
+  return { clientId, code, tokens: await response.json() };
 }
 
 /** What Ember answers the app's `method` over the protocol, asked with `token`. */
@@ -1090,6 +1092,65 @@ describe("Where a connected AI app reaches", () => {
     const [refused] = await Promise.all(sends);
     expect(refused).toBe(NO_ROOM);
     expect(await textsIn(launch)).toEqual(["See you on Friday"]);
+  });
+
+  it("is no room once it's disconnected, for what it had begun to ask as well", async () => {
+    const { member, general, token } = await reaching();
+    const [{ id }] = (await yours(member))! as [OutsideConnection];
+    // Each is held as it begins, past the check of the app's token, while Grace disconnects it.
+    const sending = holding(Workspace.prototype, "outsideSender");
+    const sent = refusal(token, "send_message", { room_id: general, text: "Is anyone in?" });
+    await sending.reached();
+    const listing = holding(Workspace.prototype, "outsideRooms");
+    const reading = holding(Workspace.prototype, "outsideReadable");
+    const [listed, read] = [roomsFor(token), refusal(token, "read_room", { room_id: general })];
+    await Promise.all([listing.reached(), reading.reached()]);
+    expect((await api(`/api/users/me/outside/${id}`, { method: "DELETE", headers: as(member) })).status).toBe(200);
+    for (const held of [sending, listing, reading]) held.go();
+    expect(await Promise.all([sent, listed, read])).toEqual([NO_ROOM, [], NO_ROOM]);
+    expect(await textsIn(general)).toEqual(["A kumquat for everyone"]);
+  });
+
+  /** Grace's app, as what ends its connection knows it, and `replaced`, a refresh token it has had another for since. */
+  type Ending = (app: { administrator: Session; member: Session; clientId: string; code: string; replaced: string; tokens: Tokens }) => Promise<Response>;
+
+  it.each<[string, Ending, "its own" | "every"]>([
+    ["its person disconnects it", async ({ member }) => api(`/api/users/me/outside/${(await yours(member))!.at(-1)!.id}`, { method: "DELETE", headers: as(member) }), "its own"],
+    ["the app gives its token up", async ({ clientId, tokens }) => api("/oauth/revoke", form({ token: tokens.access_token, client_id: clientId })), "its own"],
+    ["the code it connected with comes again", async ({ clientId, code }) => exchange(clientId, code), "its own"],
+    ["a refresh token it has replaced comes again", async ({ clientId, replaced }) => refresh(clientId, replaced), "its own"],
+    ["outside AI is turned off", async ({ administrator }) => turn(administrator, false), "every"],
+    ["its person is removed", async ({ administrator, member }) => api(`/api/account/users/${member.user.id}`, { method: "DELETE", headers: as(administrator) }), "every"],
+    ["its person is banned", async ({ administrator, member }) => api(`/api/users/${member.user.id}/ban`, { method: "POST", headers: as(administrator) }), "every"],
+  ])("is no room for what it had on its way there when %s", async (_, end, ended) => {
+    const { administrator, member } = await setUpOn();
+    const { clientId, code, tokens: first } = await connected(member, { scope: "read write" });
+    const tokens = (await (await refresh(clientId, first.refresh_token)).json()) as Tokens;
+    const another = (await connected(member, { scope: "read write" })).tokens;
+    const general = (await roomsFor(tokens.access_token)).find(({ name }) => name === "general")!.id;
+
+    // Each is held as it gets to the room, past every check before it, until what ends the connection has answered.
+    const sending = holding(ChatRoom.prototype, "createOutsideMessage");
+    const sent = refusal(tokens.access_token, "send_message", { room_id: general, text: "Is anyone in?" });
+    const others = called(another.access_token, "send_message", { room_id: general, text: "From another app of hers" });
+    await sending.reached(2);
+    await end({ administrator, member, clientId, code, replaced: first.refresh_token, tokens });
+    expect(await connections()).toEqual([{ n: ended === "every" ? 0 : 1 }]);
+    sending.go();
+    expect(await sent).toBe(NO_ROOM);
+    expect((await others).isError ?? false).toBe(ended === "every");
+    expect(await textsIn(general)).toEqual(ended === "every" ? [] : ["From another app of hers"]);
+  });
+
+  it("finds the rooms that hear a connection has ended by its person's memberships", async () => {
+    const plan = async (query: string, ...params: Array<string | number>) => ((await workspaceSql(`EXPLAIN QUERY PLAN ${query}`, ...params)) as Array<{ detail: string }>).map(({ detail }) => detail);
+    for (const steps of [
+      await plan(QUEUE_CONNECTION_REVOCATIONS, "ai:", CloseCode.Reconnect, 0, "a-connection"),
+      await plan(QUEUE_PERSON_CONNECTION_REVOCATIONS, "ai:", CloseCode.Reconnect, 0, "a-person"),
+      await plan(QUEUE_EVERY_CONNECTION_REVOCATIONS, "*ai", CloseCode.Reconnect, 0),
+    ]) {
+      expect(steps).toContain("SEARCH memberships USING COVERING INDEX index_memberships_on_user_id_and_room_id (user_id=?)");
+    }
   });
 
   it("asks to read too when an app asks for its person's direct messages and private rooms alone, and gives reading alone unless they're ticked", async () => {

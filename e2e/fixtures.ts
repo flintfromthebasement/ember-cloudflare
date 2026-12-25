@@ -1,5 +1,5 @@
 import { test as base, expect, type APIRequestContext, type APIResponse, type Browser, type BrowserContext, type Download, type Locator, type Page, type Route, type WebSocketRoute } from "@playwright/test";
-import { roomSocketQuery, type Account, type Bootstrap, type ClientFrame, type Invitation, type LiveHuddle, type Message, type ServerFrame, type Sidebar, type User, type WorkspaceServerFrame, type WorkspaceSettings } from "@ember/protocol";
+import { roomSocketQuery, type Account, type Bootstrap, type ClientFrame, type Invitation, type LiveHang, type Message, type ServerFrame, type Sidebar, type User, type WorkspaceServerFrame, type WorkspaceSettings } from "@ember/protocol";
 import { bodyFromPlainText } from "@ember/richtext";
 
 // Helpers every browser suite can share. They drive the real Worker and ChatRoom Durable Object
@@ -176,6 +176,8 @@ export interface PushOptions {
   endpoint?: string;
   /** Whether the browser has turned notifications on already, which makes the room header's bell your level's. */
   on?: boolean;
+  /** Whether the browser has allowed notifications already, rather than as it's first asked. */
+  allowed?: boolean;
 }
 
 /** The name `download` was offered under, which WebKit on Linux suggests with an underscore for each space. */
@@ -210,21 +212,30 @@ export async function answerChanged<T>(route: Route, change: (body: T) => unknow
  * and a stand-in for the browser's push service, which headless Chromium can't reach: a subscription
  * at `endpoint` that nothing is pushed to.
  */
-export async function allowNotifications(context: BrowserContext, { endpoint = uniqueEndpoint(), on = true }: PushOptions = {}): Promise<void> {
+export async function allowNotifications(context: BrowserContext, { endpoint = uniqueEndpoint(), on = true, allowed = true }: PushOptions = {}): Promise<void> {
   await context.grantPermissions(["notifications"]);
   await context.route("**/api/bootstrap", (route) => answerChanged<Bootstrap>(route, (bootstrap) => ({ ...bootstrap, vapidPublicKey: VAPID_PUBLIC_KEY })));
-  await context.addInitScript(standInPushService, { endpoint, on, keys: PUSH_KEYS });
+  await context.addInitScript(standInPushService, { endpoint, on, allowed, keys: PUSH_KEYS });
+}
+
+/** Has every page in `context` find itself in the window of Ember installed as an app, which Playwright can't open. */
+export async function asInstalledApp(context: BrowserContext): Promise<void> {
+  await context.addInitScript(() => {
+    const matches = window.matchMedia.bind(window);
+    window.matchMedia = (query) => matches(query === "(display-mode: standalone)" ? "all" : query);
+  });
 }
 
 /** The push service `allowNotifications` stands in, for each page before the app loads. */
-function standInPushService({ endpoint, on, keys }: { endpoint: string; on: boolean; keys: typeof PUSH_KEYS }) {
+function standInPushService({ endpoint, on, allowed, keys }: Required<PushOptions> & { keys: typeof PUSH_KEYS }) {
   // Safari on an iPhone has notifications and push only for Ember on the Home Screen, so WebKit's phones,
   // which have neither, get them as Ember on the Home Screen has them.
   if (!("Notification" in window)) Object.assign(window, { Notification: class {} });
   if (!("PushManager" in window)) Object.assign(window, { PushManager: class {} });
   // The headless shell CI runs keeps notifications denied whatever the context grants.
-  Object.defineProperty(Notification, "permission", { get: () => "granted" });
-  Notification.requestPermission = async () => "granted";
+  let permission: NotificationPermission = allowed ? "granted" : "default";
+  Object.defineProperty(Notification, "permission", { get: () => permission });
+  Notification.requestPermission = async () => (permission = "granted");
   let subscription: PushSubscription | null = null;
   const subscribe = (options: PushSubscriptionOptionsInit = {}) => {
     const made = { endpoint, options, toJSON: () => ({ endpoint, expirationTime: null, keys }), unsubscribe: async () => ((subscription = null), true) };
@@ -278,13 +289,13 @@ export async function keepOtherRoomsOut(target: Page | BrowserContext, roomIds: 
 /**
  * Makes `room` the only room in this page's sidebar, with nobody suggested for DMs, so the test starts
  * in an empty room of its own instead of among every other test's open rooms and oldest people. Given a `joinCode`, it's the room with the
- * welcome card too, inviting people with that code, and given a `huddle`, that's going on in it.
+ * welcome card too, inviting people with that code, and given a `hang`, that's going on in it.
  */
-export async function isolateRoom(page: Page, room: TestRoom, { joinCode, huddle }: { joinCode?: string; huddle?: LiveHuddle } = {}): Promise<void> {
+export async function isolateRoom(page: Page, room: TestRoom, { joinCode, hang }: { joinCode?: string; hang?: LiveHang } = {}): Promise<void> {
   const invitation = joinCode === undefined ? null : { roomId: room.id, joinCode };
-  const huddles = huddle ? { [room.id]: huddle } : {};
+  const hangs = hang ? { [room.id]: hang } : {};
   await page.route("**/api/sidebar", (route) =>
-    route.fulfill({ json: { rooms: [{ ...room, kind: "open", icon: null, unread: false, involvement: "mentions" }], favorites: { rooms: [], version: 0 }, sharedOrder: [], invitation, huddles, blocks: { userIds: [], version: 0 } } satisfies Sidebar }),
+    route.fulfill({ json: { rooms: [{ ...room, kind: "open", icon: null, unread: false, involvement: "mentions" }], favorites: { rooms: [], version: 0 }, sharedOrder: [], invitation, huddles: hangs, blocks: { userIds: [], version: 0 } } satisfies Sidebar }),
   );
   await keepOtherRoomsOut(page, [room.id]);
 }
@@ -429,10 +440,10 @@ export async function shownPicture(image: Locator): Promise<{ type: string | nul
 }
 
 /**
- * Whether an opened huddle's tiles, the items of `list`, keep clear of one another, with each one's
+ * Whether an opened hang's tiles, the items of `list`, keep clear of one another, with each one's
  * avatar inside it and clear of the name under it, which only a browser's own layout says.
  */
-export function huddleTilesKeepClear(list: Locator): Promise<boolean> {
+export function hangTilesKeepClear(list: Locator): Promise<boolean> {
   return list.evaluate((list) => {
     const apart = (a: DOMRect, b: DOMRect) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
     const tiles = [...list.children].map((tile) => ({ box: tile.getBoundingClientRect(), avatar: tile.querySelector("img")?.getBoundingClientRect(), name: tile.querySelector(":scope > span")!.getBoundingClientRect() }));

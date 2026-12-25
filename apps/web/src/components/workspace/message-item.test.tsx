@@ -1,5 +1,5 @@
 import type { Boost, Card, DirectoryUser, Message, StoredFile, User } from "@ember/protocol";
-import { bodyFromPlainText, ROOM_MENTION_CONTENT_TYPE } from "@ember/richtext/dom";
+import { bodyFromPlainText, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, ROOM_MENTION_CONTENT_TYPE } from "@ember/richtext/dom";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useMemo, useState } from "react";
@@ -9,10 +9,11 @@ import { BlockingContext } from "@/hooks/use-blocking";
 import { ReportingContext } from "@/hooks/use-reporting";
 import { ThreadFollowContext } from "@/hooks/use-thread-follows";
 import { DirectoryLoaded, PeopleContext, type People } from "@/hooks/use-directory";
+import { HOLD_MS } from "@/hooks/use-hold";
 import { RoomsContext, type Rooms } from "@/hooks/use-rooms";
 import { timeLabel } from "@/lib/messages";
 import type { PendingMessage, PendingUpload } from "@/lib/room-state";
-import { HOLD_MS } from "./message-boosts";
+import { threadPath } from "@/hooks/use-route";
 import { BLOCKED_MESSAGE, MessageItem, type ThreadPlace } from "./message-item";
 
 const ada: User = { id: "u1", name: "Ada" };
@@ -92,7 +93,7 @@ function show(
     roomName = undefined as string | undefined,
   } = {},
 ) {
-  const actions = { boost: vi.fn(() => sent), unboost: vi.fn(() => sent), edit: vi.fn(() => sent), remove: vi.fn(() => sent), click: vi.fn(() => Promise.resolve(sent)) };
+  const actions = { boost: vi.fn(() => sent), unboost: vi.fn(() => sent), edit: vi.fn(() => sent), remove: vi.fn(() => sent), unpreview: vi.fn(() => sent), click: vi.fn(() => Promise.resolve(sent)) };
   const setBlocked = vi.fn((_person: User, _blocked: boolean) => Promise.resolve(true));
   const openReport = vi.fn();
   let setEditing: (editing: boolean) => void = () => {};
@@ -151,6 +152,17 @@ const customField = () => screen.getByRole("textbox", { name: "Custom reaction" 
 async function pressAction(user: UserEvent, name: string, body = "Hello") {
   await user.click(optionsOn(body));
   await user.click(within(actionBar()).getByRole("button", { name }));
+}
+
+/** Opens More actions on the message that says `body` as a finger does: the bar from Message options, then the bar's own More actions. */
+async function tapMoreActions(user: UserEvent, body = "Hello") {
+  await pressAction(user, "More actions", body);
+  return screen.getByRole("group", { name: "More actions" });
+}
+
+/** Presses one of More actions' items on the message that says `body`, opening them as a finger does. */
+async function pressMoreAction(user: UserEvent, name: string, body = "Hello") {
+  await user.click(within(await tapMoreActions(user, body)).getByRole("button", { name }));
 }
 
 // jsdom lays nothing out, so every box is put 100px down the window, where the bar can open in view.
@@ -283,10 +295,10 @@ describe("Upload progress", () => {
 });
 
 describe("Download and share files", () => {
-  it("offers Download in place of Quote among a file message's actions", async () => {
+  it("offers Download among a file message's actions, after Reply in thread", async () => {
     const { user } = show(fileMessage(), { me: grace });
     await user.click(optionsOn("Q3 report.pdf"));
-    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Download", "Copy link", "Block Ada", "Report message"]);
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Download", "More actions"]);
     const download = within(actionBar()).getByRole("link", { name: "Download" });
     expect(download).toHaveAttribute("href", report.downloadUrl);
     expect(download).toHaveAttribute("download", "");
@@ -398,6 +410,49 @@ describe("See your message before it's saved", () => {
   });
 });
 
+describe("Remove a link's preview", () => {
+  /** A message of Grace's with previews of two pages, as the composer sends them, or only the first. */
+  const previewed = (both = true) => {
+    const card = (href: string, filename: string) =>
+      `<action-text-attachment content-type="${OPENGRAPH_EMBED_CONTENT_TYPE}" content="${previewContent({ href, filename, description: "A page." }).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"></action-text-attachment>`;
+    return message({
+      creator: grace,
+      body: `<p>See https://example.com and https://example.org</p>${card("https://example.com/", "Example")}${both ? card("https://example.org/", "Other") : ""}`,
+      plainText: "See https://example.com and https://example.org",
+    });
+  };
+  const removeButtons = () => screen.queryAllByRole("button", { name: "Remove preview" });
+
+  it("gives its writer an x on each preview, which takes out only that one", async () => {
+    const { actions, user } = show(previewed(), { me: grace });
+    expect(removeButtons()).toHaveLength(2);
+    await user.click(removeButtons()[1]!);
+    expect(actions.unpreview).toHaveBeenCalledExactlyOnceWith("m1", "https://example.org/");
+    expect(actions.edit).not.toHaveBeenCalled();
+  });
+
+  it("gives an administrator the x on anyone's message, as they can edit it, and nobody else", () => {
+    show(previewed(), { administrator: true });
+    expect(removeButtons()).toHaveLength(2);
+    cleanup();
+    show(previewed());
+    expect(removeButtons()).toHaveLength(0);
+  });
+
+  it("gives no x on a message that hasn't gone yet", () => {
+    show({ ...previewed(), pending: true }, { me: grace });
+    expect(removeButtons()).toHaveLength(0);
+  });
+
+  it("drops the preview as the room says it's gone", () => {
+    const { update } = show(previewed());
+    expect(screen.getByRole("link", { name: "Other" })).toBeInTheDocument();
+    update(previewed(false));
+    expect(screen.queryByRole("link", { name: "Other" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Example" })).toBeInTheDocument();
+  });
+});
+
 describe("Group messages by author", () => {
   it("shows a follow-up without repeating the author", () => {
     const { article } = show(message(), { threaded: true });
@@ -433,7 +488,7 @@ describe("Message rows", () => {
   it("follows the name of every agent the people directory lists with the badge, deleted ones too, and no other bot's", () => {
     const bot = (id: string, name: string, changes: Partial<DirectoryUser> = {}): DirectoryUser => ({ id, name, bio: null, role: "bot", status: "active", avatarUrl: "", ...changes });
     const authors = [bot("u4", "Recap", { agent: true }), bot("u5", "Scout", { agent: true, status: "deactivated" }), bot("u6", "Build Bot")];
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     render(
       <PeopleContext value={new Map(authors.map((author) => [author.id, author]))}>
@@ -452,9 +507,34 @@ describe("Message rows", () => {
     expect(within(headings[0]!).getByText("Agent")).toHaveAttribute("data-slot", "badge");
   });
 
+  it("follows an author's name with the membership badge the people directory lists them with, which a name typed with brackets doesn't get", () => {
+    const person = (id: string, name: string, changes: Partial<DirectoryUser> = {}): DirectoryUser => ({ id, name, bio: null, role: "member", status: "active", avatarUrl: "", ...changes });
+    const authors = [person("u4", "Priya", { badge: { label: "Max", tone: "green" } }), person("u5", "Chris [PMPro Max]")];
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
+    const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
+    render(
+      <PeopleContext value={new Map(authors.map((author) => [author.id, author]))}>
+        {authors.map(({ id, name }) => (
+          <MessageItem
+            key={id}
+            message={message({ id, clientMessageId: id, creator: { id, name }, createdAt: "2026-10-12T15:04:00" })}
+            me={{ ...ada, administrator: false }}
+            {...{ threaded: false, editing: false, actions, editors }}
+          />
+        ))}
+      </PeopleContext>,
+    );
+    const headings = screen.getAllByRole("heading", { level: 3 });
+    expect(headings.map((heading) => heading.textContent)).toEqual(["Priya Max3:04 PM", "Chris [PMPro Max]3:04 PM"]);
+    const badge = within(headings[0]!).getByText("Max");
+    expect(badge).toHaveAttribute("data-member-badge", "green");
+    expect(badge).toHaveAttribute("title", "Membership: Max");
+    expect(headings[1]!.querySelector("[data-member-badge]")).toBeNull();
+  });
+
   it("links the author's name to their page, named as the people directory lists them, whose card shows their bio in place of a title", () => {
     const listed = (user: User, name: string, bio: string | null) => [user.id, { ...user, name, bio, role: "member", status: "active", avatarUrl: "" }] as const;
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     const by = (creator: User) => message({ id: creator.id, clientMessageId: creator.id, creator });
     render(
@@ -502,10 +582,13 @@ describe("Edit a message", () => {
     expect(within(actionBar()).queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
   });
 
-  it("puts Edit last, as Slack does, and Delete in the editor", async () => {
+  it("offers Edit before More actions, which holds Delete message, on messages administrators can change on touch screens", async () => {
     const { user } = show(message({ creator: grace }), { administrator: true });
     await user.click(optionsOn("Hello"));
-    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Quote", "Copy link", "Block Grace", "Report message", "Edit"]);
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Edit", "More actions"]);
+    await user.click(within(actionBar()).getByRole("button", { name: "More actions" }));
+    const items = within(screen.getByRole("group", { name: "More actions" })).getAllByRole("button").map((item) => item.textContent);
+    expect(items).toEqual(["Quote", "Copy text", "Copy link", "Block Grace", "Report message", "Edit message", "Delete message"]);
   });
 
   it("edits in place of the message, starting from its text, and Ctrl or Cmd+Enter saves", async () => {
@@ -619,7 +702,7 @@ describe("Edit a message", () => {
 });
 
 describe("Message action bar", () => {
-  it("opens the actions from Message options, with three quick reactions, More reactions, Reply in thread, Quote and Copy link", async () => {
+  it("opens the actions from Message options, with three quick reactions, More reactions, Reply in thread and More actions", async () => {
     const { user } = show(message(), { me: grace });
     const options = optionsOn("Hello");
     expect(options).toHaveAttribute("aria-expanded", "false");
@@ -628,7 +711,7 @@ describe("Message action bar", () => {
     await user.click(options);
     expect(options).toHaveAttribute("aria-expanded", "true");
     expect(options).toHaveAttribute("aria-controls", actionBar().id);
-    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Quote", "Copy link", "Block Ada", "Report message"]);
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "More actions"]);
 
     await user.click(options);
     expect(options).toHaveAttribute("aria-expanded", "false");
@@ -793,7 +876,7 @@ describe("Message action bar", () => {
     const named: (string | null)[] = [];
     for (const control of [...barControls(), optionsOn("Hello")]) {
       await user.hover(control);
-      named.push(screen.getByRole("tooltip").textContent);
+      named.push((await screen.findByRole("tooltip")).textContent);
     }
     expect(named).toEqual(["Thumbs up", "Clapping", "Waving hand", "More reactions", "Reply in thread", "Edit", "More actions"]);
     await user.unhover(optionsOn("Hello"));
@@ -801,7 +884,7 @@ describe("Message action bar", () => {
 
     await user.click(within(actionBar()).getByRole("button", { name: "More reactions" }));
     await user.hover(within(screen.getByRole("group", { name: "More reactions" })).getByRole("button", { name: "New boost" }));
-    expect(screen.getByRole("tooltip")).toHaveTextContent("New boost");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("New boost");
   });
 
   it("names nothing as focus reaches a button, so Escape shuts the actions at once", async () => {
@@ -812,6 +895,116 @@ describe("Message action bar", () => {
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+describe("Press and hold a message", () => {
+  const finger = { pointerType: "touch", pointerId: 2, button: 0, clientX: 50, clientY: 120 };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Holds a finger still on `target` as long as a hold takes, then lifts it. */
+  function hold(target: HTMLElement) {
+    fireEvent.pointerDown(target, finger);
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    fireEvent.pointerUp(target, finger);
+  }
+
+  it("opens the bar with More actions under it as a finger holds the message still, as Slack's apps open a message's menu, focusing its first item", () => {
+    const { article } = show(message(), { me: grace });
+    const text = within(article).getByText("Hello");
+    // Where there's no mouse, the text can't be selected, so holding it doesn't select it.
+    expect(article).toHaveClass("[@media_not_all_and_(hover:hover)_and_(pointer:fine)]:select-none");
+    fireEvent.pointerDown(text, finger);
+    // A finger drifts a little as it holds.
+    fireEvent.pointerMove(text, { ...finger, clientX: 54, clientY: 124 });
+    act(() => vi.advanceTimersByTime(HOLD_MS - 1));
+    expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "false");
+    act(() => vi.advanceTimersByTime(1));
+    expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "true");
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "More actions"]);
+    expect(within(actionBar()).getByRole("button", { name: "More actions" })).toHaveAttribute("aria-expanded", "true");
+    expect(within(screen.getByRole("group", { name: "More actions" })).getByRole("button", { name: "Quote" })).toHaveFocus();
+  });
+
+  it("keeps the actions a hold opened as a phone ends it with a click, which a tap after it then shuts", () => {
+    show(message());
+    const text = screen.getByText("Hello");
+    hold(text);
+    fireEvent.click(text, { detail: 1 });
+    expect(screen.getByRole("group", { name: "More actions" })).toBeVisible();
+
+    fireEvent.pointerDown(text, finger);
+    fireEvent.pointerUp(text, finger);
+    fireEvent.click(text, { detail: 1 });
+    expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("leaves a tap in the editor to it once Edit opened it from the keyboard after a hold", () => {
+    const { editors } = show(message());
+    hold(screen.getByText("Hello"));
+    // Enter on Edit clicks it with no pointer, as ↑ in the composer opens the editor with none.
+    fireEvent.click(within(actionBar()).getByRole("button", { name: "Edit" }));
+    const close = screen.getByRole("button", { name: "Close editor and discard changes" });
+    fireEvent.pointerDown(close, finger);
+    fireEvent.pointerUp(close, finger);
+    fireEvent.click(close, { detail: 1 });
+    expect(editors.close).toHaveBeenCalledWith("m1");
+  });
+
+  it("takes no hold from a finger that moves, as it does to scroll, or lifts, as it does to tap, nor from a mouse", () => {
+    show(message());
+    const text = screen.getByText("Hello");
+    fireEvent.pointerDown(text, finger);
+    fireEvent.pointerMove(text, { ...finger, clientY: 140 });
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    fireEvent.pointerCancel(text, finger);
+
+    fireEvent.pointerDown(text, finger);
+    act(() => vi.advanceTimersByTime(HOLD_MS - 100));
+    fireEvent.pointerUp(text, finger);
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+
+    hold(text);
+    expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(document.body);
+    fireEvent.pointerDown(text, { ...finger, pointerType: "mouse" });
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("leaves a hold on what a finger can press to it, as a reaction shows who added it, and on the open actions", () => {
+    const { article } = show(message({ body: '<p>See <a href="https://example.com/">example.com</a></p>', plainText: "See example.com", boosts: [boost("b1", grace, "👍")] }));
+    const options = within(article).getByRole("button", { name: "Message options" });
+    for (const target of [within(article).getByRole("link", { name: "example.com" }), reactions().getByRole("button"), options]) {
+      hold(target);
+      fireEvent.click(document.body);
+    }
+    expect(options).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
+
+    fireEvent.click(options);
+    hold(actionBar().firstElementChild as HTMLElement);
+    expect(options).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the phone's own menu from a message a finger holds, but not from a mouse's right click", () => {
+    show(message());
+    const text = screen.getByText("Hello");
+    fireEvent.pointerDown(text, finger);
+    expect(fireEvent.contextMenu(text)).toBe(false);
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    expect(fireEvent.contextMenu(text)).toBe(false);
+    fireEvent.pointerUp(text, finger);
+
+    fireEvent.pointerDown(text, { ...finger, pointerType: "mouse", button: 2 });
+    expect(fireEvent.contextMenu(text)).toBe(true);
   });
 });
 
@@ -826,10 +1019,12 @@ describe("Join lines", () => {
     expect(screen.getByText("joined the room")).toHaveClass("text-message-muted");
   });
 
-  it("offers reactions, a thread and Copy link on the bar, but nothing to quote, block or report", async () => {
+  it("offers reactions, a thread and More actions on the bar, with Copy link but nothing to quote, block or report", async () => {
     const { user } = show(joinLine(), { me: grace });
     await user.click(optionsOn("joined the room"));
-    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Copy link"]);
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "More actions"]);
+    await user.click(within(actionBar()).getByRole("button", { name: "More actions" }));
+    expect(within(screen.getByRole("group", { name: "More actions" })).getAllByRole("button").map((item) => item.textContent)).toEqual(["Copy link"]);
   });
 
   it("opens no editor for its text, only Delete message, as its author's Edit", async () => {
@@ -867,7 +1062,7 @@ describe("More actions on a message", () => {
     fireEvent.pointerEnter(article, { pointerType: "mouse" });
     expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
     await user.hover(options);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("More actions");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("More actions");
 
     await user.click(options);
     expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Block Ada", "Report message"]);
@@ -915,10 +1110,21 @@ describe("More actions on a message", () => {
     expect(items()).toEqual(["Copy link", "Delete message"]);
   });
 
-  it("offers Block on touch screens on the bar, after Copy link, where More actions doesn't open", async () => {
+  it("offers Delete message on touch screens in More actions for your own messages, as with a mouse", async () => {
+    const { user } = show(message());
+    await tapMoreActions(user);
+    expect(within(moreActions()).getByRole("button", { name: "Delete message" })).toBeVisible();
+    cleanup();
+
+    const theirs = show(message(), { me: grace });
+    await tapMoreActions(theirs.user);
+    expect(within(moreActions()).queryByRole("button", { name: "Delete message" })).not.toBeInTheDocument();
+  });
+
+  it("blocks on touch screens from More actions, as with a mouse, closing the actions", async () => {
     const { setBlocked, user } = show(message(), { me: grace });
-    await user.click(optionsOn("Hello"));
-    const block = within(actionBar()).getByRole("button", { name: "Block Ada" });
+    await tapMoreActions(user);
+    const block = within(moreActions()).getByRole("button", { name: "Block Ada" });
     expect(block.querySelector("svg")).toHaveClass("iconoir-user-xmark");
     await user.click(block);
     expect(setBlocked).toHaveBeenCalledExactlyOnceWith(ada, true);
@@ -943,7 +1149,7 @@ describe("More actions on a message", () => {
     expect(blocked.setBlocked).toHaveBeenCalledExactlyOnceWith(ada, false);
   });
 
-  it("reports someone else's message from More actions, and on touch screens from the bar, the composer taking focus once Report closes", async () => {
+  it("reports someone else's message from More actions, with a mouse or a finger, the composer taking focus once Report closes", async () => {
     withMouse();
     const shown = message();
     const { article, editors, openReport, user } = show(shown, { me: grace });
@@ -957,8 +1163,7 @@ describe("More actions on a message", () => {
     vi.unstubAllGlobals();
 
     const touch = show(shown, { me: grace });
-    await touch.user.click(optionsOn("Hello"));
-    await touch.user.click(within(actionBar()).getByRole("button", { name: "Report message" }));
+    await pressMoreAction(touch.user, "Report message");
     expect(touch.openReport).toHaveBeenCalledExactlyOnceWith({ kind: "message", message: shown }, touch.editors.returnFocus);
     expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "false");
   });
@@ -972,7 +1177,7 @@ describe("More actions on a message", () => {
 
   it("names the author as the people directory lists them in Block", async () => {
     withMouse();
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     const king: DirectoryUser = { ...ada, name: "Ada King", bio: null, role: "member", status: "active", avatarUrl: "" };
     render(
@@ -1104,35 +1309,68 @@ describe("More actions on a message", () => {
     expect(screen.queryByRole("group", { name: "More reactions" })).not.toBeInTheDocument();
   });
 
-  it("isn't offered without a mouse, where Message options opens and closes the bar", async () => {
+  it("opens on touch screens from the bar's own More actions, as Message options opens and closes the bar", async () => {
     const { user } = show(message());
+    await user.click(optionsOn("Hello"));
+    expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
+    const button = within(actionBar()).getByRole("button", { name: "More actions" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    await user.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(button).toHaveAttribute("aria-controls", moreActions().id);
+    expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Edit message", "Delete message"]);
+    expect(within(moreActions()).getByRole("button", { name: "Quote" })).toHaveFocus();
+
+    // Escape shuts it, handing focus back to its button, then the bar, handing it to Message options.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
+    expect(button).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "false");
+    expect(optionsOn("Hello")).toHaveFocus();
+
     await user.click(optionsOn("Hello"));
     await user.click(optionsOn("Hello"));
     expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
-    // Nor is a tooltip, which fingers can't show.
+    // Message options names itself in no tooltip, which fingers can't show.
     await user.hover(optionsOn("Hello"));
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("shuts on touch screens as its button's pressed again, leaving the bar open, and shares its place with More reactions", async () => {
+    const { user } = show(message());
+    await tapMoreActions(user);
+    await user.click(within(actionBar()).getByRole("button", { name: "More reactions" }));
+    expect(screen.getByRole("group", { name: "More reactions" })).toBeVisible();
+    expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
+
+    const button = within(actionBar()).getByRole("button", { name: "More actions" });
+    await user.click(button);
+    expect(moreActions()).toBeVisible();
+    expect(screen.queryByRole("group", { name: "More reactions" })).not.toBeInTheDocument();
+    await user.click(button);
+    expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
+    expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "true");
   });
 
   it("names Message options for what it opens with a mouse: More actions as the bar's last button, or else the bar", async () => {
     withMouse();
     const { user } = show(message());
     await user.hover(optionsOn("Hello"));
-    expect(screen.getByRole("tooltip")).toHaveTextContent("More actions");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("More actions");
 
     // A reaction shuts the bar under the pointer.
     await user.click(within(actionBar()).getByRole("button", { name: "Thumbs up" }));
     await user.hover(optionsOn("Hello"));
     expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Message options");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Message options");
   });
 });
 
 describe("Quote a message", () => {
   it("writes a quote of the message in the composer, citing its author with a link to it, and closes the actions", async () => {
     const { editors, user } = show(message({ plainText: "Third time's a charm." }), { me: grace });
-    await pressAction(user, "Quote", "Third time's a charm.");
+    await pressMoreAction(user, "Quote", "Third time's a charm.");
     expect(editors.reply).toHaveBeenCalledWith(
       `<blockquote><p>Third time's a charm.</p></blockquote><cite>Ada <a href="${location.origin}/rooms/general/@m1">#</a></cite><p><br></p>`,
     );
@@ -1143,19 +1381,19 @@ describe("Quote a message", () => {
     const listed = (user: User, name: string) => [user.id, { ...user, name, bio: null, role: "member", status: "active", avatarUrl: "" }] as const;
     const body = `<p>Thanks <action-text-attachment content-type="application/vnd.campfire.mention" sgid="0123456789abcdef"></action-text-attachment>!</p>`;
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
     render(
       <PeopleContext value={new Map([listed(ada, "Ada King"), listed({ id: "0123456789abcdef", name: "Grace" }, "Grace Hopper")])}>
         <MessageItem message={message({ body, plainText: "Thanks @Grace!" })} me={{ ...grace, administrator: false }} threaded={false} editing={false} actions={actions} editors={editors} />
       </PeopleContext>,
     );
-    await pressAction(userEvent.setup(), "Quote", "Ada King");
+    await pressMoreAction(userEvent.setup(), "Quote", "Ada King");
     expect(editors.reply.mock.lastCall![0]).toMatch(/^<blockquote><p>Thanks Grace Hopper!<\/p><\/blockquote><cite>Ada King <a /);
   });
 
   it("quotes the rooms the message mentions as mentions of them, shown as you see them, by name or as a private room", async () => {
     const { editors, user } = show(roomsMessage(), { me: grace, rooms: OTTER_POND });
-    await pressAction(user, "Quote", "Ada");
+    await pressMoreAction(user, "Quote", "Ada");
     const quote = editors.reply.mock.lastCall![0];
     expect(quote).toMatch(/^<blockquote><p>See <action-text-attachment [^>]+><\/action-text-attachment> and <action-text-attachment [^>]+><\/action-text-attachment><\/p><\/blockquote><cite>Ada <a /);
     const mentions = new DOMParser().parseFromString(quote, "text/html").querySelectorAll(`action-text-attachment[content-type="${ROOM_MENTION_CONTENT_TYPE}"]`);
@@ -1182,7 +1420,7 @@ describe("Quote a message", () => {
 
   it("links a quoted reply to its place in its thread", async () => {
     const { editors, user } = show(message({ id: "r1", parentId: "m0", plainText: "In the thread" }), { me: grace, thread: { roomName: "general", direct: false } });
-    await pressAction(user, "Quote", "In the thread");
+    await pressMoreAction(user, "Quote", "In the thread");
     expect(editors.reply.mock.lastCall![0]).toContain(`<a href="${location.origin}/rooms/general/threads/m0/@r1">#</a>`);
   });
 });
@@ -1324,7 +1562,7 @@ describe("Threads", () => {
   it("links a reply's time, and Copy link, to its place in its thread", async () => {
     const { article, user } = show(message({ id: "r1", parentId: "m0" }), { thread: place });
     expect(within(article).getByRole("link", { name: timeLabel(new Date("2026-10-12T10:00:00.000Z")) })).toHaveAttribute("href", "/rooms/general/threads/m0/@r1");
-    await pressAction(user, "Copy link");
+    await pressMoreAction(user, "Copy link");
     expect(await navigator.clipboard.readText()).toBe(`${location.origin}/rooms/general/threads/m0/@r1`);
   });
 });
@@ -1332,18 +1570,19 @@ describe("Threads", () => {
 describe("Copy a link to a message", () => {
   it("copies the message's address and turns Copy link green, keeping the actions open", async () => {
     const { user } = show(message());
-    await pressAction(user, "Copy link");
+    await pressMoreAction(user, "Copy link");
     expect(await navigator.clipboard.readText()).toBe(`${location.origin}/rooms/general/@m1`);
-    const copy = within(actionBar()).getByRole("button", { name: "Copy link" });
+    const copy = within(screen.getByRole("group", { name: "More actions" })).getByRole("button", { name: "Copy link" });
     expect(copy).toHaveClass("text-positive");
+    expect(copy).toBeVisible();
     expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "true");
   });
 
   it("leaves Copy link as it was when the clipboard refuses", async () => {
     const { user } = show(message());
     vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new DOMException("Denied", "NotAllowedError"));
-    await pressAction(user, "Copy link");
-    expect(within(actionBar()).getByRole("button", { name: "Copy link" })).not.toHaveClass("text-positive");
+    await pressMoreAction(user, "Copy link");
+    expect(within(screen.getByRole("group", { name: "More actions" })).getByRole("button", { name: "Copy link" })).not.toHaveClass("text-positive");
   });
 });
 
@@ -1666,7 +1905,7 @@ describe("How mentions look", () => {
 
   /** A message open in its editor, seen by Ada with `people` in the people directory, which has `loaded`. */
   const editing = (m: Message, people: People, loaded = true) => {
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     return (
       <PeopleContext value={people}>
@@ -1728,7 +1967,7 @@ describe("Edit your profile", () => {
   it("names the author and whoever reacted as the people directory lists them now, so a rename shows on messages sent before it", () => {
     const listed = (user: User, name: string) => [user.id, { ...user, name, bio: null, role: "member", status: "active", avatarUrl: `/users/${user.id}/avatar` }] as const;
     const m = message({ boosts: [boost("b1", grace, "👍"), boost("b2", { id: "u3", name: "Linus" }, "👍")] });
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), unpreview: vi.fn(), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     render(
       <PeopleContext value={new Map([listed(ada, "Ada King"), listed(grace, "Grace Hopper")])}>
@@ -1761,13 +2000,13 @@ describe("Bot cards", () => {
 
   it("quotes a bot's cards' plain text where they're all the message shows, and otherwise its text", async () => {
     const { editors, user } = show(cardMessage(), { me: grace });
-    await pressAction(user, "Quote", "Ada");
+    await pressMoreAction(user, "Quote", "Ada");
     const cite = `<cite>Ada <a href="${location.origin}/rooms/general/@m1">#</a></cite><p><br></p>`;
     expect(editors.reply).toHaveBeenCalledWith(`<blockquote><p>Deployed 🚀<br>web is live</p></blockquote>${cite}`);
     cleanup();
 
     const withText = show(message({ plainText: "Nightly report", cards: [deployCard] }), { me: grace });
-    await pressAction(withText.user, "Quote", "Nightly report");
+    await pressMoreAction(withText.user, "Quote", "Nightly report");
     expect(withText.editors.reply).toHaveBeenCalledWith(`<blockquote><p>Nightly report</p></blockquote>${cite}`);
   });
 
@@ -1784,6 +2023,46 @@ describe("Bot cards", () => {
     expect(remove).toHaveFocus();
     await user.click(remove);
     expect(actions.remove).toHaveBeenCalledWith("m1");
+  });
+});
+
+describe("Tapping a message opens its thread", () => {
+  /** Answers media queries as a phone does: a finger, which can't hover. */
+  const withFinger = () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(hover: none) and (pointer: coarse)", media, addEventListener() {}, removeEventListener() {} }));
+  };
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it("opens the thread of a message tapped on a phone, and of a reply's parent", async () => {
+    withFinger();
+    const { article, user } = show(message({ plainText: "Tap me" }));
+    await user.click(within(article).getByText("Tap me"));
+    expect(location.pathname).toBe(threadPath("general", "m1"));
+    cleanup();
+    history.replaceState(null, "", "/");
+    const reply = show(message({ id: "m2", parentId: "m1", plainText: "A reply" }));
+    await reply.user.click(within(reply.article).getByText("A reply"));
+    expect(location.pathname).toBe(threadPath("general", "m1"));
+  });
+
+  it("leaves a tap on a link or a button to it, and opens nothing with a mouse or in a thread's panel", async () => {
+    withFinger();
+    const linked = show(message({ body: '<p>See <a href="https://example.com/">this</a></p>', plainText: "See this" }));
+    const link = within(linked.article).getByRole("link", { name: "this" });
+    link.addEventListener("click", (event) => event.preventDefault());
+    await linked.user.click(link);
+    expect(location.pathname).toBe("/");
+    await linked.user.click(within(linked.article).getByRole("button", { name: "Message options" }));
+    expect(location.pathname).toBe("/");
+    cleanup();
+    const panel = show(message({ plainText: "In the panel" }), { thread: { roomName: "general", direct: false } });
+    await panel.user.click(within(panel.article).getByText("In the panel"));
+    expect(location.pathname).toBe("/");
+    cleanup();
+    withMouse();
+    const mouse = show(message({ plainText: "Clicked" }));
+    await mouse.user.click(within(mouse.article).getByText("Clicked"));
+    expect(location.pathname).toBe("/");
   });
 });
 
@@ -1807,7 +2086,7 @@ describe("Thread follow in message actions", () => {
         return () => void listeners.delete(listener);
       },
     };
-    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), click: vi.fn(async () => true) };
+    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), unpreview: vi.fn(() => true), click: vi.fn(async () => true) };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     const me = { ...ada, administrator: false };
 
@@ -1880,7 +2159,7 @@ describe("Thread follow in message actions", () => {
         return () => void listeners.delete(listener);
       },
     };
-    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), click: vi.fn(async () => true) };
+    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), unpreview: vi.fn(() => true), click: vi.fn(async () => true) };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     const root = message({ id: "m-root", creator: grace });
     render(
@@ -1908,7 +2187,7 @@ describe("Thread follow in message actions", () => {
     expect(store.setFollowing).toHaveBeenCalledExactlyOnceWith("m-root", false);
   });
 
-  it("keeps the follow toggle out of the touch action bar so narrow phones keep their two-rows-of-four layout", async () => {
+  it("offers the follow toggle in More actions on touch screens, not the bar, loading the thread's state only as More actions opens", async () => {
     const user = userEvent.setup();
     const ensureLoaded = vi.fn();
     const listeners = new Set<() => void>();
@@ -1921,7 +2200,7 @@ describe("Thread follow in message actions", () => {
         return () => void listeners.delete(listener);
       },
     };
-    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), click: vi.fn(async () => true) };
+    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), unpreview: vi.fn(() => true), click: vi.fn(async () => true) };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     const me = { ...ada, administrator: false };
 
@@ -1941,12 +2220,18 @@ describe("Thread follow in message actions", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Message options" }));
-    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Quote", "Copy link", "Block Grace", "Report message"]);
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "More actions"]);
     expect(ensureLoaded).not.toHaveBeenCalled();
     expect(listeners.size).toBe(0);
 
     await user.click(screen.getByRole("button", { name: "Add a boost" }));
     expect(within(actionBar()).queryByRole("button", { name: "Get notified about new replies" })).not.toBeInTheDocument();
     expect(ensureLoaded).not.toHaveBeenCalled();
+
+    await user.click(within(actionBar()).getByRole("button", { name: "More actions" }));
+    expect(ensureLoaded).toHaveBeenCalledTimes(1);
+    await user.click(within(screen.getByRole("group", { name: "More actions" })).getByRole("button", { name: "Get notified about new replies" }));
+    expect(store.setFollowing).toHaveBeenCalledExactlyOnceWith("m-touch", true);
+    expect(listeners.size).toBe(0);
   });
 });

@@ -23,6 +23,8 @@ describe("Sign in with a display name", () => {
     await user.type(name, "Ada{Enter}");
     expect(fetch).toHaveBeenCalledWith("/api/session", expect.objectContaining({ method: "POST", body: JSON.stringify({ name: "Ada" }) }));
     expect(onSignedIn).toHaveBeenCalledWith(ada);
+    // Until the page goes on, it isn't sent again.
+    expect(screen.getByRole("button", { name: "Join" })).toBeDisabled();
   });
 
   it("won't join with a blank name and caps names at 48 characters", async () => {

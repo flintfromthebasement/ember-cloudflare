@@ -63,7 +63,7 @@ export const apiWith = (changes: Partial<Env>, path: string, init: RequestInit<I
  * What Ember AI's settings say of @ember's avatar while it's Ember's flame, as it is until an
  * administrator uploads one: its address, at whichever version.
  */
-export const WITH_THE_FLAME = { avatarUrl: expect.stringMatching(/^\/users\/ember\.[\w-]+\/avatar\?v=\d{14}(?:&|$)/) as string, avatar: false };
+export const WITH_THE_FLAME = { avatarUrl: expect.stringMatching(/^\/users\/ember\.[\w-]+\/avatar\?v=\d{14}(?:&|$)/) as string, avatar: false, avatarResized: false };
 
 /** When the owner of the avatar at `avatarUrl` last changed, as its address says (`?v=`), so a later address has a larger one. */
 export const avatarVersionOf = (avatarUrl: string) => Number(new URL(avatarUrl, origin).searchParams.get("v"));
@@ -252,6 +252,19 @@ export function holding<T extends object>(prototype: T, method: keyof T & string
     return held.apply(this, args);
   });
   return { reached: (calls = 1) => until(() => arrived >= calls), go: () => void (gone = true) };
+}
+
+/** The same, but holding each call once it has its answer, rather than as it begins. */
+export function holdingAnswers<T extends object>(prototype: T, method: keyof T & string): { reached: (calls?: number) => Promise<void>; go: () => void } {
+  let [answered, gone] = [0, false];
+  const held = prototype[method] as (...args: unknown[]) => unknown;
+  vi.spyOn(prototype as Record<string, (...args: unknown[]) => unknown>, method).mockImplementation(async function (this: T, ...args: unknown[]) {
+    const answer = await held.apply(this, args);
+    answered++;
+    await until(() => gone);
+    return answer;
+  });
+  return { reached: (calls = 1) => until(() => answered >= calls), go: () => void (gone = true) };
 }
 
 /** How `ws` closes, once it does. */

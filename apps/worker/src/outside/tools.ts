@@ -96,8 +96,8 @@ async function roomOf(env: Env, access: OutsideAccess, roomId: unknown): Promise
 
 /**
  * What `reading` reads of room `room`, once the app still reaches the room, as it looks again then: the
- * room may have been made private as it was read, or its person taken out of it, and what was read then
- * written since.
+ * room may have been made private as it was read, or its person taken out of it, or the app disconnected,
+ * and what was read then written since.
  */
 async function readIn<T>(env: Env, access: OutsideAccess, room: Room, reading: Promise<T>): Promise<T> {
   const read = await reading;

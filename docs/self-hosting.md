@@ -1,6 +1,6 @@
 # Self-hosting Ember
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/NYLLON-SOFTWARE/ember-cloudflare)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/NYLLON-SOFTWARE/ember)
 
 Everything about running your own Ember: deploying it, the settings an administrator turns on, what it
 costs, and where it keeps messages. The [README](../README.md) has the short version, and
@@ -25,7 +25,7 @@ account, as [Deploying](#deploying) describes.
   - [AI agents](#ai-agents)
   - [Apps](#apps)
   - [Outside AI](#outside-ai)
-  - [Huddles](#huddles)
+  - [Hangs](#hangs)
   - [A preview from GitHub Actions](#a-preview-from-github-actions)
   - [A demo from GitHub Actions](#a-demo-from-github-actions)
   - [Resetting a password](#resetting-a-password)
@@ -109,6 +109,15 @@ The setup form suggests Kevin Rose and kevin@kevinrose.com for the administrator
 own, set the Worker's `EMBER_SETUP_NAME_PLACEHOLDER` and `EMBER_SETUP_EMAIL_PLACEHOLDER` variables,
 in `vars` in `wrangler.jsonc` for instance.
 
+An installed Ember is named after the workspace. Phones cut a long name short under the home screen
+icon, so to give it a shorter label there, set the Worker's `EMBER_APP_SHORT_NAME` variable the same way.
+
+The installed app's icon, the pages' favicon and Apple touch icon, and pushes' icon are the workspace's
+logo, unless the deployment has its own: put `app-icon.png` (512×512), `app-icon-192.png` and
+`apple-touch-icon.png` (180×180) in a folder under `apps/web/public/logos/`, and set the Worker's
+`EMBER_APP_ICONS` variable to it, `/logos/acme` for instance. The pages inside the app keep showing the
+logo. Name a new folder whenever the icons change, so installed apps see new addresses in the manifest.
+
 The administrator then signs in at `/session/new` with the email address and password they set up
 with, and invites people with the join link on general's welcome card.
 
@@ -147,16 +156,38 @@ lowercase hexadecimal characters, open `/first_run#token=<your token>`. Use your
 address for setup through a reverse proxy. The Node server requires a setup credential even when
 it listens on loopback.
 
+The server listens on 127.0.0.1, port 8787, where only this computer reaches it; `HOST` and `PORT`
+change that. Ember puts its own address in what it sends, such as the links in its emails. On
+Cloudflare that's the address it was reached at, but a Node server knows only the host each request
+claims, so `PUBLIC_ORIGIN` gives it, such as `https://chat.example.com`. Without one, Ember answers
+only at localhost, as `wrangler dev` does: a request naming any other host gets 421 Misdirected
+Request, and with `HOST` set to anything but a loopback address, such as `0.0.0.0`, the server won't
+start.
+
+Behind a reverse proxy, set `PUBLIC_ORIGIN` to the address people use, and `TRUST_PROXY` to where
+the proxy connects from: `loopback`, IP addresses and CIDR ranges separated by commas, or `true` for
+anything that connects. Ember then takes each person's IP address, for bans and the limits on
+signing in, from the proxy's `X-Forwarded-For` or `Forwarded`; without `TRUST_PROXY`, everyone seems
+to come from the proxy, and those headers count from nobody. To take it from another header the proxy
+sets, such as `X-Real-IP`, name it in `CLIENT_IP_HEADER`: Ember reads it the same way, from the right,
+past the proxies `TRUST_PROXY` names. Once `PUBLIC_ORIGIN` is set, no header changes Ember's address:
+
+```sh
+HOST=127.0.0.1 PUBLIC_ORIGIN=https://chat.example.com TRUST_PROXY=loopback ASSETS_DIR=../web/dist \
+  DB_URL=file:/srv/ember/ember.db SEARCH_DB_URL=file:/srv/ember/search.db FILES_DIR=/srv/ember/files \
+  SESSION_SECRET=<your secret> EMBER_SETUP_PASSWORD=<your setup password> pnpm --filter @ember/node-host start
+```
+
 ### Updating
 
-Ember publishes [releases](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases), and a copy
+Ember publishes [releases](https://github.com/NYLLON-SOFTWARE/ember/releases), and a copy
 made with Deploy to Cloudflare comes up to each with a pull request from its Update Ember workflow,
 `.github/workflows/update-ember.yml`, once you add it. Cloudflare's copy leaves out Ember's `.github`
 folder, so every deploy without the workflow ends its build log by saying so, and where git tells the
 build which GitHub repository it's from, with a link that opens GitHub's editor on your copy with
 Ember's workflow filled in: commit it there. Or create the file in your copy, on GitHub with **Add
 file**, then **Create new file**, with what
-[Ember's](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/main/.github/workflows/update-ember.yml)
+[Ember's](https://github.com/NYLLON-SOFTWARE/ember/blob/main/.github/workflows/update-ember.yml)
 has.
 
 To upgrade an existing copy to release verification, copy `update-ember.ts` and `jsonc.ts` from
@@ -175,11 +206,11 @@ request names that full commit so it can be reviewed independently of the tag. M
 the update, as every push to `main` does, and that's all: each room's and the
 workspace's tables bring themselves up to date the first time they open. A page left open goes on
 running the Ember it loaded, so within a minute of the deploy while it's shown, or as it's shown
-again, it says **Ember has been updated**, with **Reload** to load the update. Closing the pull request
-instead turns that release down until the next, whose pull request brings its changes too. Workers
-Builds builds each pull request's branch as a Preview, and the pull request shows whether it built;
-that's all a Preview is for, since `wrangler.jsonc` gives Previews none of Ember's bindings and no
-address.
+again, it says **Ember has been updated**, with **Reload** to load the update, which signing in on
+such a page does by itself. Closing the pull request instead turns that release down until the next,
+whose pull request brings its changes too. Workers Builds builds each pull request's branch as a
+Preview, and the pull request shows whether it built; that's all a Preview is for, since
+`wrangler.jsonc` gives Previews none of Ember's bindings and no address.
 
 Ember tells its administrators too: while a newer release is out, Admin on the rail has a dot, and
 General, in Community settings, names the release, with its notes and how to update. For a copy the
@@ -227,16 +258,16 @@ script, which merges from where yours and Ember's part.
 ### Betas
 
 Before a release with big changes, Ember may publish betas of it, such as `v0.5.0-beta.1`, on its
-[releases page](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases), marked as
+[releases page](https://github.com/NYLLON-SOFTWARE/ember/releases), marked as
 pre-releases, for trying what's coming. Nobody gets one without asking: Update Ember brings a copy
 releases alone, and a copy whose update script predates betas, as Ember 0.4.2's and earlier do,
-doesn't see them at all. While a beta is out ahead of the newest release, General offers it to any
-Ember it's newer than, in a reddish box of its own under the Ember card, since a beta is
-experimental: **Ember 0.6 beta 1 is out to try**, with its notes and how to try it. The box is there
-beside a release to update to, so that a new beta isn't missed, but not on an earlier beta no release
-has passed, whose card says the new beta is available, as Update Ember brings it. Admin on the rail
-has no dot for the box. To know, the Worker asks GitHub for Ember's tags as `git ls-remote` does,
-with its check for the latest release, telling it nothing but the version it is.
+doesn't see them at all. General's Ember card speaks of public releases alone, saying on the newest
+**You are current with the latest public released build.**, and betas live apart, in a red Beta
+section under it that warns they're the riskier choice. While a beta is out ahead of the newest
+release, the section offers it to any Ember it's newer than: **Ember 0.6 beta 1 is out to try**, with
+its notes and how to try it, beside any release to update to, so that a new beta isn't missed. Admin
+on the rail has no dot for it. To know, the Worker asks GitHub for Ember's tags as `git ls-remote`
+does, with its check for the latest release, telling it nothing but the version it is.
 
 To try a beta:
 
@@ -259,7 +290,7 @@ To try a beta:
   script in a clone of the copy, and push the branch it makes:
 
   ```sh
-  git fetch https://github.com/NYLLON-SOFTWARE/ember-cloudflare.git refs/heads/main
+  git fetch https://github.com/NYLLON-SOFTWARE/ember.git refs/heads/main
   mkdir ../ember-beta && git archive FETCH_HEAD apps/worker/scripts | tar -x -C ../ember-beta
   node ../ember-beta/apps/worker/scripts/update-ember.ts --beta   # makes update-ember/v0.5.0-beta.1
   git push -u origin update-ember/v0.5.0-beta.1                   # then merge it into main
@@ -272,13 +303,14 @@ To try a beta:
 
 A copy that runs a beta is offered the betas after it, then the release, each as a pull request like
 any update's, and from then on releases alone, until it asks for a beta again. A pull request for a
-beta it asked for stays open until a release passes it. Its General says it's a beta, ahead of the
-newest release, and the newest beta until a later one is out, which it says is available, then the
-release, as Admin's dot does, beside the box for any beta out ahead of it. General learned of betas
-in 0.5 beta 2, so 0.5 beta 1's says nothing of the betas after it, though Update Ember and the beta
-workflow bring them. A beta's migrations count as released ones, so a copy goes from beta to beta to
-release as it does from release to release, and reverting a beta's update leaves tables the release
-before it still works with.
+beta it asked for stays open until a release passes it. Its General's card names the newest public
+release, which it's ahead of, while the Beta section says it's a beta, and the newest until a later
+one is out, which the section says is available, as Admin's dot does, with a link to running Update
+Ember. Once its release is out, the card offers that, beside the section for any beta out ahead of
+it. General learned of betas in 0.5 beta 2, so 0.5 beta 1's says nothing of the betas after it,
+though Update Ember and the beta workflow bring them. A beta's migrations count as released ones,
+so a copy goes from beta to beta to release as it does from release to release, and reverting a
+beta's update leaves tables the release before it still works with.
 
 ### The build's token
 
@@ -492,18 +524,20 @@ Secret, since a deploy takes away plain text ones. `pnpm run deploy` uploads the
 environment has them, so the Preview workflow passes the corresponding `DEPLOY_` secrets from the `preview` environment through.
 
 While it's on, the sign-in page offers Member? Sign in with Memberful under its form. Someone with an
-active subscription, or the all access pass, signs in as the person their Memberful account is
-linked to, or else joins as a new member, in every open room, and goes on from a welcome page where
-they choose their photo, name and username, which starts as their name in lowercase letters and
-numbers. Everyone else joins and signs in as before. Accounts are linked by the Memberful site and
-the member's id there, not by email address, since Memberful lets anyone register an address without
-proving it's theirs: someone new whose Memberful email address someone here has already is turned
-away, and asked to sign in with their password, unless a code Ember emailed proved the address theirs,
-below. At another address, even the same site's, every member would be someone new, so once anyone
-has signed in with Memberful, Set up Memberful keeps the site, asking only for its keys, and a
-`MEMBERFUL_URL` should keep it too. Turning Memberful off stops anyone new joining with it, but
-whoever signed in with it has no password, so they keep signing in with it, and the sign-in page
-keeps offering it, while Ember has the keys.
+active subscription, or the all access pass, signs in as the person their Memberful account is linked
+to, or else joins as a new member, in every open room, and goes on from a welcome page where they
+choose their photo, name and username, which starts as their name in lowercase letters and numbers.
+Everyone else joins and signs in as before. Accounts are linked by the Memberful site and the member's
+id there, not by email address, since Memberful lets anyone register an address without proving it's
+theirs: someone new whose Memberful email address someone here has already is asked for that person's
+password, unless a code Ember emailed proved the address theirs, below. The password signs them in and
+connects the two accounts, so it's asked for once: from then on Memberful signs them in by itself, and
+their membership counts as anyone's, Members only or not. The browser keeps the Memberful account
+meanwhile, sealed under `SESSION_SECRET`, for ten minutes. At another address, even the same site's,
+every member would be someone new, so once anyone has signed in with Memberful, Set up Memberful keeps
+the site, asking only for its keys, and a `MEMBERFUL_URL` should keep it too. Turning Memberful off
+stops anyone new joining with it, but whoever signed in with it has no password, so they keep signing
+in with it, and the sign-in page keeps offering it, while Ember has the keys.
 
 While Ember can send email, below, and has the custom app's API key, which Set up Memberful always
 has, and the deployment's secrets have as `MEMBERFUL_API_KEY`, Sign in with Memberful asks for the
@@ -523,11 +557,21 @@ Since the code proves the address is the member's, it also signs in someone here
 address theirs too, by joining with an invitation or Email domain's link, which Ember emailed to it,
 and hasn't changed it since: their Memberful account is connected to theirs, as connecting it from
 their profile does, below, so their membership counts as anyone's from then on, and they keep their
-password. Anyone else here with the address is asked for their password instead, as on Memberful's
-page: an administrator, who connects Memberful from their profile, and someone whose address nothing
-proved, such as one who joined with the join link, where anyone can type a colleague's address. Only a
-member with an active membership is connected this way, and never to an account connected to another
-member of the site already.
+password. Anyone else here with the address is asked for their password first, as on Memberful's page,
+which connects it: an administrator, whom an address alone never connects, and someone whose address
+nothing proved, such as one who joined with the join link, where anyone can type a colleague's
+address. Only a member with an active membership is connected this way, and never to an account
+connected to another member of the site already. Whoever is connected without a username, as people
+who joined with a password are until they pick one, gets one made from their name.
+
+While Memberful is members only, below, the code is how everyone signs in, so it's enough for those two
+too, and nobody is asked for a password. An administrator, whose password a code emailed to the same
+address resets anyway, is connected as they are, and keeps their password. An account whose address
+nothing proved becomes the address's owner's alone, since someone else may have typed it: its password,
+its sessions on other devices, and the apps connected as it all end, and its rooms and messages stay.
+A message scheduled before then isn't sent when it's due, but waits in its room for the owner to send,
+move or delete. Someone who signs in on Memberful's page instead is sent back for a code, not a
+password.
 
 Members only, under Memberful, keeps Ember to the site's members: the sign-in page offers Sign in
 with Memberful in place of its form, asking for a code itself while Ember emails them, Open, the join
@@ -535,13 +579,13 @@ link and signing in with just a name are off, and only administrators and the pe
 in with a password, who need no membership. Sessions people have go on, and turning it off brings the
 other ways and passwords back.
 
-While Memberful is members only, someone with an account from before connects their Memberful
-account to it with their password: from the Memberful section of their profile, or as they sign in
-with their password, which asks them to connect one until they have. Memberful sends them back
-signed in as themselves, and from then on they sign in with Memberful, and their membership counts
-as anyone's. A connection is good for one try within ten minutes, and a new password, theirs or a
-reset, forgets the ones the old one started. Administrators, and the people they invite, can connect
-one too, and sign in either way.
+While Memberful is members only, someone with an account from before connects their Memberful account
+to it with their password: from the Memberful section of their profile, or as they sign in with their
+password, which asks them to connect one until they have, unless they signed in with Memberful first,
+as above. Memberful sends them back signed in as themselves, and from then on they sign in with
+Memberful, and their membership counts as anyone's. A connection is good for one try within ten
+minutes, and a new password, theirs or a reset, forgets the ones the old one started. Administrators,
+and the people they invite, can connect one too, and sign in either way.
 
 While Ember emails codes to sign in with, above, the profile's Memberful section asks for one too:
 with their password, Email me a code emails the address their Memberful account has, their own to
@@ -727,9 +771,11 @@ either provider, enters its settings and the From address Ember's email comes fr
 community's name unless it names another), and clicks **Save changes** directly on the page. Once
 saved, **Send me a test email** sends a test email to the administrator's own address to verify
 delivery, and **Stop sending email** clears the From address, stopping Ember from emailing anything
-until a From address is saved again (without forgetting a saved Resend API key). While Ember can't
-send email, Membership's Email domain, Invite by email and Memberful cards link directly to **Email**
-in Admin.
+until a From address is saved again (without forgetting a saved Resend API key). First-run setup also
+offers to configure email right after creating the administrator account (with **Not now** to skip).
+While Ember can't send email, a persistent notifications area at the top of Community settings warns
+administrators across every Admin tab — and Membership's Email domain, Invite by email and Memberful
+cards link directly to **Email** in Admin.
 
 With Resend, which sends 3,000 emails a month, at most 100 a day, for free, on Workers Free too:
 
@@ -794,6 +840,10 @@ Without them push is off, and `/api/health` tells an administrator why. Keep the
 use it: browsers subscribe with its public key, so a new pair leaves everyone to turn notifications
 on again. A pair from Campfire's `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` works as it is.
 
+Each person turns notifications on in each of their browsers, with the bell in a room's header. While
+push is on, Ember also offers them once, as it first opens as an installed app, where the bell is
+easily missed. Not now leaves them to the bell.
+
 A new message is pushed from its room's Durable Object as the room tells the Workspace of it, to the
 subscriptions of the members who aren't viewing the room and want to hear of it: each person keeps
 one for each browser they turned notifications on in, which saves it again each time Ember opens
@@ -807,14 +857,14 @@ invocation, so the room sends 40 of the pushes for a message, or for a run of me
 itself, and hands the rest to the Workspace, 40 a call, each call an invocation with requests of its
 own: a message that notifies a room of hundreds reaches every one of them.
 
-An invitation into a huddle is pushed too, from the huddle's room, to the subscriptions of the
-people it reaches who have Ember in view nowhere, as [Huddles](#huddles) describes. Its pushes go
+An invitation into a hang is pushed too, from the hang's room, to the subscriptions of the
+people it reaches who have Ember in view nowhere, as [Hangs](#hangs) describes. Its pushes go
 the same way, 40 from the room and the rest through the Workspace.
 
 Anyone can pause their notifications, as Slack's Pause notifications does, from the bell with a line
 through it at the foot of the rail or on their profile: for 30 minutes, an hour, two hours, or until
 9 the next morning in their browser's time zone. Until then nothing is pushed to any of their
-browsers, an invitation into a huddle shows without its ring, and a half-moon on their picture tells
+browsers, an invitation into a hang shows without its ring, and a half-moon on their picture tells
 everyone else. What came meanwhile stays unread, and nothing is pushed of it once the pause ends.
 
 ### Files
@@ -1168,7 +1218,7 @@ under AI in the conversation in the room's settings: one a room, of those in the
 ask, so not one kept for administrators. It then reads every message people write there, in the
 room's timeline and in its threads, and joins in when it can help, as a teammate would, without anyone
 mentioning it. Everyone in the room sees which it is, after the room's name in its header and in the
-room's settings. Only administrators pick it or take it out, as they turn Huddles and Room-wide mentions
+room's settings. Only administrators pick it or take it out, as they turn Hangs and Room-wide mentions
 on or off.
 
 It doesn't answer every message. Once the room has been quiet for 3 seconds, with nobody typing, it
@@ -1511,46 +1561,46 @@ the workspace, as an app's tools are read in `AppConnector`: reading a request a
 more CPU time than a Worker's request gets on Workers Free. It keeps nothing, and each request has a
 new one.
 
-### Huddles
+### Hangs
 
-A huddle is a room's call, by voice, by camera and by the screens people share, laid out as Slack's
-is. The headphones at the top of a room start its huddle, or join the one going on, and show the rest
+A hang is a room's call, by voice, by camera and by the screens people share, laid out as a huddle
+is in Slack. The headphones at the top of a room start its hang, or join the one going on, and show the rest
 of the room how many are in it. So does the room's row in the sidebar, which ends with the faces of
-the first two people in the huddle, the headphones and how many are in it, and says who they are
+the first two people in the hang, the headphones and how many are in it, and says who they are
 under a pointer. Starting or joining goes by a preview, which asks the browser for a microphone and
 offers a choice of it and, where the browser has one, of the speaker; without a microphone you join
 to listen. The preview's camera switch turns your camera on, which asks the browser for one only
 then, shows you its picture and offers a choice of camera.
 
-The huddle opens as you join it, over the page beside the sidebar, or over all of a phone's: a tile
+The hang opens as you join it, over the page beside the sidebar, or over all of a phone's: a tile
 for each person, with their camera's picture, or their avatar while it's off, their name, and a mark
 while they're muted, as large as shows everyone in the window, and the microphone, the camera, the
-screen and Leave along its base. Where the huddle is beside the sidebar, as on a computer, an arrow
+screen and Leave along its base. Where the hang is beside the sidebar, as on a computer, an arrow
 beside the microphone opens a menu of the microphones to speak through and, where the browser can
-choose one, the speakers to play the huddle through, and an arrow beside the camera a menu of the
-cameras. The huddle changes to the one chosen without leaving, as muted as it was, and this
-browser's next huddle starts with it. Someone who joined to listen can take up a microphone there,
+choose one, the speakers to play the hang through, and an arrow beside the camera a menu of the
+cameras. The hang changes to the one chosen without leaving, as muted as it was, and this
+browser's next hang starts with it. Someone who joined to listen can take up a microphone there,
 and choosing a camera while yours is off turns it on. Minimizing it, or going to any page, leaves a
 bar along the window's base, which follows you from page to page with the microphone, the camera,
-the screen, the button that opens the huddle again, and Leave; a phone's bar has the microphone and
-Leave, and opens the huddle at its name. Whoever is speaking has a green ring round their tile, and
+the screen, the button that opens the hang again, and Leave; a phone's bar has the microphone and
+Leave, and opens the hang at its name. Whoever is speaking has a green ring round their tile, and
 round their face on the bar. Your browser tells who by how loud each voice it plays is, and your own
 by your microphone, so nothing more is sent for it, and nobody muted shows as speaking. Up to 25
-cameras can be on in a huddle at once, as sharp as the workspace's video quality, which an
+cameras can be on in a hang at once, as sharp as the workspace's video quality, which an
 administrator chooses, and is HD until one does. Chrome, Edge and the other browsers built on
 Chromium send a camera in three sizes at once: 320 by 180 at up to 150 kbps, 640 by 360 at up to
 500 kbps, and 1280 by 720 at up to 1.5 Mbps at HD, or 1920 by 1080 at up to 3 Mbps at Full HD, where
 Standard sends the first two only. A camera that takes less, as an older webcam does, is sent in
 fewer sizes. Each browser is sent the smallest of a camera's sizes that's as tall as its
 tiles, counting the screen's own pixels, up to two for each of the page's, as a Retina screen has:
-the small one with many people in the huddle, or beside a shared screen, and the large with few,
+the small one with many people in the hang, or beside a shared screen, and the large with few,
 whose tiles grow as wide as 640px at HD and 800px at Full HD, where Standard's stop at 420px. Safari
 and Firefox send a camera in one size, 640 by 360 at up to 500 kbps, which everyone is sent. Your
-browser is sent the others' cameras only while you have the huddle open, and a camera's picture
+browser is sent the others' cameras only while you have the hang open, and a camera's picture
 isn't kept in step with its person's voice, which travels apart from it.
 
 Every couple of seconds your browser measures its connections to the SFU. Once much of what you
-receive or send is lost on the way, or round trips to the SFU take a second or more, the huddle says
+receive or send is lost on the way, or round trips to the SFU take a second or more, the hang says
 "Your connection is unstable" beside how many are in it, or on its bar, and the others see a wifi
 mark with a warning on your tile, until ten seconds go by without trouble. While what you receive
 struggles, your browser asks for the others' cameras a size smaller, and smaller again every six
@@ -1561,31 +1611,31 @@ trouble, which their own browser finds, and it isn't taken for yours.
 
 Share screen, beside the camera, has your browser ask which screen, window or tab to share, and
 shares it until you stop it there or in your browser. Two people can share at once, as in Slack's
-huddles, and a third is told so before their browser asks them anything. Everyone else sees a shared
-screen large, all of it, in its own shape, under whose it is, with the huddle's tiles small beside
+hangs, and a third is told so before their browser asks them anything. Everyone else sees a shared
+screen large, all of it, in its own shape, under whose it is, with the hang's tiles small beside
 it, or under it, as on a phone held upright, whichever shows the screen larger. The tiles scroll by
 themselves once there are more than fit there. A second screen shows among the tiles, first of them,
 and a click on it shows it large in place of the other. Your own shows among your tiles, as the
 others see it. A screen is sent as large as 2560 by 1440 at up to 3 Mbps, or 1920 by 1080 at up to
 1.5 Mbps at Standard, at up to 15 frames a second, without its sound, and only to those who have the
-huddle open: once it's minimized, its bar says who's sharing. A phone's browser has no screen to
+hang open: once it's minimized, its bar says who's sharing. A phone's browser has no screen to
 share, so phones watch.
 
-On a phone, where the huddle is over all of the page and has no arrows, a button beside the camera,
+On a phone, where the hang is over all of the page and has no arrows, a button beside the camera,
 Switch camera, is there while your camera is on and the browser has another. It shows the camera
 that faces the other way, as a phone's back camera does from its front one, or the next the browser
-lists where it doesn't say which way its cameras face, and this browser's next huddle starts with
-it. A phone opens one of its cameras at a time, so a huddle lets go of the camera that's on before
+lists where it doesn't say which way its cameras face, and this browser's next hang starts with
+it. A phone opens one of its cameras at a time, so a hang lets go of the camera that's on before
 it opens another, on a computer too, and opens it again when the browser won't open the other, which
 you're told. Your own picture shows as a mirror would, unless your camera faces away from you. A
-phone's browser stops a page once its screen locks, and the huddle with it, so a huddle keeps the
+phone's browser stops a page once its screen locks, and the hang with it, so a hang keeps the
 screen of a phone or a tablet awake for as long as its page shows, where the browser can, which one
 may refuse while the phone saves its battery. Whatever the browser stopped while you were in another
 app, the others' voices, their pictures or the telling of who's speaking, starts again as you come
-back to the page, and a tab that lost the room meanwhile joins the huddle again by itself.
+back to the page, and a tab that lost the room meanwhile joins the hang again by itself.
 
-Raise hand, after the screen's button where the huddle is beside the sidebar, and on its bar there,
-shows a raised hand to everyone who has the huddle open: a sticker in the corner of your tile over
+Raise hand, after the screen's button where the hang is beside the sidebar, and on its bar there,
+shows a raised hand to everyone who has the hang open: a sticker in the corner of your tile over
 your name, by its emoji and what it's called, as Slack shows one. The arrow beside the button lists
 the stickers there are, Slack's five: Raise hand, Be right back, Yes, No and Done. A sticker stays
 on your tile until you take it off, or show another in its place, and goes with you as you leave.
@@ -1593,155 +1643,155 @@ While one shows, the button draws it, filled in, and takes it off, as Lower hand
 and as Remove sticker for another. A click on the sticker itself, on your own tile, takes it off
 too, and so does choosing it again. A tile under 176px wide has the sticker's emoji alone.
 
-React, the face after it, opens the reactions and stickers over the huddle's buttons, a tab for
+React, the face after it, opens the reactions and stickers over the hang's buttons, a tab for
 each. Reactions is the emoji picker: the emoji you pick is sent and the picker closes, as Slack's
-does. On everyone's screen it rises from the base of the people in the huddle for four seconds, over
+does. On everyone's screen it rises from the base of the people in the hang for four seconds, over
 your name, as its emoji grows and it fades. While an emoji rises it has a pill in the corner of the
 people, which says who sent the first of them, "You" or their avatar, and how many have come since,
 and a click on it sends the same, as Slack's does. Several can rise at once, each from the next of
 five places, which are right of the people's middle, as Slack's are. Where the people have under
-672px, as beside the huddle's thread, the places are across more of them, and on a phone they stop
+672px, as beside the hang's thread, the places are across more of them, and on a phone they stop
 short of the pills. Stickers lists the same five, which is where a phone has them, and closes as you
 choose one. On a phone narrower than 360px, React is in the menu of More, and on a screen too short
 for the two tabs over the emoji, as a phone's held on its side, they're beside them. A reaction
 holds still for someone who has asked their device for less motion, and a screen reader says each
 sticker and each reaction as it shows: "Sam Rivera: Hand raised", "Sam Rivera reacted with 🎉".
-Neither makes a sound or is kept anywhere, the huddle's bar shows no more of them than your own
+Neither makes a sound or is kept anywhere, the hang's bar shows no more of them than your own
 sticker on its button, and the room passes on twenty reactions from one tab in ten seconds at most.
 
-A sound plays as someone joins the huddle, yourself included, and another as someone leaves it. While
+A sound plays as someone joins the hang, yourself included, and another as someone leaves it. While
 you're the only one in it, quiet music plays on a loop, as Slack's does, from five seconds after you
 find yourself alone until someone joins you. The two sounds, and an invitation's ring, were written
 for Ember and the music was generated for it by Google's AI, so nothing is owed for playing them, and
-`apps/web/src/lib/huddle-sounds/` says where each came from and how to change them.
+`apps/web/src/lib/hang-sounds/` says where each came from and how to change them.
 
-Each person chooses which of these they hear, under **Huddle sounds** on their profile, where
-huddles are on: a switch for the music, "Play music when you're the only one in a huddle", one for
+Each person chooses which of these they hear, under **Hang sounds** on their profile, where
+hangs are on: a switch for the music, "Play music when you're the only one in a hang", one for
 the two sounds, "Play a sound when someone joins or leaves", and one for an invitation's ring, "Ring
-when someone invites you to a huddle". Each is on until they turn it off, and is saved as it's
+when someone invites you to a hang". Each is on until they turn it off, and is saved as it's
 moved, with their account, as Slack keeps its preferences, so it holds wherever they're signed in,
-and their other tabs and devices go by it at once. So does the huddle they're in: the music stops
+and their other tabs and devices go by it at once. So does the hang they're in: the music stops
 as it's turned off, and turned on while they're alone, starts five seconds later. With the ring off
 an invitation still shows, without a sound, and still reaches them as a push notification where it
 would have. While they've paused their notifications it shows without a sound too, and isn't pushed,
 as [Push notifications](#push-notifications) says.
 
-Ctrl+Alt+Shift+H (⌘⌥⇧H on a Mac) leaves the huddle you're in, or opens the preview for the room
+Ctrl+Alt+Shift+H (⌘⌥⇧H on a Mac) leaves the hang you're in, or opens the preview for the room
 you're looking at, and Ctrl+Shift+Space (⌘⇧Space) mutes and unmutes. The arrow beside the headphones
-copies the huddle's link, which opens the room at the preview, or the huddle once you're in it. A
-huddle takes up to 50 people and ends when the last of them leaves. A tab is in one huddle at a time,
-and joining a room's huddle from another tab or device leaves it in the first.
+copies the hang's link, which opens the room at the preview, or the hang once you're in it. A
+hang takes up to 50 people and ends when the last of them leaves. A tab is in one hang at a time,
+and joining a room's hang from another tab or device leaves it in the first.
 
-A huddle has a message in its room, as Slack's does, which Ember writes as the huddle starts, in the
+A hang has a message in its room, as Slack's does, which Ember writes as the hang starts, in the
 name of whoever started it. Where a message has its author's face and name, it has the headphones
-on green and "A huddle is happening", with LIVE beside it, and under that the faces and names of
-whoever is in the huddle, and Join, which opens the preview, in any tab that isn't in it. Once the
-last of them has left it reads "A huddle happened", and says who was in it and for how long: "Sam
-and Priya were in the huddle for 24 minutes". It's a message in what else it has: its time and its
-link, reactions, and a thread, where what a huddle settled can be written down, and search finds it
-by "A huddle started", which it has for its text. But it marks nothing unread, notifies nobody and
-is sent to no webhook, since the sidebar already shows a huddle and an invitation rings whoever is
-wanted in it, and nobody can edit it. Whoever started the huddle can delete it, as can an
-administrator, which leaves the huddle going with no message. Someone who was in a huddle and joins
-the room's again within half a minute of its end goes on with that huddle, under the same message,
+on green and "A hang is happening", with LIVE beside it, and under that the faces and names of
+whoever is in the hang, and Join, which opens the preview, in any tab that isn't in it. Once the
+last of them has left it reads "A hang happened", and says who was in it and for how long: "Sam
+and Priya were in the hang for 24 minutes". It's a message in what else it has: its time and its
+link, reactions, and a thread, where what a hang settled can be written down, and search finds it
+by "A hang started", which it has for its text. But it marks nothing unread, notifies nobody and
+is sent to no webhook, since the sidebar already shows a hang and an invitation rings whoever is
+wanted in it, and nobody can edit it. Whoever started the hang can delete it, as can an
+administrator, which leaves the hang going with no message. Someone who was in a hang and joins
+the room's again within half a minute of its end goes on with that hang, under the same message,
 so the last person's lost connection doesn't leave the room two of them. Anyone else starts another.
 
-A huddle that nobody joined leaves no message, as Slack's leaves none: once whoever started it has
+A hang that nobody joined leaves no message, as Slack's leaves none: once whoever started it has
 left, its message goes from the room, as a deleted message does. It stays where it's someone's to
-come back to: for whoever was invited into the huddle, as the others in a direct message are, so
-that a huddle nobody answered still shows there, and for a reply in its thread or a reaction.
-Whoever comes back to a huddle that left no message starts another.
+come back to: for whoever was invited into the hang, as the others in a direct message are, so
+that a hang nobody answered still shows there, and for a reply in its thread or a reaction.
+Whoever comes back to a hang that left no message starts another.
 
-The huddle shows that thread itself, beside the people in it, where Slack's huddle window has it:
-under Thread, it says what a huddle's thread is for, then what's been written in it, over a composer
-to reply in, with files and links as in any thread. What you send there, everyone in the huddle
-reads as it comes, and it stays in the room, under the huddle's message, once the huddle is over.
-A reply begun in the thread beside the room is there in the huddle to go on with, and the room's has
-it as the huddle's left it. Close thread takes it away, as does Thread, among the huddle's buttons
+The hang shows that thread itself, beside the people in it, where Slack's huddle window has it:
+under Thread, it says what a hang's thread is for, then what's been written in it, over a composer
+to reply in, with files and links as in any thread. What you send there, everyone in the hang
+reads as it comes, and it stays in the room, under the hang's message, once the hang is over.
+A reply begun in the thread beside the room is there in the hang to go on with, and the room's has
+it as the hang's left it. Close thread takes it away, as does Thread, among the hang's buttons
 after React, which shows it again with the cursor in its composer: closed, it leaves its
-space to the people in the huddle, or to a screen someone shares. The thread is there as a huddle
+space to the people in the hang, or to a screen someone shares. The thread is there as a hang
 opens, in a window at least 1180px wide. A narrower one, or a phone, has the thread in the room,
-from the huddle's message. It comes to the huddle over a connection of its own to the huddle's room,
-whatever page the huddle is open over, and having it there is neither being in the room, which
+from the hang's message. It comes to the hang over a connection of its own to the hang's room,
+whatever page the hang is open over, and having it there is neither being in the room, which
 doesn't show you among who's here for it, nor reading it: what's said in the room meanwhile still
 marks the room unread, unless it's a reply sent there from the thread too, which you've seen. A
-huddle whose message has been deleted has no thread, and says so.
+hang whose message has been deleted has no thread, and says so.
 
-A direct message has a huddle too, with the headphones at its top and its mark on its row in the
-sidebar, when there's someone in it to huddle with, which a bot or an AI agent isn't, nor anyone who
+A direct message has a hang too, with the headphones at its top and its mark on its row in the
+sidebar, when there's someone in it to hang with, which a bot or an AI agent isn't, nor anyone who
 can no longer sign in. Starting one there invites the others in it. Wherever they have Ember open,
 an invitation shows in the window's corner, under the header, whatever page they're on: who invites
 them, over Decline and Join. It rings for half a minute, in one of a browser's tabs at a time, and
-without a sound for someone who's in a huddle already, or who has turned the ring off on their
-profile. Join opens the huddle's preview, so nobody is in a huddle before they've said how they join
+without a sound for someone who's in a hang already, or who has turned the ring off on their
+profile. Join opens the hang's preview, so nobody is in a hang before they've said how they join
 it, and answering an invitation, either way, takes it down in their other tabs and on their other
-devices. Whoever started the huddle isn't told of a Decline. It stops ringing by itself once the
-huddle is over, or once they're in it. An invitation reaches the people in the direct message who
+devices. Whoever started the hang isn't told of a Decline. It stops ringing by itself once the
+hang is over, or once they're in it. An invitation reaches the people in the direct message who
 hear its @mentions or more, so nobody who has turned its notifications off. Nothing is kept of an
 invitation, so a tab whose connection is down when one comes never shows it.
 
-Anyone in a huddle can invite more of its room's people into it. Invite people, the first button
-along the huddle's base, or in the menu of More, the last before Leave, on a phone, lists the people
-in the room who aren't in the huddle and could join it, by name, 20 at a time under a search once
+Anyone in a hang can invite more of its room's people into it. Invite people, the first button
+along the hang's base, or in the menu of More, the last before Leave, on a phone, lists the people
+in the room who aren't in the hang and could join it, by name, 20 at a time under a search once
 there are more. Tick one or more, up to 50, and Send Invite has the room invite them as it does for
-a direct message's huddle, and an invitation into a shared room says which: "Priya Patel invites you
-to a huddle in Launch". Here too, it rings only those who hear the room's @mentions or more, and
+a direct message's hang, and an invitation into a shared room says which: "Priya Patel invites you
+to a hang in Launch". Here too, it rings only those who hear the room's @mentions or more, and
 whoever sent it is told who they invited, not who it reached, nor of a Decline.
 
 Whoever an invitation reaches who has Ember in view nowhere is sent it as a push notification too,
 on each browser and phone where they turned notifications on: someone with no tab of Ember open,
 with every one in the background, or with none heard from in the last minute, as on a laptop gone
 to sleep. A tab says whether it's shown as it connects, and each time it's hidden or shown again.
-The notification is titled with who invites them and reads "Invites you to a huddle", and in which
-room for a shared room's, and opening it opens the room, where the huddle is to join. A push
+The notification is titled with who invites them and reads "Invites you to a hang", and in which
+room for a shared room's, and opening it opens the room, where the hang is to join. A push
 service keeps it for a minute for a device it can't reach, where it keeps a message's for four
-weeks, so a phone that was off isn't told of a huddle long over. Once shown, it stays until it's
-opened or dismissed: answering the invitation somewhere else, or the huddle ending, doesn't take it
+weeks, so a phone that was off isn't told of a hang long over. Once shown, it stays until it's
+opened or dismissed: answering the invitation somewhere else, or the hang ending, doesn't take it
 down. A tab in the background still shows the invitation, and rings if its browser lets it, so
 someone with Ember behind another tab may get both. So may someone looking at a tab left open
 since before Ember was updated to do this: such a tab doesn't say whether it's shown, so it
 doesn't count until it's reloaded.
 
-While huddles are on, the sidebar has a Huddles row over the rooms, as Slack's has, which opens the
-Huddles page. Happening now lists the huddles going on in your rooms and direct messages, the
+While hangs are on, the sidebar has a Hangs row over the rooms, as Slack's has, which opens the
+Hangs page. Happening now lists the hangs going on in your rooms and direct messages, the
 latest to start first: each with its room, LIVE, who's in it and when it started, their faces, and
-Join, which opens the preview, unless this tab is in that huddle. The rest of its card goes to the
-room. The row ends with how many of them there are, on green. Under them, Recent huddles lists the
+Join, which opens the preview, unless this tab is in that hang. The rest of its card goes to the
+room. The row ends with how many of them there are, on green. Under them, Recent hangs lists the
 latest 50 that are over, as Slack's page does: each with its room, when it started, how long it
 went on, how many replies its thread has, and the faces of the first who were in it, whom a pointer
-names. A row goes to the huddle's thread, beside its room. Everyone in a room has its huddles
-there, whether they were in them or not, and the huddles from before Ember had the page are listed
-once someone next opens their room. A huddle nobody else joined is listed only while its thread has
+names. A row goes to the hang's thread, beside its room. Everyone in a room has its hangs
+there, whether they were in them or not, and the hangs from before Ember had the page are listed
+once someone next opens their room. A hang nobody else joined is listed only while its thread has
 a reply, as Slack lists none that left nothing behind. One whose message is deleted goes from the
 list, as a deleted room's do, and the rooms you've hidden from your sidebar are left out of both
-lists and of the row's count. The page keeps up by itself: a huddle shows as it starts, moves to
-the recent ones as it ends, and counts its thread's replies as they're written. With huddles
-turned off the row goes from the sidebar, and the page, at `/huddles`, still lists the recent ones.
+lists and of the row's count. The page keeps up by itself: a hang shows as it starts, moves to
+the recent ones as it ends, and counts its thread's replies as they're written. With hangs
+turned off the row goes from the sidebar, and the page, at `/hangs`, still lists the recent ones.
 
-An administrator turns huddles on under Huddles in community settings, with the switch on its card.
-Huddles run through Cloudflare's [Realtime SFU](https://developers.cloudflare.com/realtime/sfu/),
-which carries what each person in a huddle says and shows to the others, by an SFU app in your Cloudflare
-account. Turning the card on opens Set up huddles, which has two steps: create the app under
+An administrator turns hangs on under Hangs in community settings, with the switch on its card.
+Hangs run through Cloudflare's [Realtime SFU](https://developers.cloudflare.com/realtime/sfu/),
+which carries what each person in a hang says and shows to the others, by an SFU app in your Cloudflare
+account. Turning the card on opens Set up hangs, which has two steps: create the app under
 Realtime, Serverless SFU in the Cloudflare dashboard, which the dialog's button opens, in the
 account Ember is deployed to when the deploy gave it, then copy the app's App ID and App Secret into
 the dialog, where the secret shows as dots. Before it keeps the keys, the Worker asks the SFU to
 start a session with them (`POST /apps/{appId}/sessions/new`), which nobody connects to, so an app
 Cloudflare doesn't know, or a secret that isn't the app's, is refused on its field. Cloudflare can
 take a minute to know a new app everywhere. Change keys takes another app's, and turning the card
-off forgets them, which ends any huddle going on within half a minute. Setting Ember up asks about
-huddles too: once it has made the administrator's account, Set up Ember asks whether to turn them
+off forgets them, which ends any hang going on within half a minute. Setting Ember up asks about
+hangs too: once it has made the administrator's account, Set up Ember asks whether to turn them
 on, and takes the same two steps before it opens Ember, or Not now, which leaves them to community
 settings. The secret stays in the Worker, which alone asks the SFU's API: a browser sends its
 microphone, its camera and the screen it shares to the SFU, and hears and sees the others from it,
 over WebRTC, and finds its way there with Cloudflare's STUN server (`stun.cloudflare.com:3478`).
 What the SFU charges is in [What it costs](#what-it-costs).
 
-While huddles are on, the tab has a second card under the first, with a switch for each thing people
-may do in a huddle, Cameras and Screen sharing, each on until an administrator turns it off. With
-Cameras off, the preview has no camera switch and the huddle no camera button, a camera that's on
+While hangs are on, the tab has a second card under the first, with a switch for each thing people
+may do in a hang, Cameras and Screen sharing, each on until an administrator turns it off. With
+Cameras off, the preview has no camera switch and the hang no camera button, a camera that's on
 goes off, which its person is told, and the room refuses any camera it's asked to show. With Screen
-sharing off, the huddle has no button to share a screen, a screen that's shared stops being, which
-its person is told, and the room refuses any it's asked to show. With both off, huddles are voices
+sharing off, the hang has no button to share a screen, a screen that's shared stops being, which
+its person is told, and the room refuses any it's asked to show. With both off, hangs are voices
 only. The room takes down whichever cameras and screens a tab left on, eight every half minute.
 Turning a switch on again gives its buttons back, and nobody's camera comes on, or screen is shared,
 by itself.
@@ -1755,29 +1805,29 @@ most of a computer, whose browser encodes its camera three times over, and Chrom
 picture smaller while its computer is too busy to keep up, so it suits teams with fast computers and
 connections. What each costs is in [What it costs](#what-it-costs).
 
-A room can go without huddles, as a Slack channel can. While huddles are on, a room's settings have
-a Huddles switch for administrators, as only a Slack workspace's owners and admins change a
+A room can go without hangs, as a Slack channel can. While hangs are on, a room's settings have
+a Hangs switch for administrators, as only a Slack workspace's owners and admins change a
 channel's, which is on until one turns it off and saves. The person who made the room can change the
 rest of its settings, and has no switch unless they're an administrator. A room with it off has no
-headphones at its top, its huddle's link opens the room and says that huddles are turned off there,
-and the room lets nobody into a huddle. A huddle going on there ends, which the settings say before
+headphones at its top, its hang's link opens the room and says that hangs are turned off there,
+and the room lets nobody into a hang. A hang going on there ends, which the settings say before
 they're saved: each tab in it leaves as it hears of the change, and tells its person why, and the
 room ends it within half a minute for any that didn't. Everyone else in the room reads in its
-settings that it has no huddles. An administrator has a room's settings only while they're in the
-room, so a private room's huddles are for an administrator in it to turn off. A direct message has
-no settings, and its huddles go by who's in it. Turning huddles off for everyone leaves each room's
+settings that it has no hangs. An administrator has a room's settings only while they're in the
+room, so a private room's hangs are for an administrator in it to turn off. A direct message has
+no settings, and its hangs go by who's in it. Turning hangs off for everyone leaves each room's
 switch as it was, for when they're on again.
 
 Some networks, like an office's or a hotel's, block the way a browser reaches the SFU, and nobody on
-one can connect to a huddle. A third card, Relay for strict networks, gives huddles a relay for them:
+one can connect to a hang. A third card, Relay for strict networks, gives hangs a relay for them:
 Cloudflare's [TURN service](https://developers.cloudflare.com/realtime/turn/), by a TURN key in your
 Cloudflare account. Turning the card on opens Set up the relay, which has two steps: create a TURN
 key under Realtime in the Cloudflare dashboard, which the dialog's button opens, then copy the key's
 TURN Token ID and API Token into the dialog, where the token shows as dots. Before it keeps the key,
 the Worker has Cloudflare make a relay's servers with it, which nobody is given, so a key Cloudflare
 doesn't know, or a token that isn't the key's, is refused on its field. Change key takes another's,
-and turning the card off forgets it, as turning huddles off does, while another SFU app's keys leave
-it as it is. The token is kept encrypted and stays in the Worker. As each tab joins a huddle, the
+and turning the card off forgets it, as turning hangs off does, while another SFU app's keys leave
+it as it is. The token is kept encrypted and stays in the Worker. As each tab joins a hang, the
 Worker asks Cloudflare for the servers its connections go by, the relay's among them, with a name and
 a credential made for that tab, which last a day. A browser still reaches the SFU directly where it
 can, and through the relay only where its network blocks the way. Cloudflare has four seconds to
@@ -1841,14 +1891,22 @@ link in Membership. Leave the box unchecked to deploy an update to an existing d
 ### Resetting a password
 
 While Ember can send email, above, someone who forgot their password resets it themselves: the
-sign-in page's "Forgot your password? Reset it" opens `https://<Ember's address>/passwords/new`,
-where they give their email address, and Ember emails them an 8-digit code. The code works for 15
-minutes, 5 tries and only until a newer one is sent, and with it they choose a new password, which
-signs them in and ends their other sessions. The page says the same whether or not the address has an
-account. Ember emails an address at most 3 times an hour, counting Email domain's links, and until
-Ember has Turnstile's keys, each network can ask for 10 codes an hour. Each try of a code counts
-against sign-in's limit, 10 tries from a network in 3 minutes. A network is an IPv4 address, or an
-IPv6 address's /64, since whoever has one address in a /64 has them all.
+sign-in page's "Forgot your password? Reset it" and a profile's "Forgot your password?" open
+`https://<Ember's address>/passwords/new`, where they give their email address, and Ember emails
+them an 8-digit code with no links, marked `Auto-Submitted: auto-generated` with a unique
+`X-Entity-Ref-ID` so mail clients do not thread codes together. Addresses match the exact stored
+casing first, or case-insensitively when only one account shares that address. The code works for
+15 minutes from when the email provider accepts it, 5 tries, and only until a newer one is sent, or
+the account's email, password, or status changes; with it they choose a new password, which signs
+them in and ends their other sessions. Someone whose account has no password because it signs in
+with Memberful or single sign-on receives a link-free notice naming that provider instead. The page
+says the same whether or not the address has an account. Whenever a password changes—by reset code,
+the recovery script for an active account, or a profile edit—Ember emails a link-free confirmation
+to the account's address (and the previous address if the email changed at the same time). Ember
+emails an address at most 3 reset or sign-in codes/links an hour, counting Email domain's links,
+and until Ember has Turnstile's keys, each network can ask for 10 codes an hour. Each try of a code
+counts against sign-in's limit, 10 tries from a network in 3 minutes. A network is an IPv4 address,
+or an IPv6 address's /64, since whoever has one address in a /64 has them all.
 
 Otherwise, someone who can't sign in gets a new password from `apps/worker/scripts/reset-password.ts`.
 The Worker takes recovery requests only while its `EMBER_RECOVERY_TOKEN` secret is set, and the
@@ -1864,10 +1922,11 @@ pnpm exec wrangler secret delete EMBER_RECOVERY_TOKEN
 
 The script asks for the new password twice without showing it, or reads one line from stdin. All
 the person's sessions end, with the sign-in links they showed, and their open tabs go to sign in.
-Their browsers get no pushes until they sign in again. Their role and status stay as they
-were, so someone deactivated or banned still can't sign in. Whoever has the token can take over any
-account, so delete the secret once you're done; without it, the endpoint answers 404, as any
-address the API doesn't have does.
+Their browsers get no pushes until they sign in again. If the account is active and Ember can send
+email, it emails them that their password was changed. Their role and status stay as they were, so
+someone deactivated or banned still can't sign in. Whoever has the token can take over any account,
+so delete the secret once you're done; without it, the endpoint answers 404, as any address the API
+doesn't have does.
 
 ### Security notes
 
@@ -1892,9 +1951,14 @@ What a self-hoster should know, beyond keeping the setup password and link to th
   session that showed it, or Disconnect Memberful there, ends every link that session had shown until
   then, those an administrator showed of other people included, and the ones it shows from then on
   work. Its id travels in the address's fragment, which no log sees.
-- A file's address is signed and never expires: whoever has it can open the file until its message
-  is deleted, as with Active Storage's links. A bot is given the addresses of the files in its rooms,
-  with the messages its webhook is sent and those the bot API answers, so it can read them.
+- A file and its preview open only for someone signed in who's in the file's room, as Slack's do:
+  anyone else is sent to sign in, or finds nothing there, and a link taken elsewhere opens for nobody
+  else. A browser keeps a copy for up to an hour, for its own session alone, so someone taken out of a
+  room can still see a file their browser kept until then. Addresses from before this release, of the
+  form `/files/<key>/<signature>/<name>`, open nothing. A bot, which has no session, is given its rooms'
+  files at addresses of their own, with the messages its webhook is sent and those the bot API
+  answers, each with a key that opens that file alone, for as long as the bot's key, or its webhook's
+  in the room, would open the room, so an address the bot passes on gives nobody its key.
 - On the first upgrade to versioned bot keys, existing direct bot API keys are replaced, including
   for bots whose webhook has been removed. Copy each replacement from **Admin → Chat bots** into any
   integration that uses the direct key. Current room-scoped webhook callbacks keep working. Changing
@@ -1909,8 +1973,8 @@ What a self-hoster should know, beyond keeping the setup password and link to th
   card there, and the bot is told who clicked, so a bot that should act only for some people has to
   check that itself. The room sends the button as the bot posted it, never what a browser says of it.
 - Workers Logs record each request's address, which for Campfire's bot API and the Slack-compatible
-  webhooks holds the bot's key and for the join link its code; Reset key and Regenerate join link are
-  the remedies if a log is shared, and
+  webhooks holds the bot's key, for a bot's file the file's key for it, and for the join link its code;
+  Reset key and Regenerate join link are the remedies if a log is shared, and
   `"logs": { "invocation_logs": false }` under `observability` in `wrangler.jsonc` drops the
   per-request record.
 - A new password takes at least 8 characters, at setup, on joining, in a profile or in a reset,
@@ -1942,14 +2006,17 @@ What a self-hoster should know, beyond keeping the setup password and link to th
   administrators: the Email tab says only that Ember has one. Make it a key with Sending access, as Resend
   suggests, so that one that got out could do no more than send email. A Turnstile secret key given in
   Set up Turnstile, an API token given in Set up Ember AI, an SFU app's secret given in Set up
-  huddles, and a Memberful app's secret and API key and its webhook's secret key given in Set up
+  hangs, and a Memberful app's secret and API key and its webhook's secret key given in Set up
   Memberful, are kept the same way.
 - A code to reset a password goes to the account's email address, so whoever reads mail there can
   take the account over, as on most sites. Nobody checks an address is its owner's when someone
   joins, unless they join with an invitation or Email domain, so someone could join with another
   person's address, whose owner could then reset its password. A code is kept only as its digest,
   and at 3 codes an hour and 5 tries each, guessing one would take centuries. The page answers before
-  Ember emails anything, so neither what it says nor how soon tells who has an account.
+  Ember emails anything, so neither what it says nor how soon tells who has an account. Whenever a
+  password changes—by reset, recovery script for an active account, or profile edit—Ember emails a
+  link-free notice to the account's address (and the old address if the email changed at the same
+  time).
 - Email domain lets in whoever can read mail at its domains, so list only domains whose addresses
   your organization hands out: Membership warns of ones anyone can have an address at, such as
   gmail.com. Its page answers the same whether or not an address has an account, emailing someone
@@ -2027,8 +2094,8 @@ pages had them in October 2026:
   count as input, up to about 10,000 tokens a page. An answer that searches its room, which Claude,
   GPT and Grok can, up to 5 times, has its model read the conversation again after each round of
   searches, with what they found.
-- **Huddles**, if they're on: Cloudflare's Realtime SFU charges for what it sends to the people in a
-  huddle, and nothing for what they send it. The first 1,000 GB a month are free, and it's $0.05 per GB
+- **Hangs**, if they're on: Cloudflare's Realtime SFU charges for what it sends to the people in a
+  hang, and nothing for what they send it. The first 1,000 GB a month are free, and it's $0.05 per GB
   after that, as its page had it in November 2026. A voice is about 50 kbps to each person who hears
   it, so five people talking for an hour are sent under half a GB between them, and the free 1,000 GB
   carry about 2,000 such hours a month. At HD, a camera is up to 1.5 Mbps to each person whose tiles
@@ -2039,10 +2106,10 @@ pages had them in October 2026:
   150 kbps for the small, so twenty people with their cameras on throughout, each in a window that
   shows the others small, are sent up to 26 GB in the hour, or up to 86 where their screens have two
   pixels for each of the page's and are sent the medium size. A camera from Safari or Firefox is up to
-  500 kbps to each person who has the huddle open, whatever their tiles. A shared screen is up to
-  3 Mbps to each person who has the huddle open, or 1.5 Mbps at Standard, so one shared with the
-  other four throughout is up to 5.4 GB more in the hour, or 2.7 GB. Video quality under Huddles
-  chooses among them, and turning Cameras and Screen sharing off keeps huddles to voices. A relay for
+  500 kbps to each person who has the hang open, whatever their tiles. A shared screen is up to
+  3 Mbps to each person who has the hang open, or 1.5 Mbps at Standard, so one shared with the
+  other four throughout is up to 5.4 GB more in the hour, or 2.7 GB. Video quality under Hangs
+  chooses among them, and turning Cameras and Screen sharing off keeps hangs to voices. A relay for
   strict networks adds nothing to it: Cloudflare's TURN service is free of charge used with the SFU.
 
 Cloudflare's pages have the details: [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/),

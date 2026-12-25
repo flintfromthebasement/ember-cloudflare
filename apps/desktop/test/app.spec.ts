@@ -161,6 +161,188 @@ test("passes through the site's Memberful site to sign in there, and back", asyn
   expect(page.url()).toBe(`${fernwood.origin}/`);
 });
 
+test("forgets Memberful's sign-in cookie and storage on return while keeping the Ember site's own", async ({ app }) => {
+  const [fernwood, memberful] = [await fakeEmber("Fernwood"), await fakeMemberful()];
+  // Distinct hosts (`127.0.0.1` vs `localhost`) so HTTP cookies are scoped separately, as in production.
+  const memberfulOrigin = memberful.at("localhost");
+  fernwood.memberful = memberfulOrigin;
+  fernwood.memberfulCallback = "/session/new?memberful=taken";
+  memberful.rememberSignIn = true;
+  const page = await app.add(await app.electron.firstWindow(), fernwood.origin);
+
+  // Ember's own cookie and localStorage, plus a domain-scoped third-party cookie in the same partition.
+  await page.goto(`${fernwood.origin}/sign-in`);
+  await expect(page.getByRole("heading")).toHaveText("Signed in at Fernwood");
+  await page.evaluate(() => localStorage.setItem("ember_note", "kept"));
+  await app.electron.evaluate(async ({ BrowserWindow }) => {
+    await BrowserWindow.getAllWindows()[0]!.webContents.session.cookies.set({
+      url: "https://fernwood.memberful.com",
+      name: "mf_domain",
+      value: "stale",
+      domain: ".memberful.com",
+      secure: true,
+    });
+  });
+
+  // First round-trip: Memberful sets a persistent cookie and localStorage, then bounces to /session/new?memberful=taken.
+  await page.getByRole("link", { name: "Sign in with Memberful" }).click({ force: true });
+  await expect(page).toHaveURL(new RegExp(`^${memberfulOrigin}/oauth\\?`));
+  await page.evaluate(() => localStorage.setItem("mf_note", "forgotten"));
+  await page.getByRole("link", { name: "Allow" }).click({ force: true });
+  await expect(page).toHaveURL(`${fernwood.origin}/session/new?memberful=taken`);
+
+  // Ember's own cookie and localStorage stay intact.
+  await expect(page.getByRole("heading")).toHaveText("Signed in at Fernwood");
+  expect(await page.evaluate(() => localStorage.getItem("ember_note"))).toBe("kept");
+
+  // Second attempt reaches Memberful's page with no cookie or storage instead of silently auto-bouncing.
+  await page.getByRole("link", { name: "Sign in with Memberful" }).click({ force: true });
+  await expect(page).toHaveURL(new RegExp(`^${memberfulOrigin}/oauth\\?`));
+  await expect(page.getByRole("heading")).toHaveText("Sign in to Fernwood's Memberful");
+  expect(memberful.autoApproved).toBe(0);
+  expect(memberful.cookiesSeen).toHaveLength(2);
+  expect(memberful.cookiesSeen.every((cookie) => !cookie?.includes("memberful_user="))).toBe(true);
+  expect(await page.evaluate(() => localStorage.getItem("mf_note"))).toBeNull();
+  const remainingDomains = await app.electron.evaluate(async ({ BrowserWindow }) =>
+    (await BrowserWindow.getAllWindows()[0]!.webContents.session.cookies.get({})).map((cookie) => cookie.domain),
+  );
+  expect(remainingDomains).toEqual(["127.0.0.1"]);
+});
+
+test("forgets a stale persisted Memberful cookie after restarting and opening the sign-in page", async ({ app }) => {
+  const [fernwood, memberful] = [await fakeEmber("Fernwood"), await fakeMemberful()];
+  const memberfulOrigin = memberful.at("localhost");
+  fernwood.memberful = memberfulOrigin;
+  fernwood.memberfulCallback = "/session/new?memberful=taken";
+  memberful.rememberSignIn = true;
+  await app.add(await app.electron.firstWindow(), fernwood.origin);
+
+  // Persist stale Memberful cookies on disk (as an older desktop version would have left behind), then quit & relaunch.
+  const seedStaleCookies = () =>
+    app.electron.evaluate(async ({ BrowserWindow }, origin) => {
+      const { cookies } = BrowserWindow.getAllWindows()[0]!.webContents.session;
+      const expirationDate = Math.floor(Date.now() / 1000) + 3600;
+      await cookies.set({ url: origin, name: "memberful_user", value: "stale", path: "/", httpOnly: true, expirationDate });
+      await cookies.set({ url: "https://fernwood.memberful.com", name: "mf_global", value: "stale", domain: ".memberful.com", secure: true, expirationDate });
+      await cookies.flushStore();
+    }, memberfulOrigin);
+  await seedStaleCookies();
+
+  await app.restart();
+  await expect.poll(() => app.electron.windows().length).toBe(1);
+  const page = app.electron.windows()[0]!;
+  await page.waitForLoadState("domcontentloaded");
+
+  // Stale cookies survived the restart before entering /session/new.
+  const before = await app.electron.evaluate(async ({ BrowserWindow }) =>
+    (await BrowserWindow.getAllWindows()[0]!.webContents.session.cookies.get({})).map((cookie) => cookie.name).sort(),
+  );
+  expect(before).toEqual(["memberful_user", "mf_global"]);
+
+  // Ember's SPA moves signed-out users from `/` to `/session/new` via history.replaceState.
+  await page.evaluate(() => history.replaceState(null, "", "/session/new"));
+  await expect(page.getByRole("region", { name: "Ember server" })).toBeVisible();
+  await page.getByRole("link", { name: "Sign in with Memberful" }).click({ force: true });
+  await expect(page).toHaveURL(new RegExp(`^${memberfulOrigin}/oauth\\?`));
+  await expect(page.getByRole("heading")).toHaveText("Sign in to Fernwood's Memberful");
+  expect(memberful.autoApproved).toBe(0);
+  expect(memberful.cookiesSeen.at(-1) ?? "").not.toContain("memberful_user=");
+
+  // Direct full navigation to `/session/new` while clearing is still in flight delays `/auth/memberful` until the clear finishes.
+  await app.electron.evaluate(async ({ BrowserWindow }, origin) => {
+    await BrowserWindow.getAllWindows()[0]!.webContents.session.cookies.set({ url: origin, name: "sentinel", value: "1", path: "/" });
+  }, memberfulOrigin);
+  await page.goto(`${fernwood.origin}/`);
+  await expect.poll(() =>
+    app.electron.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0]!.webContents.session.cookies.get({})).length),
+  ).toBe(0);
+  await seedStaleCookies();
+  await app.electron.evaluate(({ BrowserWindow }) => {
+    const siteSession = BrowserWindow.getAllWindows()[0]!.webContents.session;
+    const original = siteSession.clearData.bind(siteSession);
+    siteSession.clearData = async (options) => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return original(options);
+    };
+  });
+  await page.goto(`${fernwood.origin}/session/new`);
+  await page.getByRole("link", { name: "Sign in with Memberful" }).click({ force: true, noWaitAfter: true });
+  await expect.poll(() => page.url()).toMatch(new RegExp(`^${memberfulOrigin}/oauth\\?`));
+  await expect(page.getByRole("heading")).toHaveText("Sign in to Fernwood's Memberful");
+  expect(memberful.autoApproved).toBe(0);
+  expect(memberful.cookiesSeen.at(-1) ?? "").not.toContain("memberful_user=");
+});
+
+test("stays on Ember when session cleanup fails, then retries before opening Memberful", async ({ app }) => {
+  const [fernwood, memberful] = [await fakeEmber("Fernwood"), await fakeMemberful()];
+  fernwood.memberful = memberful.at("localhost");
+  const page = await app.add(await app.electron.firstWindow(), fernwood.origin);
+  await app.electron.evaluate(({ BrowserWindow, dialog }) => {
+    const site = BrowserWindow.getAllWindows()[0]!.webContents.session;
+    const original = site.clearData.bind(site);
+    let attempts = 0;
+    site.clearData = async (options) => {
+      if (++attempts <= 2) throw new Error("failed to clear provider storage");
+      return original(options);
+    };
+    const messages: string[] = [];
+    Object.assign(globalThis, { messages });
+    dialog.showMessageBox = (async (_window: Electron.BrowserWindow, options: Electron.MessageBoxOptions) => {
+      messages.push(options.message);
+      return { response: messages.length === 1 ? 1 : 0, checkboxChecked: false };
+    }) as typeof dialog.showMessageBox;
+  });
+  const messages = () => app.electron.evaluate(() => (globalThis as typeof globalThis & { messages: string[] }).messages);
+  const start = page.getByRole("link", { name: "Sign in with Memberful" });
+  await start.click({ force: true, noWaitAfter: true });
+  await expect.poll(messages).toEqual(["Try Memberful again"]);
+  expect(page.url()).toBe(`${fernwood.origin}/`);
+  expect(memberful.cookiesSeen).toEqual([]);
+  // Chromium ignores a click on the same link until the page hears that the app stopped where the last
+  // one was going, so the link's clicked until the app asks again.
+  await expect(async () => {
+    await start.click({ force: true, noWaitAfter: true });
+    await expect.poll(messages, { timeout: 1_000 }).toHaveLength(2);
+  }).toPass();
+  await expect(page.getByRole("heading")).toHaveText("Sign in to Fernwood's Memberful");
+  expect(await messages()).toEqual(["Try Memberful again", "Try Memberful again"]);
+});
+
+test("forgets a stale Memberful cookie before connecting an account straight to Memberful", async ({ app }) => {
+  const [fernwood, memberful] = [await fakeEmber("Fernwood"), await fakeMemberful()];
+  const memberfulOrigin = memberful.at("localhost");
+  fernwood.memberful = memberfulOrigin;
+  memberful.rememberSignIn = true;
+  const page = await app.add(await app.electron.firstWindow(), fernwood.origin);
+
+  await page.goto(`${fernwood.origin}/sign-in`);
+  await expect(page.getByRole("heading")).toHaveText("Signed in at Fernwood");
+  await app.electron.evaluate(async ({ BrowserWindow }, origin) => {
+    await BrowserWindow.getAllWindows()[0]!.webContents.session.cookies.set({
+      url: origin,
+      name: "memberful_user",
+      value: "stale",
+      path: "/",
+      httpOnly: true,
+      expirationDate: Math.floor(Date.now() / 1000) + 3600,
+    });
+  }, memberfulOrigin);
+
+  await page.getByRole("link", { name: "Connect Memberful" }).click({ force: true, noWaitAfter: true });
+  await expect.poll(() => page.url()).toMatch(new RegExp(`^${memberfulOrigin}/oauth\\?`));
+  await expect(page.getByRole("heading")).toHaveText("Sign in to Fernwood's Memberful");
+  expect(memberful.autoApproved).toBe(0);
+  expect(memberful.cookiesSeen.at(-1) ?? "").not.toContain("memberful_user=");
+
+  await page.getByRole("link", { name: "Allow" }).click({ force: true });
+  await expect(page.getByRole("heading")).toHaveText("Signed in at Fernwood");
+  await expect.poll(() =>
+    app.electron.evaluate(async ({ BrowserWindow }) =>
+      (await BrowserWindow.getAllWindows()[0]!.webContents.session.cookies.get({})).map((cookie) => cookie.name),
+    ),
+  ).toEqual(["session"]);
+});
+
 test("passes through the site's Memberful site as someone connects their account there, and back", async ({ app }) => {
   const [fernwood, memberful, another] = [await fakeEmber("Fernwood"), await fakeMemberful(), await fakeMemberful()];
   fernwood.memberful = memberful.origin;

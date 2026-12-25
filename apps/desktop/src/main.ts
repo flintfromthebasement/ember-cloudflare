@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu } from "electron";
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, session } from "electron";
 // Its updater is read from the module as a whole, as Node's ESM doesn't see it among the module's names.
 import electronUpdater from "electron-updater";
 import path from "node:path";
@@ -6,8 +6,9 @@ import type { AddSiteOutcome } from "./add-site-bridge.ts";
 import { AddSiteWindow } from "./add-site-window.ts";
 import { AppBadge } from "./app-badge.ts";
 import { followAppearance } from "./app-icon.ts";
-import { registerPagesScheme } from "./app-pages.ts";
-import { AppUpdates, updatesItself } from "./app-updates.ts";
+import { registerPagesScheme, servePages } from "./app-pages.ts";
+import { AppUpdates, updateMode } from "./app-updates.ts";
+import { ErrorReports, errorReportsKey } from "./error-reports.ts";
 import { applicationMenu } from "./menu.ts";
 import { SHOW_ADD_SITE } from "./server-bar.ts";
 import { siteAddressOf } from "./site-address.ts";
@@ -19,6 +20,7 @@ import { forgetSession, stillForgetting } from "./site-session.ts";
 import { isShowing, SiteWindows } from "./site-window.ts";
 import { Sites, type Site } from "./sites.ts";
 import { AppTray } from "./tray.ts";
+import { shownVersion } from "./version.ts";
 
 // Ember's desktop app: a window for each Ember site added to it, opening the site's own Ember, as a
 // browser tab would, with what a tab can't have: a place in the Dock or taskbar, its notifications and
@@ -33,12 +35,19 @@ if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? "com.ny
 
 registerPagesScheme();
 
+// From the start, so that they hear of what goes wrong as the app starts too.
+const reportsKey = errorReportsKey();
+const errorReports = reportsKey === null ? null : new ErrorReports(path.join(app.getPath("userData"), "error-reports.json"), reportsKey);
+errorReports?.listen();
+
 // One copy of the app runs at a time: opening it again brings the one running to the front.
 if (app.requestSingleInstanceLock()) void app.whenReady().then(start);
 else app.quit();
 
 function start(): void {
   followAppearance();
+  // For the app's own windows. A site's session serves the page the site's windows show when it doesn't answer.
+  servePages(session.defaultSession, ["add-site", "update", "page", "ember-icon"]);
   const sites = new Sites(path.join(app.getPath("userData"), "sites.json"));
   const windows = new SiteWindows(sites);
   const addSiteWindow = new AddSiteWindow(addSite);
@@ -47,7 +56,10 @@ function start(): void {
     if (site) windows.show(site, path);
   });
   const badge = new AppBadge();
-  const updates = updatesItself() ? new AppUpdates(electronUpdater.autoUpdater) : null;
+  const mode = updateMode();
+  const updater = mode === "install" ? electronUpdater.autoUpdater : null;
+  const updates = mode === null ? null : new AppUpdates(updater);
+  if (updater && errorReports) updater.on("error", (error) => errorReports.report(error, "update"));
   // A Mac's app keeps running in the Dock instead.
   const tray = process.platform === "darwin" ? null : new AppTray({ showApp, showSite: (site) => windows.show(site), addSite: () => addSiteWindow.show() });
 
@@ -86,9 +98,10 @@ function start(): void {
     });
     if (response !== 0) return;
     sites.remove(site.id);
-    // Where the site's windows are the only ones showing, another site's shows before they close, or Add
-    // Site once there's none, rather than the app being left out of sight, or quitting.
-    if (!windows.anyShowingBut(site.id)) showSite(sites.list()[0]);
+    // Where the site's windows are the only ones showing, but for the one that shows an update's download,
+    // another site's shows before they close, or Add Site once there's none, rather than the app being left
+    // out of sight, or quitting.
+    if (!windows.anyShowingBut(site.id) && !addSiteWindow.isOpen) showSite(sites.list()[0]);
     // Closed first, so that the site's pages can't keep anything in its session as it's forgotten.
     windows.close(site.id);
     await forgetSession(site.id);
@@ -125,11 +138,12 @@ function start(): void {
 
   const showMenu = () => {
     const actions = { addSite: () => addSiteWindow.show(), showSite: (site: Site) => windows.show(site), removeSite: (site: Site) => void removeSite(site) };
-    Menu.setApplicationMenu(applicationMenu(sites.list(), windows.siteOf(BrowserWindow.getFocusedWindow()), actions, updates?.menuItem()));
+    Menu.setApplicationMenu(applicationMenu(sites.list(), windows.siteOf(BrowserWindow.getFocusedWindow()), actions, updates?.menuItem(), errorReports?.menuItem()));
   };
   sites.onChange(showMenu);
   windows.onChange(showMenu);
   updates?.onChange(showMenu);
+  errorReports?.onChange(showMenu);
   if (tray) {
     tray.list(sites.list());
     sites.onChange(() => tray.list(sites.list()));
@@ -137,7 +151,7 @@ function start(): void {
   app.on("browser-window-focus", showMenu);
   showMenu();
 
-  app.setAboutPanelOptions({ applicationName: "Ember", applicationVersion: app.getVersion(), copyright: "Copyright © 2026 NYLLON LLC" });
+  app.setAboutPanelOptions({ applicationName: "Ember", applicationVersion: shownVersion(app.getVersion()), copyright: "Copyright © 2026 NYLLON LLC" });
   app.on("second-instance", showApp);
   // As a Mac's Dock icon is clicked, or the app opened again.
   app.on("activate", (_event, hasVisibleWindows) => {

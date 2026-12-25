@@ -10,7 +10,9 @@ export default defineConfig({
   globalSetup: "./global-setup.ts",
   // Starting the app takes a few seconds, and some tests start it twice.
   timeout: 60_000,
-  fullyParallel: true,
+  // One at a time: a computer's focus is on one app, so another test's would take it, as its windows show,
+  // from a test that waits for a window of its own to be in front.
+  workers: 1,
   forbidOnly: !!process.env.CI,
   reporter: process.env.CI ? [["github"], ["list"]] : [["list"]],
 });

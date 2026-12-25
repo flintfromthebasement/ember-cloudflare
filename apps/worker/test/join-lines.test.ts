@@ -1,7 +1,9 @@
 import { ASSISTANT_ID, ASSISTANT_NAME, JOIN_LINE_ROOM_SIZE, searchQuery, type Account, type Me, type Message, type NewWorkspace, type RoomId, type SearchResults, type User } from "@ember/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceStore } from "../src/workspace-store";
-import { api, connect, cookieOf, createRoom, cutOff, freshDeploy, holding, post, roomSql, roomStub, settle, shown, signIn, workspaceSql, type Client, type Session } from "./support";
+import { runInDurableObject } from "cloudflare:test";
+import type { Workspace } from "../src/workspace";
+import { api, connect, cookieOf, createRoom, cutOff, freshDeploy, holding, post, roomSql, roomStub, settle, shown, signIn, workspaceSql, workspaceStub, type Client, type Session } from "./support";
 
 // Join lines: the quiet line a room shows in someone's name as they join it, as Slack's "joined #channel"
 // is: in each open room as someone joins the workspace, and in a private room as someone is added to it.
@@ -331,5 +333,69 @@ describe("Show a message when people join rooms", () => {
 
     for (const room of [general, random]) expect(await joinedIn(room)).toEqual(["Grace Hopper", "Mary Jackson"]);
     expect(await joinedIn(leads.id)).toEqual(["Grace Hopper", "Lin Wei"]);
+  });
+});
+
+describe("In a posts room, whose every message is a post, a join line", () => {
+  it("isn't queued in an open room, whoever shows joins, while a room of chat beside it still has one", async () => {
+    const { ada, general, random } = await setUp();
+    await changeRoom(ada, general, { posts: true });
+    // Opened, so that the room has the tables its messages would be in.
+    await connect(general, ada);
+    await showJoins(ada, true);
+    await join("Grace Hopper");
+    await showJoins(ada, false);
+    await join("Lin Wei");
+    expect(await joinedIn(general)).toEqual([]);
+    expect(await joinedIn(random)).toEqual(["Grace Hopper", "Lin Wei"]);
+  });
+
+  it("isn't queued in a private room as someone is added, though one is in a private room of chat", async () => {
+    const { ada } = await setUp();
+    const grace = await join("Grace Hopper");
+    const [forum, chat] = [await createRoom("forum", { closedTo: [ada.user.id], posts: true, as: ada }), await createRoom("chat", { closedTo: [ada.user.id], as: ada })];
+    await connect(forum.id, ada);
+    await changeMembers(ada, forum.id, { added: [grace] });
+    await changeMembers(ada, chat.id, { added: [grace] });
+    expect(await joinedIn(forum.id)).toEqual([]);
+    expect(await joinedIn(chat.id)).toEqual(["Grace Hopper"]);
+  });
+
+  it("is dropped, not written, when the room became one after it was queued", async () => {
+    const { ada, general } = await setUp();
+    const leads = await createRoom("leads", { closedTo: [ada.user.id], as: ada });
+    await connect(leads.id, ada);
+    const grace = await join("Grace Hopper");
+    expect(await joinedIn(general)).toEqual(["Grace Hopper"]);
+    const sending = holding(WorkspaceStore.prototype, "dueJoinLines");
+    await changeMembers(ada, leads.id, { added: [grace] });
+    await sending.reached();
+    expect(await workspaceSql("SELECT room_id FROM pending_join_lines")).toEqual([{ room_id: leads.id }]);
+    await changeRoom(ada, leads.id, { posts: true });
+    sending.go();
+    expect(await joinedIn(leads.id)).toEqual([]);
+  });
+});
+
+describe("@ember's welcome room", () => {
+  const welcomeRoom = () => runInDurableObject(workspaceStub(), (instance: Workspace) => (instance as unknown as { store: WorkspaceStore }).store.welcomeRoom());
+
+  it("is the first room while it's a room of chat, and none while it's a posts room", async () => {
+    const { ada, general } = await setUp({ assistant: true });
+    expect(await welcomeRoom()).toBe(general);
+    await changeRoom(ada, general, { posts: true });
+    expect(await welcomeRoom()).toBeNull();
+    await changeRoom(ada, general, { posts: false });
+    expect(await welcomeRoom()).toBe(general);
+  });
+
+  it("welcomes no newcomer in a posts room", async () => {
+    const { ada, general, random } = await setUp({ assistant: true });
+    await changeRoom(ada, general, { posts: true });
+    // Opened, so that the room has the tables its messages would be in.
+    await connect(general, ada);
+    const grace = await join("Grace Hopper");
+    expect(await joinedIn(random)).toEqual(["Grace Hopper"]);
+    expect(await roomSql(general, "SELECT id FROM messages WHERE room_id = ?", general)).toEqual([]);
   });
 });

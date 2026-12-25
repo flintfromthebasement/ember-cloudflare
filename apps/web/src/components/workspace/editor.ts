@@ -1,4 +1,4 @@
-import { lazy } from "react";
+import { lazyPart } from "@/components/lazy-part";
 
 export type { PastedLink, RichTextEditorHandle } from "./rich-text-editor";
 
@@ -8,11 +8,11 @@ let loaded = false;
  * The message editor, Lexxy, whose code is bigger than the rest of the app's, so it's a chunk of its
  * own that loads as the first editor shows.
  */
-export const RichTextEditor = lazy(async () => {
+export const RichTextEditor = lazyPart(async () => {
   const editor = await import("./rich-text-editor");
   loaded = true;
   return editor;
-});
+}, "py-1.5 text-[14px]");
 
 /** Whether the editor's code has loaded, after which an editor shows at once. */
 export const editorLoaded = () => loaded;

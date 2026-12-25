@@ -33,9 +33,15 @@ export interface KeptState {
 export const redirect = (location: string, ...cookies: string[]) =>
   withCookies(new Response(null, { status: 302, headers: { Location: location, "Cache-Control": "no-store" } }), ...cookies);
 
-/** Sends the browser back to sign in, which says why signing in elsewhere didn't work: `problem`, as the query parameter `param`. */
-export const backToSignIn = (request: Request, param: string, problem: string) =>
-  redirect(new URL(`/session/new?${new URLSearchParams({ [param]: problem })}`, request.url).href);
+/**
+ * Sends the browser back to sign in, which says why signing in elsewhere didn't work: `problem`, as the
+ * query parameter `param`, with `emailAddress` filled in when given.
+ */
+export function backToSignIn(request: Request, param: string, problem: string, emailAddress?: string | null): Response {
+  const query = new URLSearchParams({ [param]: problem });
+  if (emailAddress) query.set("email_address", emailAddress);
+  return redirect(new URL(`/session/new?${query}`, request.url).href);
+}
 
 /** Sends the browser back to `returnPath`, a page of the workspace, which says how connecting an account went: `outcome`, as `param`. */
 export function backTo(request: Request, returnPath: string, param: string, outcome: string): Response {
