@@ -31,6 +31,10 @@ Slack-like chat on Cloudflare Workers and Durable Objects. See `docs/development
   left to do.
 - Tests live beside the code (`*.test.ts`), except the worker's, which run inside workerd from
   `apps/worker/test/`. Run `pnpm typecheck && pnpm test && pnpm build` before committing.
+- On a shared box, run `pnpm --filter <changed package> test` or `pnpm test:local` (one package at a
+  time, 8 workers, the do-sqlite backend only; `EMBER_TEST_MAX_WORKERS` and `EMBER_TEST_BACKENDS`
+  override). The full `pnpm test`, both backends at full width, belongs to CI. A timing failure under
+  load isn't real until it fails again under `pnpm test:local`.
 - The desktop app (`apps/desktop`) installs, builds and is tested apart from Ember's workspace. Only
   its Mac app, signed and notarized, is published, to Ember's downloads (NYLLON LLC's R2 bucket), by
   the Desktop workflow when it's run to: never attach its builds to a release, nor publish a release

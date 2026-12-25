@@ -11,6 +11,7 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
+    "test:local": "EMBER_TEST_MAX_WORKERS=${EMBER_TEST_MAX_WORKERS:-8} EMBER_TEST_BACKENDS=${EMBER_TEST_BACKENDS:-do-sqlite} pnpm -r --workspace-concurrency=1 test",
     "test:e2e": "pnpm --filter @ember/e2e test:e2e",
     "test:features": "pnpm --filter @ember/e2e test:e2e --project features",
     "test:mobile": "pnpm --filter @ember/e2e test:e2e --project 'mobile *'",
