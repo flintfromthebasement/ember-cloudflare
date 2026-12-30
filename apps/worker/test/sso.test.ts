@@ -1,5 +1,6 @@
 import {
   ASSISTANT_ID,
+  EMBER_REPOSITORY,
   MEMBERFUL_CALLBACK_PATH,
   MEMBERFUL_CONNECTIONS_PATH,
   memberfulSignInPath,
@@ -42,6 +43,7 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "c
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { toBase64url } from "../src/encoding";
 import { forgetProviders } from "../src/oidc";
+import { VERSION } from "../src/version";
 import { SSO_GIVE_UP_MS, type Workspace } from "../src/workspace";
 import { api, apiWith, connect, cookieOf, freshDeploy, origin, shown, withWorkspaceEnv, workspaceSql, workspaceStub, type Session } from "./support";
 
@@ -116,6 +118,7 @@ interface SentToProvider {
   method: string;
   url: string;
   redirect: string;
+  userAgent: string | null;
   body: string;
 }
 
@@ -187,7 +190,7 @@ function fakeProvider() {
     const request = new Request(input, init);
     // Read as bytes, which workerd doesn't warn of for a form, as it does reading one as text.
     const body = new TextDecoder().decode(await request.arrayBuffer());
-    provider.requests.push({ method: request.method, url: request.url, redirect: request.redirect, body });
+    provider.requests.push({ method: request.method, url: request.url, redirect: request.redirect, userAgent: request.headers.get("User-Agent"), body });
     if (provider.down) return new Response("Bad gateway", { status: 502 });
     const url = request.url;
     if (url === `${ISSUER}/.well-known/openid-configuration`) {
@@ -604,6 +607,19 @@ describe("Sign in with SSO", () => {
     provider.givenIdToken = unsigned(provider.codes.get(params.code!)!.nonce);
     expect(locationOf(await callback(params, cookie))).toBe(backToSignIn("failed"));
     expect(await count("identities")).toBe(0);
+  });
+
+  it("sends Ember's User-Agent on every request to the provider", async () => {
+    await setUpWithSso();
+    await signedInAs(await signInWithSso(katherine));
+    const expected = `Ember/${VERSION} (+${EMBER_REPOSITORY})`;
+    expect(provider.requests.map(({ url }) => url)).toEqual([
+      `${ISSUER}/.well-known/openid-configuration`,
+      TOKEN,
+      KEYS,
+      USERINFO,
+    ]);
+    expect(provider.requests.every(({ userAgent }) => userAgent === expected)).toBe(true);
   });
 
   it("reads the provider's keys again for a key it hasn't seen, as once it rotates them", async () => {
