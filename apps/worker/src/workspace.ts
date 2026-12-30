@@ -96,7 +96,7 @@ import {
   type SsoSettings,
 } from "@ember/protocol";
 import { MEMBERFUL_OR_SSO_SIGN_IN_NEEDED, SSO_SIGN_IN_NEEDED } from "@ember/protocol/sso";
-import { MAX_OUTSIDE_CONNECTIONS, outsideScopesOf, type OutsideAiSettings, type OutsideConnection, type OutsideScope } from "@ember/protocol/outside";
+import { MAX_OUTSIDE_CONNECTIONS, outsideScopesOf, type OutsideAiSettings, type OutsideConnection, type OutsideScope, type PreviewSites } from "@ember/protocol/outside";
 import {
   ASSISTANT_MODELS,
   DEFAULT_LEVELS,
@@ -1707,6 +1707,7 @@ export class Workspace extends DurableObject<Env> {
       huddles: canAdminister ? await this.hangsSettings(account) : null,
       sso: sso && ssoSettingsOf(sso),
       outsideAi: canAdminister && account.outsideAi,
+      outsidePreviewSites: canAdminister ? account.outsidePreviewSites : [],
     };
   }
 
@@ -1937,6 +1938,25 @@ export class Workspace extends DurableObject<Env> {
         return { on };
       }),
     );
+  }
+
+  /**
+   * Has Ember preview the links AI apps send only to `sites`, as the administrator `credentials` signs
+   * in, answering them: "forbidden" for anyone else, or null without a valid session.
+   */
+  async changePreviewSites(credentials: Credentials, sites: string[]): Promise<PreviewSites | "forbidden" | null> {
+    return this.administerAccount(credentials, async (account) => {
+      if (!sameDomains(sites, account.outsidePreviewSites)) {
+        await this.saveAccount({ ...account, outsidePreviewSites: sites }, (now) => this.outside.keepPreviewSites(sites, now));
+      }
+      return { sites };
+    });
+  }
+
+  /** What Ember goes by to preview the links AI apps send: the sites administrators listed, and the hosts it knows reach it, whose pages have no previews. */
+  async outsidePreviews(): Promise<{ sites: string[]; ownHosts: string[] }> {
+    const account = await this.joinableAccount();
+    return account ? { sites: account.outsidePreviewSites, ownHosts: addressesOf(account) } : { sites: [], ownHosts: [] };
   }
 
   /**
@@ -3009,6 +3029,7 @@ export class Workspace extends DurableObject<Env> {
       huddles: null,
       sso: null,
       outsideAi: false,
+      outsidePreviewSites: [],
       deployedAddress: null,
       otherAddresses: [],
       blockedWords: [],

@@ -6,6 +6,8 @@
 // person's browser to a page of Ember's that asks them, and what they allow is a connection, which
 // they can end on their profile. An administrator turns it on, and until one does, none of it answers.
 
+import { emailDomainOf } from "./index.ts";
+
 /** Where an AI app connects, which is what a person gives it. */
 export const MCP_PATH = "/mcp";
 
@@ -56,8 +58,15 @@ export const MAX_OUTSIDE_CONNECTIONS = 20;
 export const MAX_OUTSIDE_NAME_LENGTH = 100;
 export const MAX_OUTSIDE_ADDRESS_LENGTH = 2048;
 
+/** The most sites administrators can list for the links AI apps send to be previewed. */
+export const MAX_PREVIEW_SITES = 100;
+/** The site Ember reads posts on X from, for their previews, as X's own pages don't have what one shows. */
+export const X_POSTS_SITE = "fxtwitter.com";
+
 export const OUTSIDE_OFF = "Connecting AI apps to Ember is turned off";
 export const OUTSIDE_FORBIDDEN = "Only administrators can change whether AI apps connect";
+/** Why `PUT /api/account/outside_ai/preview_sites` refuses the sites it's given. */
+export const PREVIEW_SITES_REFUSED = `Sites must be a list of at most ${MAX_PREVIEW_SITES}, such as example.com`;
 export const OUTSIDE_GUEST = "Someone who signed in with just a name can't connect an AI app";
 export const OUTSIDE_FULL = `You have ${MAX_OUTSIDE_CONNECTIONS} AI apps connected already. Disconnect one on your profile first.`;
 export const OUTSIDE_CONNECTION_GONE = "That connection has ended already";
@@ -144,6 +153,32 @@ export interface YourOutsideAi {
 /** Whether AI apps may connect, as the AI assistant tab's card shows administrators. */
 export interface OutsideAiSettings {
   on: boolean;
+}
+
+/** The sites whose links Ember previews in what AI apps send, each as `previewSiteOf` has it, as the card lists them. */
+export interface PreviewSites {
+  sites: string[];
+}
+
+/**
+ * The site `text` names, as an administrator types its domain or pastes a page's address: its host, as
+ * `emailDomainOf` has domains, without the "www." that most sites answer with and without. Its other
+ * subdomains are sites of their own, since on a host such as github.io each is someone else's. Null for
+ * anything else, an IP address included.
+ */
+export function previewSiteOf(text: string): string | null {
+  const typed = text.trim().replace(/^https?:\/\//i, "");
+  const host = emailDomainOf(typed.replace(/[/?#].*$/s, ""));
+  // www.com keeps its own, as "com" names no site.
+  return host && host.replace(/^(?:www\.)+(?=[^.]+\.)/, "");
+}
+
+/** The sites a request lists to preview, each as `previewSiteOf` has it and once, or why they're refused. */
+export function parsePreviewSites(data: unknown): PreviewSites | string {
+  const listed = (data as Partial<PreviewSites> | null)?.sites;
+  if (!Array.isArray(listed) || listed.length > MAX_PREVIEW_SITES) return PREVIEW_SITES_REFUSED;
+  const sites = listed.map((text: unknown) => (typeof text === "string" ? previewSiteOf(text) : null));
+  return sites.every((site) => site !== null) ? { sites: [...new Set(sites)] } : PREVIEW_SITES_REFUSED;
 }
 
 /** The scopes `asked` names that Ember gives, with the ones it gives by default when it names none that give tools. */

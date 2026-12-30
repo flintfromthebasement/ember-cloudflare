@@ -92,6 +92,7 @@ const CONNECTIONS = `SELECT c.id, c.user_id, c.client_id, c.client_name, c.redir
   FROM outside_connections AS c JOIN users ON users.id = c.user_id AND users.status = ${ACTIVE} AND users.guest = 0`;
 
 const SET_OUTSIDE_AI = setSetting("outside_ai");
+const SET_PREVIEW_SITES = setSetting("outside_ai_preview_sites");
 
 /** Forgets the spent refresh tokens of connections that are gone: it goes in the batch of whatever forgets connections. */
 export const FORGET_SPENT_OF_FORGOTTEN = `DELETE FROM outside_spent_tokens WHERE connection_id NOT IN (SELECT id FROM outside_connections)`;
@@ -114,6 +115,11 @@ export class OutsideStore {
     ];
     const [queued] = await this.db.batch([...(on ? [] : forgetting), statement(SET_OUTSIDE_AI, JSON.stringify(on), now)]);
     return !on && queued!.length > 0;
+  }
+
+  /** Keeps `sites` as the ones whose links Ember previews in what AI apps send, recording when. */
+  async keepPreviewSites(sites: readonly string[], now: string): Promise<void> {
+    await this.db.batch([statement(SET_PREVIEW_SITES, JSON.stringify(sites), now)]);
   }
 
   /**

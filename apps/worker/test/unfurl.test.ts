@@ -165,6 +165,34 @@ describe("Link preview safety limits", () => {
     }
   });
 
+  it("reads a page only at the sites it's kept to, wherever it redirects, though its picture may be anywhere", async () => {
+    const pages: Record<string, string> = { "http://example.com/": "https://www.example.com/moved", "http://example.com/away": "https://elsewhere.example/?read=this" };
+    const { network, requests, lookups } = internetOf((request) => {
+      if (request.method === "HEAD") return image();
+      const redirect = pages[request.url];
+      return redirect ? new Response(null, { status: 302, headers: { Location: redirect } }) : html(PAGE.replace("http://example.com/image.png", "https://images.example/image.png"));
+    });
+    const kept = (url: string) => unfurl(url, network, undefined, ["example.com"]);
+
+    expect(await kept("http://example.com/")).toEqual({ ...PREVIEW, image: "https://images.example/image.png" });
+    expect(requests.map(({ url }) => url)).toEqual(["http://example.com/", "https://www.example.com/moved", "https://images.example/image.png"]);
+    expect(await kept("http://example.com/away")).toBeNull();
+    expect(lookups).not.toContain("elsewhere.example");
+    expect(requests.map(({ url }) => url)).not.toContain("https://elsewhere.example/?read=this");
+    // As it does for a link a person wrote, which it's kept to no sites for.
+    expect(await unfurl("http://example.com/away", network)).toEqual({ ...PREVIEW, image: "https://images.example/image.png" });
+  });
+
+  it("neither asks for a page nor looks its host up when it isn't at a site it's kept to, as X's posts aren't, which it reads from fxtwitter.com", async () => {
+    const { network, requests, lookups } = internetOf((request) => (request.method === "HEAD" ? image() : html(PAGE)));
+    const post = "https://x.com/dhh/status/1?read=this";
+    for (const url of ["http://elsewhere.example/?read=this", post]) expect(await unfurl(url, network, undefined, ["example.com", "x.com"]), url).toBeNull();
+    expect([...requests, ...lookups]).toEqual([]);
+
+    expect(await unfurl(post, network, undefined, ["fxtwitter.com"])).toEqual(PREVIEW);
+    expect(requests[0]!.url).toBe("https://fxtwitter.com/dhh/status/1?read=this");
+  });
+
   it("doesn't read a page whose Content-Length is over 5 MiB", async () => {
     const page = (length: number) => internetOf((request) => (request.method === "HEAD" ? image() : html(PAGE, { "Content-Length": String(length) }))).network;
     expect(await unfurl("http://www.example.com/", page(MAX_BODY_SIZE + 1))).toBeNull();

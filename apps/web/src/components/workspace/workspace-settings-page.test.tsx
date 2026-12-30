@@ -32,6 +32,7 @@ import { blockedWordUnmatchable } from "@ember/protocol/blocked-words";
 import type { Agent, Agents } from "@ember/protocol/agents";
 import { RELAY_WITHOUT_HANGS, type HangRelaySetup, type HangsSetup } from "@ember/protocol/hangs";
 import type { MemberfulKeysChange, MemberfulSaved } from "@ember/protocol/memberful";
+import type { PreviewSites } from "@ember/protocol/outside";
 import type { Reports } from "@ember/protocol/reports";
 import { OPEN_WITH_SSO, type SsoSettings, type SsoSetup } from "@ember/protocol/sso";
 import { FlashProvider } from "@/components/flash";
@@ -85,6 +86,7 @@ const asAdministrator: WorkspaceSettings = {
   assistant: null,
   huddles: null,
   outsideAi: false,
+  outsidePreviewSites: [],
   cloudflareAccountId: null,
   email: { provider: "cloudflare", resendKey: null, cloudflare: true, from: null },
   invitations: [],
@@ -167,7 +169,7 @@ const RECAP: Agent = {
 
 /** Answers the page's requests as the server would for `settings`, or as `answers` says. */
 function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, removed, ordered, logoSaved, sectioned }: Answers = {}) {
-  let { account, emailDomains: keptDomains, email, turnstile, assistant, huddles: hangs, outsideAi, sso } = settings;
+  let { account, emailDomains: keptDomains, email, turnstile, assistant, huddles: hangs, outsideAi, outsidePreviewSites, sso } = settings;
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = `${init?.method ?? "GET"} ${String(input)}`;
     const person = request.match(/^PATCH \/api\/account\/users\/(.+)$/);
@@ -184,7 +186,7 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
     }
     switch (request) {
       case "GET /api/account":
-        return Response.json({ ...settings, account, emailDomains: keptDomains, email, turnstile, assistant, huddles: hangs, outsideAi, sso });
+        return Response.json({ ...settings, account, emailDomains: keptDomains, email, turnstile, assistant, huddles: hangs, outsideAi, outsidePreviewSites, sso });
       case "PATCH /api/account": {
         if (saved) return saved();
         const {
@@ -309,6 +311,9 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
       case "PUT /api/account/outside_ai":
         ({ on: outsideAi } = JSON.parse(String(init?.body)) as { on: boolean });
         return Response.json({ on: outsideAi });
+      case "PUT /api/account/outside_ai/preview_sites":
+        ({ sites: outsidePreviewSites } = JSON.parse(String(init?.body)) as PreviewSites);
+        return Response.json({ sites: outsidePreviewSites } satisfies PreviewSites);
       case "PUT /api/account/memberful_keys": {
         const { site } = JSON.parse(String(init?.body)) as MemberfulKeysChange;
         return Response.json({ memberfulSite: site, memberfulWebhooks: true, memberfulKeys: "saved", memberfulSiteKept: settings.memberfulSiteKept } satisfies MemberfulSaved);
@@ -2545,6 +2550,23 @@ describe("Outside AI", () => {
     await waitFor(() => expect(outsideSwitch).not.toBeChecked());
     expect(confirm).toHaveBeenCalledExactlyOnceWith(CONFIRM_STOP_OUTSIDE_AI);
     expect(await card()).not.toHaveTextContent("/mcp");
+  });
+
+  it("saves the sites it previews links to, saying so, and keeps them for the next time it's turned on", async () => {
+    serve({ ...asAdministrator, outsideAi: true });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { user } = showPage();
+    const outsideSwitch = within(await card()).getByRole("switch", { name: "Let AI apps connect to Ember" });
+
+    await user.type(screen.getByRole("textbox", { name: "Add a site" }), "www.example.com{Enter}");
+    await user.click(screen.getByRole("button", { name: "Save sites" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(CHANGES_SAVED);
+    expect(fetch).toHaveBeenCalledWith("/api/account/outside_ai/preview_sites", expect.objectContaining({ method: "PUT", body: JSON.stringify({ sites: ["example.com"] }) }));
+    await user.click(outsideSwitch);
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Sites to preview" })).not.toBeInTheDocument());
+    await user.click(outsideSwitch);
+    expect(await screen.findByRole("list", { name: "Sites to preview" })).toHaveTextContent("example.com");
   });
 
   it("isn't shown to members", async () => {

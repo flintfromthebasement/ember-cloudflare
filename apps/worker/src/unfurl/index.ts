@@ -5,9 +5,9 @@ import { jsonBodyOf } from "../bodies";
 import type { Env } from "../env";
 import { urlOf } from "../request-url";
 import { workspace } from "../workspace";
-import { hostOf, Outbound, type Network } from "./fetch";
+import { hostOf, isAtSite, Outbound, type Network } from "./fetch";
 import { resolveOverHttps } from "./guard";
-import { isBlank, linkPreview } from "./metadata";
+import { isBlank, linkPreview, pageUrl } from "./metadata";
 import { parseHttpUri } from "./uri";
 
 /** The most one unfurl may take, redirects and the image check included. */
@@ -46,20 +46,21 @@ export async function unfurlLink(request: Request, env: Env): Promise<Response> 
  * Object's gets 30 seconds. It keeps nothing, so each unfurl runs in a new object of its own.
  */
 export class Unfurler extends DurableObject<Env> {
-  unfurl(url: string): Promise<LinkPreview | null> {
-    return unfurl(url, internet);
+  /** The preview of `url`, whose page is read only at one of `sites`, redirects included, if they're given. */
+  unfurl(url: string, sites?: readonly string[]): Promise<LinkPreview | null> {
+    return unfurl(url, internet, UNFURL_DEADLINE_MS, sites);
   }
 }
 
 /** A new object to unfurl a link in, near this request, or near the room whose message has the link. */
 export const unfurler = (env: Env) => env.UNFURLER.get(env.UNFURLER.newUniqueId());
 
-/** The preview of `url`, or null when it has none or making it takes longer than `deadlineMs`. */
-export async function unfurl(url: string, network: Network, deadlineMs = UNFURL_DEADLINE_MS): Promise<LinkPreview | null> {
+/** The preview of `url`, or null when it has none, making it takes longer than `deadlineMs`, or its page isn't at one of `sites`, or redirects away from them, if they're given. */
+export async function unfurl(url: string, network: Network, deadlineMs = UNFURL_DEADLINE_MS, sites?: readonly string[]): Promise<LinkPreview | null> {
   const deadline = AbortSignal.timeout(deadlineMs);
   const gaveUp = new Promise<null>((resolve) => deadline.addEventListener("abort", () => resolve(null), { once: true }));
   try {
-    const preview = await Promise.race([linkPreview(new Outbound(network, deadline), url), gaveUp]);
+    const preview = await Promise.race([linkPreview(new Outbound(network, deadline, sites), url), gaveUp]);
     if (!deadline.aborted) return preview;
     console.warn(`Gave up unfurling a link to ${hostOf(url)} after ${deadlineMs / 1000}s`);
   } catch (error) {
@@ -90,4 +91,10 @@ function isOwnHost(url: string, request: Request): boolean {
 export function isOnHost(url: string, hosts: readonly string[]): boolean {
   const host = parseHttpUri(url)?.host.toLowerCase().replace(/\.$/, "");
   return host !== undefined && hosts.some((own) => own.replace(/:\d+$/, "") === host);
+}
+
+/** Whether the page read for `url` is at one of `sites`, as `previewSiteOf` has them. */
+export function isOnSite(url: string, sites: readonly string[]): boolean {
+  const uri = parseHttpUri(pageUrl(url));
+  return uri !== null && isAtSite(uri, sites);
 }

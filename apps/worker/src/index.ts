@@ -180,7 +180,7 @@ import {
   showApp,
   signOutOfApp,
 } from "./apps/api";
-import { answerOutsideAsk, changeOutsideAi, describeOutsideAsk, disconnectOutside, isOutsideRegistration, outsideAction, outsideConnectPage } from "./outside/api";
+import { answerOutsideAsk, changeOutsideAi, changePreviewSites, describeOutsideAsk, disconnectOutside, isOutsideRegistration, outsideAction, outsideConnectPage } from "./outside/api";
 import { CLIENT_DOCUMENT_PATH } from "./apps/oauth";
 import { agentPage, changeAgent, createAgent, deleteAgent, listAgents, listAvailableAgents, removeAgentAvatar, showAgent, tryAgent } from "./assistant/agents";
 import {
@@ -1904,6 +1904,7 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   const appTools = pathname.match(/^\/api\/account\/apps\/([^/]+)\/tools$/);
   if (appTools && request.method === "POST") return () => readAppTools(request, env, appTools[1]!);
   if (pathname === "/api/account/outside_ai" && request.method === "PUT") return () => changeOutsideAi(request, env);
+  if (pathname === "/api/account/outside_ai/preview_sites" && request.method === "PUT") return () => changePreviewSites(request, env);
   if (pathname === "/api/account/huddles" && request.method === "PUT") return () => saveHangs(request, env);
   if (pathname === "/api/account/huddles" && request.method === "DELETE") return () => forgetHangs(request, env);
   if (pathname === "/api/account/huddles/relay" && request.method === "PUT") return () => saveHangRelay(request, env);

@@ -1,4 +1,5 @@
 import type { LinkPreview } from "@ember/protocol";
+import { X_POSTS_SITE } from "@ember/protocol/outside";
 import { defaultTreeAdapter, html, parseFragment, type DefaultTreeAdapterMap, type TreeAdapter } from "parse5";
 import { fetchContentType, isValidLocation, readHtml, type Outbound } from "./fetch";
 import { metaElements, type Attributes } from "./html";
@@ -13,7 +14,6 @@ const ATTRIBUTES = ["title", "url", "image", "description"] as const;
 type Attribute = (typeof ATTRIBUTES)[number];
 
 const TWITTER_HOSTS = new Set(["twitter.com", "www.twitter.com", "x.com", "www.x.com"]);
-const FX_TWITTER_HOST = "fxtwitter.com";
 const IMAGE_CONTENT_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 
 /** Gumbo's limits, past which Nokogiri raises: elements open at once, not counting a fragment's `html`, and attributes on one tag. */
@@ -46,10 +46,10 @@ export async function linkPreview(outbound: Outbound, url: string): Promise<Link
  * `fetch_document`'s URL: X and Twitter posts are read from fxtwitter.com, which serves their tags.
  * Their host matches in any case.
  */
-function pageUrl(url: string): string {
+export function pageUrl(url: string): string {
   const uri = parseHttpUri(url);
   const post = uri !== null && TWITTER_HOSTS.has(uri.host.toLowerCase()) && uri.path !== "" && uri.path !== "/";
-  return post ? uriToString({ ...uri, host: FX_TWITTER_HOST }) : url;
+  return post ? uriToString({ ...uri, host: X_POSTS_SITE }) : url;
 }
 
 /**

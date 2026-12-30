@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { grantedOutsideScopes, optionalOutsideScopes, outsideAskOf, outsideScopesOf } from "./outside";
+import { grantedOutsideScopes, MAX_PREVIEW_SITES, optionalOutsideScopes, outsideAskOf, outsideScopesOf, parsePreviewSites, PREVIEW_SITES_REFUSED, previewSiteOf } from "./outside";
 
 /** An address's query holding `fields`, as a page reads its own. */
 const queryOf = (fields: Record<string, string>) => ({ get: (name: string) => fields[name] ?? null });
@@ -58,5 +58,34 @@ describe("An AI app's request to connect", () => {
     expect(grantedOutsideScopes(["read", "write"], [], ["private"])).toEqual(["read", "write"]);
     expect(grantedOutsideScopes(["write", "private"], [], ["private", "write"])).toEqual(["write", "private"]);
     expect(grantedOutsideScopes(["write", "private"], ["write"], [])).toEqual(["write"]);
+  });
+});
+
+describe("The sites whose links Ember previews in what AI apps send", () => {
+  it("are named by their domains, typed or in a page's address, without the www. they answer with too", () => {
+    for (const typed of ["example.com", " Example.COM ", "www.example.com", "https://example.com", "http://www.example.com/news/today?page=2#top"]) expect([typed, previewSiteOf(typed)]).toEqual([typed, "example.com"]);
+    expect(previewSiteOf("b\u00fccher.example")).toBe("xn--bcher-kva.example");
+    // Another subdomain is another site, which on a host such as github.io is another person's.
+    expect(previewSiteOf("https://ember.github.io/docs")).toBe("ember.github.io");
+    expect(previewSiteOf("www.com")).toBe("www.com");
+  });
+
+  it("name themselves, as they're kept, however many times www. comes first", () => {
+    for (const [typed, site] of [["www.www.example.com", "example.com"], ["www.www.com", "www.com"], ["www.example.com", "example.com"], ["www.com", "www.com"]] as const) {
+      expect([typed, previewSiteOf(typed)]).toEqual([typed, site]);
+      expect([site, previewSiteOf(site)]).toEqual([site, site]);
+    }
+  });
+
+  it("are never an address, a port, a name in this network, or an address with a user in it", () => {
+    for (const typed of ["", "example", "localhost", "127.0.0.1", "http://[::1]/", "example.com:8080", "https://example.com@elsewhere.example/", "ftp://example.com", "exa mple.com"]) expect([typed, previewSiteOf(typed)]).toEqual([typed, null]);
+  });
+
+  it("are listed once each, up to a limit, or not at all when one isn't a site", () => {
+    expect(parsePreviewSites({ sites: ["example.com", "https://www.example.com/", "example.org"] })).toEqual({ sites: ["example.com", "example.org"] });
+    expect(parsePreviewSites({ sites: [] })).toEqual({ sites: [] });
+    const many = Array.from({ length: MAX_PREVIEW_SITES }, (_, n) => `site${n}.example`);
+    expect(parsePreviewSites({ sites: many })).toEqual({ sites: many });
+    for (const data of [null, [], "example.com", {}, { sites: "example.com" }, { sites: ["example.com", "nowhere"] }, { sites: ["example.com", 7] }, { sites: [...many, "one-more.example"] }]) expect(parsePreviewSites(data)).toBe(PREVIEW_SITES_REFUSED);
   });
 });

@@ -39,7 +39,7 @@ import { PeopleContext } from "@/hooks/use-directory";
 import { useMounted } from "@/hooks/use-mounted";
 import { newRoomPath, useHash } from "@/hooks/use-route";
 import { useTitle } from "@/hooks/use-title";
-import { changeAccount, changeLogo, changeRole, fetchWorkspaceSettings, isSignedOut, regenerateJoinCode, removeLogo, removePerson } from "@/lib/api";
+import { changeAccount, changeLogo, changePreviewSites, changeRole, fetchWorkspaceSettings, isSignedOut, regenerateJoinCode, removeLogo, removePerson } from "@/lib/api";
 import { HANG_CHAT_TITLE } from "@/lib/hang-chat";
 import { logoVariantsOf } from "@/lib/previews";
 import { apart } from "@/lib/room-list";
@@ -404,6 +404,22 @@ export function WorkspaceSettingsPage({
         answered(account);
         if (!mounted.current) return;
         setSettings((settings) => settings && { ...settings, account, emailDomains });
+        settled(true);
+        flash("notice", CHANGES_SAVED);
+      },
+      (error: unknown) => {
+        if (!mounted.current && !isSignedOut(error)) return;
+        settled(false);
+        onFailed(error);
+      },
+    );
+  };
+  /** Saves the sites whose links Ember previews in what AI apps send, flashing a notice once they're saved. */
+  const savePreviewSites = (sites: string[], settled: (saved: boolean) => void) => {
+    changePreviewSites(sites).then(
+      (saved) => {
+        if (!mounted.current) return;
+        setSettings((settings) => settings && { ...settings, outsidePreviewSites: saved.sites });
         settled(true);
         flash("notice", CHANGES_SAVED);
       },
@@ -857,7 +873,13 @@ export function WorkspaceSettingsPage({
               />
               {settings.assistant && <AgentList assistant={settings.assistant} onFailed={onFailed} />}
               {settings.assistant && <AppList onFailed={onFailed} />}
-              <OutsideAiSettings on={settings.outsideAi} onChanged={showOutsideAi} onFailed={onFailed} />
+              <OutsideAiSettings
+                on={settings.outsideAi}
+                onChanged={showOutsideAi}
+                previewSites={settings.outsidePreviewSites}
+                savePreviewSites={savePreviewSites}
+                onFailed={onFailed}
+              />
               {settingUpAssistant && (
                 <AssistantSetup
                   assistant={settings.assistant}

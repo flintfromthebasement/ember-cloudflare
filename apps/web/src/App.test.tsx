@@ -210,6 +210,7 @@ function serve({
         assistant: null,
         huddles: null,
         outsideAi: false,
+        outsidePreviewSites: [],
         cloudflareAccountId: null,
         email,
         invitations: [],

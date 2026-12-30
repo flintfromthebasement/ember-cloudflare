@@ -1,10 +1,10 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OUTSIDE_FORBIDDEN } from "@ember/protocol/outside";
+import { MAX_PREVIEW_SITES, OUTSIDE_FORBIDDEN } from "@ember/protocol/outside";
 import { ApiError } from "@/lib/api";
-import { CONFIRM_STOP_OUTSIDE_AI, OUTSIDE_AI_SETTING_EXPLAINED, outsideAiAddress, OutsideAiSettings } from "./outside-ai-settings";
+import { CONFIRM_STOP_OUTSIDE_AI, OUTSIDE_AI_SETTING_EXPLAINED, outsideAiAddress, OutsideAiSettings, PREVIEW_SITES_EXPLAINED } from "./outside-ai-settings";
 
 /** Answers changing whether AI apps may connect as Ember would, or as `changed` says, keeping what was sent. */
 function serve(changed?: () => Response | Promise<Response>) {
@@ -19,16 +19,25 @@ function serve(changed?: () => Response | Promise<Response>) {
   return sent;
 }
 
-/** The card as the AI assistant tab shows it, taking what its switch changes, with outside AI `on` to begin with. */
-function Card({ on: began, onFailed }: { on: boolean; onFailed: (error: unknown) => void }) {
+type Save = (sites: string[], settled: (saved: boolean) => void) => void;
+
+/** The card as the AI assistant tab shows it, taking what its switch changes and the sites `save` saves, with outside AI `on` and `sites` listed to begin with. */
+function Card({ on: began, sites: listed, save, onFailed }: { on: boolean; sites: string[]; save: Save; onFailed: (error: unknown) => void }) {
   const [on, setOn] = useState(began);
-  return <OutsideAiSettings on={on} onChanged={setOn} onFailed={onFailed} />;
+  const [sites, setSites] = useState(listed);
+  const saveSites: Save = (changed, settled) =>
+    save(changed, (saved) => {
+      if (saved) setSites(changed);
+      settled(saved);
+    });
+  return <OutsideAiSettings on={on} onChanged={setOn} previewSites={sites} savePreviewSites={saveSites} onFailed={onFailed} />;
 }
 
-function showCard(on: boolean) {
+function showCard(on: boolean, { sites = [], save = (_, settled) => settled(true) }: { sites?: string[]; save?: Save } = {}) {
   const onFailed = vi.fn();
-  render(<Card on={on} onFailed={onFailed} />);
-  return { user: userEvent.setup(), onFailed };
+  const saving = vi.fn(save);
+  render(<Card on={on} sites={sites} save={saving} onFailed={onFailed} />);
+  return { user: userEvent.setup(), onFailed, saving };
 }
 
 const card = () => screen.getByRole("region", { name: "Outside AI" });
@@ -95,5 +104,104 @@ describe("The Outside AI card", () => {
     expect(error.message).toBe(OUTSIDE_FORBIDDEN);
     expect(theSwitch()).not.toBeChecked();
     expect(theSwitch()).toBeEnabled();
+  });
+});
+
+describe("The sites the Outside AI card previews links to", () => {
+  const previews = () => screen.getByRole("group", { name: "Link previews" });
+  const field = () => within(previews()).getByRole("textbox", { name: "Add a site" });
+  const listed = () => within(previews()).queryAllByRole("listitem").map((site) => site.textContent);
+  const saveButton = () => within(previews()).queryByRole("button", { name: "Save sites" });
+
+  it("are shown only while AI apps may connect, with why to list only ones that are trusted", async () => {
+    serve();
+    const { user } = showCard(false, { sites: ["example.com"] });
+    expect(screen.queryByRole("group", { name: "Link previews" })).toBeNull();
+
+    await user.click(theSwitch());
+
+    await waitFor(() => expect(previews()).toHaveAccessibleDescription(PREVIEW_SITES_EXPLAINED));
+    expect(listed()).toEqual(["example.com"]);
+    expect(saveButton()).toBeNull();
+  });
+
+  it("are listed by their domains, from what's typed or a page's address pasted, and saved together", async () => {
+    const { user, saving } = showCard(true);
+    expect(within(previews()).getByText("No sites yet, so every link an AI app sends shows without a preview.")).toBeVisible();
+
+    await user.type(field(), "Example.com, https://www.example.org/news?page=2{Enter}");
+    expect(field()).toHaveValue("");
+    expect(listed()).toEqual(["example.com", "example.org"]);
+    expect(saving).not.toHaveBeenCalled();
+
+    await user.click(saveButton()!);
+    expect(saving).toHaveBeenCalledExactlyOnceWith(["example.com", "example.org"], expect.any(Function));
+    expect(listed()).toEqual(["example.com", "example.org"]);
+    expect(saveButton()).toBeNull();
+  });
+
+  it("are only the ones named, not what comes after a comma or semicolon in a page's address", async () => {
+    const { user } = showCard(true);
+
+    await user.type(field(), "https://example.com/?related=one.example,two.example;three.example{Enter}");
+    expect(listed()).toEqual(["example.com"]);
+
+    await user.type(field(), "https://a.example, https://b.example/news; c.example,d.example;e.example{Enter}");
+    expect(listed()).toEqual(["example.com", "a.example", "b.example", "c.example", "d.example", "e.example"]);
+    expect(within(previews()).queryByRole("alert")).toBeNull();
+  });
+
+  it("say to list where Ember reads X's posts too, once X is listed without it", async () => {
+    const { user } = showCard(true);
+    const why = "To preview posts on X, list fxtwitter.com too, which is where Ember reads them.";
+    expect(within(previews()).queryByText(why)).toBeNull();
+
+    await user.type(field(), "x.com{Enter}");
+    expect(within(previews()).getByText(why)).toBeVisible();
+
+    await user.type(field(), "fxtwitter.com{Enter}");
+    expect(within(previews()).queryByText(why)).toBeNull();
+  });
+
+  it("are taken off the list by pressing them, the last one too, with nothing to save once they're as kept", async () => {
+    const { user, saving } = showCard(true, { sites: ["example.com"] });
+
+    await user.click(within(previews()).getByRole("button", { name: "Remove example.com" }));
+    expect(listed()).toEqual([]);
+    await user.type(field(), "example.com{Enter}");
+    expect(saveButton()).toBeNull();
+
+    await user.click(within(previews()).getByRole("button", { name: "Remove example.com" }));
+    await user.click(saveButton()!);
+    expect(saving).toHaveBeenCalledExactlyOnceWith([], expect.any(Function));
+    expect(listed()).toEqual([]);
+  });
+
+  it("are never what isn't a domain, which stays in the field with why, nor more than Ember keeps", async () => {
+    const { user } = showCard(true, { sites: Array.from({ length: MAX_PREVIEW_SITES - 1 }, (_, n) => `site${n}.example`) });
+
+    await user.type(field(), "nowhere last.example{Enter}");
+    expect(within(previews()).getByRole("alert")).toHaveTextContent("nowhere isn't a domain, such as example.com.");
+    expect(field()).toHaveValue("nowhere");
+    expect(field()).toBeInvalid();
+    expect(listed()).toHaveLength(MAX_PREVIEW_SITES);
+
+    await user.clear(field());
+    await user.type(field(), "one-more.example{Enter}");
+    expect(within(previews()).getByRole("alert")).toHaveTextContent(`Ember previews links to at most ${MAX_PREVIEW_SITES} sites.`);
+    expect(listed()).toHaveLength(MAX_PREVIEW_SITES);
+  });
+
+  it("stay as changed when saving them fails, to try again, and can't change while it goes on", async () => {
+    let settle: (saved: boolean) => void = () => undefined;
+    const { user } = showCard(true, { save: (_, settled) => (settle = settled) });
+    await user.type(field(), "example.com{Enter}");
+    await user.click(saveButton()!);
+    expect(saveButton()).toBeDisabled();
+    expect(within(previews()).getByRole("button", { name: "Remove example.com" })).toBeDisabled();
+
+    act(() => settle(false));
+    expect(saveButton()).toBeEnabled();
+    expect(listed()).toEqual(["example.com"]);
   });
 });

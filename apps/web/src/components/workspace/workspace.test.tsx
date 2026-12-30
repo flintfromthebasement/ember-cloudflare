@@ -66,6 +66,7 @@ const workspaceSettings: WorkspaceSettings = {
   assistant: null,
   huddles: null,
   outsideAi: false,
+  outsidePreviewSites: [],
   cloudflareAccountId: null,
   email: { provider: "cloudflare", resendKey: null, cloudflare: true, from: null },
   invitations: [],

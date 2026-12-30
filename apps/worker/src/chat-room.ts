@@ -989,15 +989,25 @@ export class ChatRoom extends DurableObject<Env> {
    * when it has no such thread, or null once the room has heard that they were taken out of it, that
    * their account became its address's owner's (`claimTag`), that it was made private, for an app that
    * reaches only open rooms, or that it was deleted, after the Workspace checked, as it turns away a
-   * socket then.
+   * socket then. `preview`, of its first link, goes below it, as the composer adds one, unless the room
+   * can't keep it with the message.
    */
-  async createOutsideMessage(roomId: RoomId, { user, tags, authorizedAt }: OutsideSender, markup: string, threadId?: string): Promise<Message | string | null> {
+  async createOutsideMessage(
+    roomId: RoomId,
+    { user, tags, authorizedAt }: OutsideSender,
+    markup: string,
+    threadId?: string,
+    preview: LinkPreview | null = null,
+  ): Promise<Message | string | null> {
     return this.serially(async () => {
       if (await this.revocationsFor(roomId).refuse(tags, authorizedAt)) return null;
       const store = this.storeFor(roomId);
       const inThread = threadId === undefined ? undefined : await this.inThread(store, threadId, false);
       if (inThread === null) return MESSAGE_GONE;
-      const body = await this.prepare(markup);
+      // The tool checked the message's length, but not with the preview, which can take it past what a message holds.
+      const withPreview = preview && `${markup}${previewAttachment(preview)}`;
+      const previewed = withPreview && withPreview.length <= MAX_MESSAGE_HTML_LENGTH ? await this.prepare(withPreview) : null;
+      const body = previewed && typeof previewed !== "string" ? previewed : await this.prepare(markup);
       if (typeof body === "string") return body;
       return this.create(store, user, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply", inThread });
     });
