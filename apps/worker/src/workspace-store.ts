@@ -84,6 +84,7 @@ import {
 import type { AgentAccess, AgentProfile, AgentRoom } from "@ember/protocol/agents";
 import type { AppId } from "@ember/protocol/apps";
 import { ALL_HANG_SOUNDS, DEFAULT_HANG_VIDEO, isHangVideoQuality, PAST_HANGS_LISTED, type HangSoundChanges, type HangSounds, type HangVideoQuality, type LiveHang, type PastHang } from "@ember/protocol/hangs";
+import { previewSiteOf } from "@ember/protocol/outside";
 import { DEFAULT_GROUPS_CLAIM, DEFAULT_SSO_NAME } from "@ember/protocol/sso";
 import { SPECIAL_MENTIONS, type SpecialMention } from "@ember/richtext";
 import { statement, type Db, type Statement } from "./db";
@@ -190,6 +191,8 @@ export interface JoinableAccount extends Omit<Account, "logo" | "huddles"> {
   sso: SavedSso | null;
   /** Whether AI apps may connect to Ember as the people in it, which an administrator turns on. Off until one does. */
   outsideAi: boolean;
+  /** The sites whose links Ember previews in what AI apps send, as `previewSiteOf` has them, whether AI apps may connect or not. */
+  outsidePreviewSites: string[];
   /** Where a deploy puts Ember, as the latest page opened there told it, or null until one has (`EmberAddresses.deployed`). */
   deployedAddress: string | null;
   /** The custom domains Ember has moved away from, newest first, which may still reach it (`EmberAddresses.others`). */
@@ -2092,6 +2095,16 @@ function emailDomainsIn(settings: Record<string, unknown> | null): string[] {
   const kept = settings?.email_domains;
   if (!Array.isArray(kept)) return [];
   return [...new Set(kept.map((domain: unknown) => (typeof domain === "string" ? emailDomainOf(domain) : null)).filter((domain) => domain !== null))];
+}
+
+/**
+ * The sites whose links Ember previews in what AI apps send, which the account's settings keep as
+ * `outside_ai_preview_sites`, leaving out anything else, or none while they keep none.
+ */
+function previewSitesIn(settings: Record<string, unknown> | null): string[] {
+  const kept = settings?.outside_ai_preview_sites;
+  if (!Array.isArray(kept)) return [];
+  return kept.filter((site: unknown): site is string => typeof site === "string" && previewSiteOf(site) === site);
 }
 
 /** The words and phrases Blocked words keeps out, which the account's settings keep as `blocked_words`, or none while they keep none. */
@@ -4859,6 +4872,7 @@ export class WorkspaceStore {
       huddles: huddlesIn(settings),
       sso: ssoIn(settings),
       outsideAi: isPresent(settings?.outside_ai),
+      outsidePreviewSites: previewSitesIn(settings),
       deployedAddress: deployedAddressIn(settings),
       otherAddresses: otherAddressesIn(settings),
       blockedWords: blockedWordsIn(settings),

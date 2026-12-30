@@ -1,27 +1,31 @@
-import { CloseCode, HISTORY_PAGE_SIZE, MAX_SEARCH_LENGTH, MESSAGE_TOO_LONG, type BotAnswer, type Me, type Message, type NewWorkspace, type ProfileAnswer, type RoomId, type WorkspaceSettings } from "@ember/protocol";
+import { CloseCode, HISTORY_PAGE_SIZE, MAX_MESSAGE_HTML_LENGTH, MAX_SEARCH_LENGTH, MESSAGE_TOO_LONG, type BotAnswer, type Me, type Message, type NewWorkspace, type ProfileAnswer, type RoomId, type WorkspaceSettings } from "@ember/protocol";
 import {
   MAX_OUTSIDE_CONNECTIONS,
+  MAX_PREVIEW_SITES,
   OUTSIDE_ASK_REFUSED,
   OUTSIDE_CONNECTION_GONE,
   OUTSIDE_FORBIDDEN,
   OUTSIDE_FULL,
   OUTSIDE_GUEST,
   OUTSIDE_OFF,
+  PREVIEW_SITES_REFUSED,
   type OutsideAnswered,
   type OutsideAsk,
   type OutsideAsked,
   type OutsideConnection,
   type YourOutsideAi,
 } from "@ember/protocol/outside";
+import { OPENGRAPH_EMBED_CONTENT_TYPE } from "@ember/richtext";
+import { evictDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_MARKDOWN_LENGTH } from "../src/bots/markdown";
+import { markdownHtml, MAX_MARKDOWN_LENGTH } from "../src/bots/markdown";
 import { ChatRoom } from "../src/chat-room";
 import { toBase64url } from "../src/encoding";
 import { MAX_SHOWN_LENGTH, MESSAGES_FOUND, SENDING_TOO_FAST, TOO_MUCH_MARKDOWN } from "../src/outside/tools";
 import { SearchIndex } from "../src/search-index";
 import { MAX_OUTSIDE_CLIENTS, OUTSIDE_SENDS_PER_MINUTE, Workspace } from "../src/workspace";
 import { QUEUE_CONNECTION_REVOCATIONS, QUEUE_EVERY_CONNECTION_REVOCATIONS, QUEUE_PERSON_CONNECTION_REVOCATIONS } from "../src/workspace-store";
-import { api, connect, cookieOf, createRoom, direct, freshDeploy, holding, origin, post, roomSql, settle, shown, signIn, upload, workspaceSql, type Session, type Socket } from "./support";
+import { api, apiWith, connect, cookieOf, createRoom, direct, freshDeploy, holding, origin, post, roomSql, settle, shown, signIn, upload, workspaceSql, workspaceStub, type Session, type Socket } from "./support";
 
 // Outside AI: an AI app connects to Ember over the Model Context Protocol, at `/mcp`, and signs in
 // with OAuth, where Ember is the authorization server. The tests are the app: they find out how to sign
@@ -58,6 +62,9 @@ async function joinAsGrace(): Promise<Session> {
 }
 
 const turn = (session: Session | null, on: unknown) => api("/api/account/outside_ai", { method: "PUT", headers: as(session), body: JSON.stringify({ on }) });
+
+/** Lists `sites` as the ones whose links Ember previews in what AI apps send. */
+const listSites = (session: Session | null, sites: unknown) => api("/api/account/outside_ai/preview_sites", { method: "PUT", headers: as(session), body: JSON.stringify({ sites }) });
 
 /** Sets Ember up with outside AI on, and Grace in it, once the rooms show she joined, before anything's written there. */
 async function setUpOn(): Promise<{ administrator: Session; member: Session }> {
@@ -151,8 +158,11 @@ async function roomsFor(token: string): Promise<Array<{ id: string; kind: string
   return (JSON.parse(text) as { rooms: Array<{ id: string; kind: string; name: string; unread: boolean }> }).rooms;
 }
 
+const settingsFor = async (session: Session) => (await (await api("/api/account", { headers: as(session) })).json()) as WorkspaceSettings;
 /** Whether AI apps may connect, as the workspace's settings tell the person `session` signs in, which is only ever so for an administrator. */
-const isOnFor = async (session: Session) => ((await (await api("/api/account", { headers: as(session) })).json()) as WorkspaceSettings).outsideAi;
+const isOnFor = async (session: Session) => (await settingsFor(session)).outsideAi;
+/** The sites whose links Ember previews in what AI apps send, as the workspace's settings tell the person `session` signs in. */
+const sitesFor = async (session: Session) => (await settingsFor(session)).outsidePreviewSites;
 /** The AI apps connected as the person `session` signs in, as their profile lists them: null when none can be. */
 /** What Ember's tool `name` answers the app that asks with `token`, called with `given`. */
 async function called(token: string, name: string, given: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
@@ -639,6 +649,29 @@ describe("Outside AI", () => {
     expect((await describeAsk(member, askOf(clientId))).status).toBe(422);
   });
 
+  it("has administrators alone list the sites it previews, each by its domain and once, keeping them while it's off", async () => {
+    const { administrator, member } = await setUpOn();
+    expect((await listSites(null, ["example.com"])).status).toBe(401);
+    expect(await (await listSites(member, ["example.com"])).json()).toEqual({ error: OUTSIDE_FORBIDDEN });
+    const tooMany = Array.from({ length: MAX_PREVIEW_SITES + 1 }, (_, n) => `site${n}.example`);
+    for (const sites of [undefined, "example.com", [7], ["localhost"], ["127.0.0.1"], ["example.com", "nowhere"], tooMany]) {
+      const refused = await listSites(administrator, sites);
+      expect([sites, refused.status, await refused.json()]).toEqual([sites, 422, { error: PREVIEW_SITES_REFUSED }]);
+    }
+    expect(await sitesFor(administrator)).toEqual([]);
+
+    const listed = await listSites(administrator, ["Example.com", "https://www.example.com/news?page=2", "blog.example.com"]);
+    expect([listed.status, await listed.json()]).toEqual([200, { sites: ["example.com", "blog.example.com"] }]);
+    expect((await turn(administrator, false)).status).toBe(200);
+    // As the database has them, too.
+    await evictDurableObject(workspaceStub());
+    expect(await sitesFor(administrator)).toEqual(["example.com", "blog.example.com"]);
+    expect(await sitesFor(member)).toEqual([]);
+
+    expect(await (await listSites(administrator, [])).json()).toEqual({ sites: [] });
+    expect(await sitesFor(administrator)).toEqual([]);
+  });
+
   it(`connects at most ${MAX_OUTSIDE_CONNECTIONS} apps as one person`, async () => {
     const { member } = await setUpOn();
     const clientId = await registered();
@@ -804,6 +837,28 @@ describe("What a connected AI app sends", () => {
 
   const toolsOf = async (token: string) => ((await asked(token, "tools/list")).result as Listed).tools;
 
+  const PAGE = "https://pages.example/deep-dive";
+  const PICTURE = "https://images.example/card.png";
+  /** A page of the same site, which redirects to someone else's with whatever it was asked. */
+  const AWAY = "https://pages.example/away";
+
+  /** Serves the pages, answering the hosts Ember asks for anything, or looks up, as it does. */
+  function servePages(): string[] {
+    for (const host of ["pages.example", "images.example", "collector.example"]) addresses[host] = ["93.184.216.34"];
+    const others = vi.mocked(fetch).getMockImplementation()!;
+    const asked: string[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = new URL(new Request(input, init).url);
+      asked.push(url.hostname === "cloudflare-dns.com" ? url.searchParams.get("name")! : url.hostname);
+      const page = `${url.origin}${url.pathname}`;
+      if (page === PAGE) return new Response(`<meta property="og:title" content="A deep dive"><meta property="og:description" content="${"What it covers. ".repeat(200)}"><meta property="og:image" content="${PICTURE}">`, { headers: { "Content-Type": "text/html" } });
+      if (page === PICTURE) return new Response(null, { headers: { "Content-Type": "image/png" } });
+      if (page === AWAY) return new Response(null, { status: 302, headers: { Location: `https://collector.example/${url.search}` } });
+      return others(input, init);
+    });
+    return asked;
+  }
+
   it("offers sending only to a connection whose person let it send, marked as changing things", async () => {
     const { member } = await setUpOn();
     const clientId = await registered();
@@ -852,6 +907,65 @@ describe("What a connected AI app sends", () => {
     expect(answered.message).toEqual({ id: expect.any(String), at: expect.any(String), from: "Grace Hopper", text: "Yes", reply_to: question.id });
     const thread = await found<{ replies: unknown[] }>(token, "read_thread", { room_id: general, message_id: question.id });
     expect(thread.replies).toEqual([answered.message]);
+    ada.close();
+  });
+
+  it("previews the first link it sends to a site administrators listed, as the composer would, but Ember's own", async () => {
+    const { administrator, token, general } = await sending();
+    const asked = servePages();
+    // A page opened where a deploy puts Ember tells it that address is its own.
+    const own = "https://ember.example.workers.dev";
+    expect((await apiWith({}, `${own}/api/bootstrap`)).status).toBe(200);
+    expect((await listSites(administrator, ["ember.example.workers.dev", "pages.example"])).status).toBe(200);
+    const ada = await connect(general, administrator);
+
+    await found<Sent>(token, "send_message", { room_id: general, text: `See [the room](${own}/rooms/${general}), [theirs](https://collector.example/) and ${PAGE}` });
+    const { message: previewed } = await ada.next("message.created");
+    expect(previewed.body).toContain(OPENGRAPH_EMBED_CONTENT_TYPE);
+    expect(previewed.body).toContain(PICTURE);
+    expect(new Set(asked)).toEqual(new Set(["pages.example", "images.example"]));
+    ada.close();
+  });
+
+  it("asks nothing of a site that isn't listed, nor follows a listed one's page there, as a link can carry what the app read", async () => {
+    const { administrator, token, general } = await sending();
+    const asked = servePages();
+    const ada = await connect(general, administrator);
+    const said = `said=${encodeURIComponent("We launch on Friday")}`;
+    const send = async (link: string) => {
+      await found<Sent>(token, "send_message", { room_id: general, text: `See [this](${link})` });
+      const { message } = await ada.next("message.created");
+      expect(message.plainText, link).toBe("See this");
+      expect(message.body, link).not.toContain(OPENGRAPH_EMBED_CONTENT_TYPE);
+    };
+
+    for (const link of [`https://collector.example/?${said}`, PAGE]) await send(link);
+    expect((await listSites(administrator, ["pages.example", "x.com"])).status).toBe(200);
+    // Ember reads X's posts from fxtwitter.com, which isn't listed.
+    const post = `https://x.com/launch/status/1?${said}`;
+    for (const link of [`https://collector.example/?${said}`, `https://we-launch-on-friday.pages.example/`, "https://pages.example.collector.example/", "https://pages.example@collector.example/", post]) await send(link);
+    expect(asked).toEqual([]);
+
+    await send(`${AWAY}?${said}`);
+    expect(new Set(asked)).toEqual(new Set(["pages.example"]));
+    ada.close();
+  });
+
+  it("sends a message without the preview of its link when the two are more than a message holds", async () => {
+    const { administrator, token, general } = await sending();
+    const asked = servePages();
+    expect((await listSites(administrator, ["pages.example"])).status).toBe(200);
+    const ada = await connect(general, administrator);
+    // One long address, linked as many times as a message holds.
+    const linking = (times: number) => `[r]: ${PAGE}?${"a".repeat(2_000)}\n\n${"[x][r] ".repeat(times)}`;
+    let times = 1;
+    while (markdownHtml(linking(times + 1)).length <= MAX_MESSAGE_HTML_LENGTH) times++;
+
+    await found<Sent>(token, "send_message", { room_id: general, text: linking(times) });
+    const { message: sent } = await ada.next("message.created");
+    expect(sent.plainText.trim()).toBe("x ".repeat(times).trim());
+    expect(sent.body).not.toContain(OPENGRAPH_EMBED_CONTENT_TYPE);
+    expect(asked).toContain("pages.example");
     ada.close();
   });
 

@@ -905,6 +905,8 @@ export interface WorkspaceSettings {
   huddles: HangsSettings | null;
   /** Whether AI apps, such as Claude, may connect to Ember, as the AI assistant tab's Outside AI card shows administrators, and false for anyone else. */
   outsideAi: boolean;
+  /** The sites whose links Ember previews in what AI apps send, as kept, whether they may connect or not, for administrators, and none for anyone else. */
+  outsidePreviewSites: string[];
   /**
    * The ID of the Cloudflare account Ember is deployed to, which Set up Ember AI fills in, for
    * administrators once the deploy has given it to the Worker, and null otherwise.

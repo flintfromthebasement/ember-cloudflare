@@ -1,11 +1,9 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useState } from "react";
 import { domainsInWords, EMAILS_PER_ADDRESS, EMAIL_LINKS_PER_NETWORK, emailDomainOf, FREE_EMAIL_DOMAINS, MAX_EMAIL_DOMAINS, NO_EMAIL_DOMAINS } from "@ember/protocol";
-import { FIELD_INPUT, Field } from "@/components/field";
-import { Xmark } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
-import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import { DOMAIN_LIST_BUTTON, DomainList, sameDomains } from "./domain-list";
 import { ShareableLink } from "./invite-link";
 import { EMAIL_SIGN_UP_LINK, emailSignUpUrl } from "./join-link";
 import { workspaceSectionPath } from "./settings-navigation";
@@ -18,17 +16,7 @@ import { SetUpTurnstile } from "./turnstile-settings";
 // before Ember can send email, so until then its switch stays off and it links to Email in Admin.
 
 const NOTE = "text-[0.8em] text-muted-foreground max-md:text-[12px]";
-const BUTTON = "inline-flex min-h-11 items-center justify-center rounded-[9px] border bg-background px-3.5 py-2.5 font-medium disabled:opacity-50";
-/** A domain listed, as New direct message lists the people picked, which removes it. */
-const CHIP =
-  "inline-flex min-h-9 max-w-full cursor-pointer items-center gap-1 rounded-[20px] border bg-background py-[7px] ps-3 pe-2.5 text-[13px] text-foreground wrap-anywhere disabled:cursor-default disabled:opacity-50 touch:min-h-11";
-
-/** What a domain typed is refused for, naming it. */
-const notADomain = (typed: string) => `${typed} isn't a domain, such as example.com.`;
 const TOO_MANY_DOMAINS = `Email domain lets in at most ${MAX_EMAIL_DOMAINS} domains.`;
-
-/** Whether `domains` lists the same domains as `kept`, in the same order. */
-const sameDomains = (domains: readonly string[], kept: readonly string[]) => domains.length === kept.length && domains.every((domain, index) => domain === kept[index]);
 
 interface Props {
   /** The domains it lets in, as kept, whether it's on or not. */
@@ -59,10 +47,7 @@ export function EmailDomainSettings({ domains, emails, turnstile, checked, onChe
   if (!emails && adding) setAdding(false);
   // The domains as changed, or null while they're as kept.
   const [draft, setDraft] = useState<string[] | null>(null);
-  const [typed, setTyped] = useState("");
-  const [refusal, setRefusal] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const field = useRef<HTMLInputElement>(null);
   const listed = draft ?? domains;
   const on = checked || (emails && adding);
   const free = listed.filter((domain) => FREE_EMAIL_DOMAINS.includes(domain));
@@ -72,24 +57,6 @@ export function EmailDomainSettings({ domains, emails, turnstile, checked, onChe
     if (on) return emails ? turnOn() : undefined;
     setAdding(false);
     if (!adding) onCheckedChange(false);
-  };
-
-  /** Lists each domain typed, apart by commas, semicolons or spaces, keeping in the field any that isn't one. */
-  const add = (event: FormEvent) => {
-    event.preventDefault();
-    const words = typed.split(/[\s,;]+/).filter(Boolean);
-    const refused = words.filter((word) => emailDomainOf(word) === null);
-    const added = [...new Set([...listed, ...words.map(emailDomainOf).filter((domain) => domain !== null)])];
-    if (added.length > MAX_EMAIL_DOMAINS) return setRefusal(TOO_MANY_DOMAINS);
-    setDraft(sameDomains(added, domains) ? null : added);
-    setTyped(refused.join(" "));
-    setRefusal(refused.length > 0 ? notADomain(refused[0]!) : null);
-    field.current?.focus();
-  };
-
-  const remove = (removed: string) => {
-    const kept = listed.filter((domain) => domain !== removed);
-    setDraft(sameDomains(kept, domains) ? null : kept);
   };
 
   const save = () => {
@@ -130,58 +97,26 @@ export function EmailDomainSettings({ domains, emails, turnstile, checked, onChe
       </div>
       {!emails && setAside === null && (
         <div>
-          <PageLink href={workspaceSectionPath("email-settings")} className={BUTTON}>
+          <PageLink href={workspaceSectionPath("email-settings")} className={DOMAIN_LIST_BUTTON}>
             Set up email
           </PageLink>
         </div>
       )}
       {on && setAside === null && (
         <>
-          <form onSubmit={add} className="flex flex-wrap items-end gap-3">
-            <div className="min-w-0 flex-1 basis-[16em]">
-              <Field id="email_domain" label="Add a domain">
-                <Input
-                  ref={field}
-                  id="email_domain"
-                  autoFocus={adding}
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  placeholder="example.com"
-                  value={typed}
-                  aria-invalid={refusal !== null}
-                  aria-describedby={refusal === null ? undefined : "email-domain-refusal"}
-                  onChange={(event) => {
-                    setTyped(event.target.value);
-                    setRefusal(null);
-                  }}
-                  className={FIELD_INPUT}
-                />
-              </Field>
-            </div>
-            <button type="submit" disabled={typed.trim() === "" || saving} className={BUTTON}>
-              Add
-            </button>
-          </form>
-          {refusal !== null && (
-            <p id="email-domain-refusal" role="alert" className={cn(NOTE, "text-negative")}>
-              {refusal}
-            </p>
-          )}
-          {listed.length > 0 ? (
-            <ul aria-label="Domains that can join" className="flex flex-wrap gap-1.5">
-              {listed.map((domain) => (
-                <li key={domain} className="max-w-full">
-                  <button type="button" aria-label={`Remove ${domain}`} disabled={saving} onClick={() => remove(domain)} className={CHIP}>
-                    {domain}
-                    <Xmark className="size-4 flex-none" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className={NOTE}>{NO_EMAIL_DOMAINS}</p>
-          )}
+          <DomainList
+            id="email_domain"
+            label="Add a domain"
+            listLabel="Domains that can join"
+            listed={listed}
+            onListed={(changed) => setDraft(sameDomains(changed, domains) ? null : changed)}
+            domainOf={emailDomainOf}
+            most={MAX_EMAIL_DOMAINS}
+            tooMany={TOO_MANY_DOMAINS}
+            none={NO_EMAIL_DOMAINS}
+            disabled={saving}
+            autoFocus={adding}
+          />
           {free.length > 0 && (
             <p className={cn(NOTE, "text-negative")}>
               Anyone can get an address at {domainsInWords(free)}, so listing {free.length === 1 ? "it" : "them"} lets almost anyone join.
@@ -189,7 +124,7 @@ export function EmailDomainSettings({ domains, emails, turnstile, checked, onChe
           )}
           {(adding || draft !== null) && (
             <div>
-              <button type="button" onClick={save} disabled={saving || listed.length === 0} className={BUTTON}>
+              <button type="button" onClick={save} disabled={saving || listed.length === 0} className={DOMAIN_LIST_BUTTON}>
                 {adding ? "Save and turn on" : "Save domains"}
               </button>
             </div>

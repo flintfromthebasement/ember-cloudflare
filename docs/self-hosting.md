@@ -1517,6 +1517,15 @@ with nothing.
   it as sent by an app. It mentions nobody and goes to no bot, so it calls neither @ember, an agent
   nor a bot's webhook, even in a direct message with one, and one person's apps send at most 20
   messages a minute between them. An app that asks for nothing by name only reads.
+- **Its links show plain, unless they're to a site administrators list** under **Link previews** on the
+  Outside AI card. The first link to one gets a preview below the message, as a link someone pastes
+  does. No site is listed until an administrator lists one, and up to 100 can be. Ember opens a link to
+  preview it, and an app can be misled by what it reads, so one it was led to write could carry private
+  messages to whoever runs that address, with nobody clicking it: list only sites you'd trust with
+  them. A site is one host, with or without `www.`. Its other subdomains are listed by themselves, since
+  on a host such as `github.io` each is someone else's. A listed site's page that redirects is followed
+  only to sites that are listed too. Posts on X are read from `fxtwitter.com`, as they are for a link
+  someone pastes, so that's the site to list for them.
 - **Their direct messages and private rooms are theirs to let it into.** The page that asks has a
   box for them, left clear unless they tick it, as Slack's scopes keep direct messages and private
   channels apart from channels. Ticked, the app lists, reads, searches and, if it may send, sends in
@@ -1954,7 +1963,7 @@ What a self-hoster should know, beyond keeping the setup password and link to th
 - A file and its preview open only for someone signed in who's in the file's room, as Slack's do:
   anyone else is sent to sign in, or finds nothing there, and a link taken elsewhere opens for nobody
   else. A browser keeps a copy for up to an hour, for its own session alone, so someone taken out of a
-  room can still see a file their browser kept until then. Addresses from before this release, of the
+  room can still see a file their browser kept until then. Addresses from before Ember 0.8, of the
   form `/files/<key>/<signature>/<name>`, open nothing. A bot, which has no session, is given its rooms'
   files at addresses of their own, with the messages its webhook is sent and those the bot API
   answers, each with a key that opens that file alone, for as long as the bot's key, or its webhook's
@@ -2039,6 +2048,8 @@ What a self-hoster should know, beyond keeping the setup password and link to th
 - While [Outside AI](#outside-ai) is on, an AI app someone connects sees the open rooms they're in,
   and their direct messages and private rooms only if they tick those, and writes as them if they
   let it send, until they disconnect it on their profile, and whoever runs that app can read it too.
+  Ember opens the links it sends, to preview them, only at the sites an administrator lists, as one it
+  was misled into writing could carry what it read there.
   The page that asks them names the site their browser goes back to, since anyone can register an app
   under any name.
 - `/api/health` tells strangers only whether Ember is up; administrators and whoever sends the
@@ -2065,9 +2076,10 @@ pages had them in October 2026:
 - **Workers Paid** costs $5 a month for the whole Cloudflare account, not per person. Its allowances
   are monthly and far larger, such as 50 million rows written a month, and use past them is billed at
   Cloudflare's rates.
-- **Files** go to R2, which stores 10 GB a month free, then charges $0.015 per GB a month, and never
-  charges for downloads. Cloudflare Images makes the previews of 5,000 pictures a month free, where
-  uploaders' browsers sent none, and on its Paid plan charges $0.50 per 1,000 after that, as
+- **Files** go to R2, which stores 10 GB a month free, then charges $0.0185 per GB a month, as its page
+  had it in December 2026, or $0.015 until March 15, 2027 on an account that turned R2 on before 2027,
+  and never charges for downloads. Cloudflare Images makes the previews of 5,000 pictures a month free,
+  where uploaders' browsers sent none, and on its Paid plan charges $0.50 per 1,000 after that, as
   [Files](#files) says.
 - **Email**, if Ember sends it: Resend's free plan sends 3,000 emails a month, at most 100 a day, and
   Cloudflare Email Service includes 3,000 a month on Workers Paid, as [Sending email](#sending-email)

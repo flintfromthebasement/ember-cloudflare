@@ -1,10 +1,12 @@
 import { fromJsonSchema, type McpServer } from "@modelcontextprotocol/server";
-import { hasWords, HISTORY_PAGE_SIZE, MAX_MESSAGE_HTML_LENGTH, MAX_SEARCH_LENGTH, MESSAGE_TOO_LONG, searchWords, type Message, type Room, type SidebarRoom, type UserId } from "@ember/protocol";
+import { hasWords, HISTORY_PAGE_SIZE, MAX_MESSAGE_HTML_LENGTH, MAX_SEARCH_LENGTH, MESSAGE_TOO_LONG, searchWords, type LinkPreview, type Message, type Room, type SidebarRoom, type UserId } from "@ember/protocol";
 import type { OutsideScope } from "@ember/protocol/outside";
+import { firstLinkToPreview } from "../assistant/answers";
 import { markdownHtml, MAX_MARKDOWN_LENGTH } from "../bots/markdown";
 import type { Env } from "../env";
 import { searchIndex } from "../search-index";
 import { matchesOf } from "../searches";
+import { unfurler } from "../unfurl";
 import { workspace, type OutsideAccess } from "../workspace";
 
 // What an AI app connected to Ember can ask of it, as the person who connected it: the rooms they're
@@ -153,7 +155,8 @@ async function searchMessages(env: Env, access: OutsideAccess, { words, room_id:
  * Sends `text`, in Markdown, to a room as the person, in the thread under the message `thread_id` names,
  * if it names one. It reads as they wrote it, to everyone in the room. Markdown has no way to mention
  * anyone, and the room posts it as a reply, which goes to no bot, so a message sent this way calls
- * nobody, @ember and the agents included, even in a direct message with one.
+ * nobody, @ember and the agents included, even in a direct message with one. Its first link to a site
+ * administrators listed gets a preview below it, as the composer adds one (`previewOf`).
  */
 async function sendMessage(env: Env, access: OutsideAccess, { room_id: roomId, text, thread_id: threadId }: Record<string, unknown>): Promise<unknown> {
   if (typeof text !== "string" || text.trim() === "") throw new Refused("Give the message to send, as `text`.");
@@ -168,10 +171,23 @@ async function sendMessage(env: Env, access: OutsideAccess, { room_id: roomId, t
   // length checked, so a message turned away for its room or rate never renders.
   const markup = markdownHtml(text);
   if (markup.length > MAX_MESSAGE_HTML_LENGTH) throw new Refused(MESSAGE_TOO_LONG);
-  const sent = sender && (await env.CHAT_ROOM.getByName(room.id).createOutsideMessage(room.id, sender, markup, threadId));
+  const sent = sender && (await env.CHAT_ROOM.getByName(room.id).createOutsideMessage(room.id, sender, markup, threadId, await previewOf(env, text)));
   if (!sent) throw new Refused(NO_ROOM);
   if (typeof sent === "string") throw new Refused(sent);
   return { room: shownRoom(room, access.userId), message: shownMessage(sent) };
+}
+
+/** The preview of the first link in `text`, which an app wrote, that may have one (`firstLinkToPreview`), or null when none may, it has none, or none can be had. */
+async function previewOf(env: Env, text: string): Promise<LinkPreview | null> {
+  const { sites, ownHosts } = await workspace(env).outsidePreviews();
+  const link = firstLinkToPreview(text, sites, ownHosts);
+  if (link === null) return null;
+  return unfurler(env)
+    .unfurl(link, sites)
+    .catch((error: unknown) => {
+      console.error("Could not unfurl the link in an AI app's message", error);
+      return null;
+    });
 }
 
 interface Tool {
@@ -233,7 +249,7 @@ const SENDING: Tool[] = [
     name: "send_message",
     title: "Send a message",
     description:
-      "Sends a message to a room as the connected person: everyone in the room sees it as theirs, so send only what they asked for, worded as they'd want. `text` is Markdown. With `thread_id`, it's a reply in the thread under that message. No bot or AI assistant in Ember is sent it or answers it, even in a direct message with one. Answers the message as sent.",
+      "Sends a message to a room as the connected person: everyone in the room sees it as theirs, so send only what they asked for, worded as they'd want. `text` is Markdown. With `thread_id`, it's a reply in the thread under that message. Its first link to a site this Ember's administrators listed gets a preview of its page, and any other shows as a plain link. No bot or AI assistant in Ember is sent it or answers it, even in a direct message with one. Answers the message as sent.",
     takes: {
       room_id: ROOM_ID,
       text: { type: "string", description: "The message, in Markdown." },

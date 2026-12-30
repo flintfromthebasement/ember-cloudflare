@@ -9,7 +9,8 @@ import { administratorSession, cookieHeader, expect, newAddress, SAME_ORIGIN, si
 // someone whether to connect one as them, what a connected app can ask Ember and send as them, and the
 // AI apps section of their profile, where they disconnect it, on the second test server. The app is this spec: it finds
 // how to sign in as an app does, from what Ember says of itself, and listens on this machine for the
-// browser coming back. Each test leaves the workspace as a new one is, with outside AI off.
+// browser coming back. Each test leaves the workspace as a new one is, with outside AI off and no site
+// listed for Ember to preview.
 
 const APP_NAME = "Field notes";
 
@@ -29,6 +30,8 @@ test.afterEach(async ({ request }) => {
   const headers = { Cookie: cookieHeader(await administratorSession(request)), ...SAME_ORIGIN };
   const off = await request.put("/api/account/outside_ai", { data: { on: false }, headers });
   expect(off.status(), await off.text()).toBe(200);
+  const unlisted = await request.put("/api/account/outside_ai/preview_sites", { data: { sites: [] }, headers });
+  expect(unlisted.status(), await unlisted.text()).toBe(200);
 });
 
 /** Opens the AI assistant tab as the administrator, answering its Outside AI card. */
@@ -216,5 +219,33 @@ test.describe("Outside AI", () => {
     expect(((await exchanged.json()) as { scope: string }).scope).toBe("read write private");
     await page.goto(PROFILE_PATH);
     await expect(page.getByRole("region", { name: "AI apps" }).getByRole("listitem")).toContainText(["It can send messages as you. It can use your direct messages and private rooms too."]);
+  });
+
+  test("an administrator lists a site whose links Ember previews in what AI apps send, which stays listed until they take it off", async ({ page }) => {
+    const card = await openOutsideAi(page);
+    const previews = card.getByRole("group", { name: "Link previews" });
+    const none = "No sites yet, so every link an AI app sends shows without a preview.";
+    // While no app can connect, none sends a link.
+    await expect(previews).toHaveCount(0);
+    await card.getByRole("switch", { name: "Let AI apps connect to Ember" }).click();
+    await expect(previews).toContainText(none);
+
+    // The address of one of its pages names the site.
+    await previews.getByRole("textbox", { name: "Add a site" }).fill("https://www.Example.com/launch?week=2");
+    await previews.getByRole("button", { name: "Add", exact: true }).click();
+    const sites = previews.getByRole("list", { name: "Sites to preview" }).getByRole("listitem");
+    await expect(sites).toHaveText(["example.com"]);
+    const save = previews.getByRole("button", { name: "Save sites" });
+    await save.click();
+    await expect(page.getByText("Changes saved.")).toBeVisible();
+    await expect(save).toHaveCount(0);
+
+    await page.reload();
+    await expect(sites).toHaveText(["example.com"]);
+    await previews.getByRole("button", { name: "Remove example.com" }).click();
+    await save.click();
+    await expect(save).toHaveCount(0);
+    await page.reload();
+    await expect(previews).toContainText(none);
   });
 });

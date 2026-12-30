@@ -1,3 +1,4 @@
+import { previewSiteOf } from "@ember/protocol/outside";
 import { strip } from "@ember/richtext";
 import { checkHost, type Resolve } from "./guard";
 import { parseHttpUri, requestTarget, type HttpUri } from "./uri";
@@ -33,7 +34,7 @@ export interface Network {
   resolve(host: string, signal: AbortSignal): Promise<string[]>;
 }
 
-/** One unfurl's way out: its network, its deadline, the subrequests it has made, and the hosts it has checked, once each. */
+/** One unfurl's way out: its network, its deadline, the only sites its page may be at, if it's kept to some, the subrequests it has made, and the hosts it has checked, once each. */
 export class Outbound {
   private subrequests = 0;
   private readonly checkedHosts = new Map<string, Promise<void>>();
@@ -41,7 +42,13 @@ export class Outbound {
   constructor(
     private readonly network: Network,
     readonly deadline: AbortSignal,
+    private readonly sites?: readonly string[],
   ) {}
+
+  /** Whether it may read a page at `uri`: one at a site it's kept to, if it's kept to some. */
+  mayRead(uri: HttpUri): boolean {
+    return this.sites === undefined || isAtSite(uri, this.sites);
+  }
 
   fetch(request: Request): Promise<Response> {
     this.spend(1);
@@ -68,16 +75,19 @@ export class Outbound {
   }
 }
 
+/** Whether `uri` is at one of `sites`, as `previewSiteOf` has them. */
+export const isAtSite = ({ host }: HttpUri, sites: readonly string[]) => sites.includes(previewSiteOf(host) ?? "");
+
 /** `Location#valid?`: whether `url` is an http(s) URL whose host passes the guard. */
 export async function isValidLocation(outbound: Outbound, url: string): Promise<boolean> {
   const uri = parseHttpUri(url);
   return uri !== null && (await passesGuard(outbound, uri));
 }
 
-/** `Location#read_html`: the page at `url`, unless the URL isn't valid, looks like a file or media, or can't be read. */
+/** `Location#read_html`: the page at `url`, unless the URL isn't valid, looks like a file or media, is one `outbound` may not read, or can't be read. */
 export async function readHtml(outbound: Outbound, url: string): Promise<Uint8Array | null> {
   const uri = parseHttpUri(url);
-  if (!uri || looksLikeFileOrMedia(url) || !(await passesGuard(outbound, uri))) return null;
+  if (!uri || looksLikeFileOrMedia(url) || !outbound.mayRead(uri) || !(await passesGuard(outbound, uri))) return null;
   return fetchDocument(outbound, uri).catch((error: unknown) => failed(url, error));
 }
 
@@ -134,8 +144,11 @@ async function fetchDocument(outbound: Outbound, uri: HttpUri): Promise<Uint8Arr
   }
 }
 
-/** Sends `method` to `uri`, following redirects (any 3xx, 304 included) to absolute http(s) URLs that pass the guard. */
-async function request(outbound: Outbound, uri: HttpUri, method: "GET" | "HEAD"): Promise<{ response: Response; exchange: Exchange }> {
+/** GET asks for a page, and HEAD what its picture is. */
+type Method = "GET" | "HEAD";
+
+/** Sends `method` to `uri`, following redirects (any 3xx, 304 included) to absolute http(s) URLs that pass the guard, and a page's only to where it may be read. */
+async function request(outbound: Outbound, uri: HttpUri, method: Method): Promise<{ response: Response; exchange: Exchange }> {
   for (let responses = 0; responses < MAX_RESPONSES; responses++) {
     if (uri.port > 65_535) throw new Error("bad URI");
     // Net::HTTP sends neither the userinfo nor the fragment.
@@ -150,15 +163,15 @@ async function request(outbound: Outbound, uri: HttpUri, method: "GET" | "HEAD")
     const response = await exchange.within(outbound.fetch(sent));
     if (response.status < 300 || response.status >= 400) return { response, exchange };
     discard(response);
-    uri = await redirectTarget(outbound, response.headers.get("Location"));
+    uri = await redirectTarget(outbound, response.headers.get("Location"), method);
   }
   throw new Error("Opengraph::Fetch::TooManyRedirectsError");
 }
 
-async function redirectTarget(outbound: Outbound, location: string | null): Promise<HttpUri> {
+async function redirectTarget(outbound: Outbound, location: string | null, method: Method): Promise<HttpUri> {
   // A relative Location parses, but isn't an http(s) URL.
   const uri = location === null ? null : parseHttpUri(location);
-  if (!uri) throw new Error("Opengraph::Fetch::RedirectDeniedError");
+  if (!uri || (method === "GET" && !outbound.mayRead(uri))) throw new Error("Opengraph::Fetch::RedirectDeniedError");
   await outbound.checkHost(uri.host);
   return uri;
 }

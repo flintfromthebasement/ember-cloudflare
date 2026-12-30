@@ -147,7 +147,7 @@ import type {
   YourAppSignedOut,
 } from "@ember/protocol/apps";
 import type { MemberfulKeysChange, MemberfulSaved } from "@ember/protocol/memberful";
-import type { OutsideAiSettings, OutsideAnswer, OutsideAnswered, OutsideAsk, OutsideAsked, OutsideScope, YourOutsideAi } from "@ember/protocol/outside";
+import type { OutsideAiSettings, OutsideAnswer, OutsideAnswered, OutsideAsk, OutsideAsked, OutsideScope, PreviewSites, YourOutsideAi } from "@ember/protocol/outside";
 import type { HandledReports, NewReport, Report, ReportHandling, ReportOutcome, Reports } from "@ember/protocol/reports";
 import {
   SSO_CONNECTIONS_PATH,
@@ -948,6 +948,11 @@ export function disconnectOutside(id: string): Promise<YourOutsideAi> {
 /** Lets AI apps connect to Ember, or stops them, which ends every connection, answering which. Fails with a 401 ApiError once the session has ended, and a 403 unless you're an administrator. */
 export function changeOutsideAi(on: boolean): Promise<OutsideAiSettings> {
   return request<OutsideAiSettings>("/api/account/outside_ai", { method: "PUT", body: JSON.stringify({ on }) });
+}
+
+/** Has Ember preview the links AI apps send only to `sites`, answering them. Fails as `changeOutsideAi` does. */
+export function changePreviewSites(sites: string[]): Promise<PreviewSites> {
+  return request<PreviewSites>("/api/account/outside_ai/preview_sites", { method: "PUT", body: JSON.stringify({ sites } satisfies PreviewSites) });
 }
 
 /** Changes app `appId`, leaving what `changes` leaves out, answering it as its page then shows it. Fails as `fetchApp` and `connectApp` do. */
