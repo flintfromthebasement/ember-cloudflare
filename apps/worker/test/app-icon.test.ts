@@ -24,7 +24,7 @@ const builtFiles = {
 
 const withLogo = (path: string, init?: RequestInit<IncomingRequestCfProperties>) => apiWith({ ASSETS: builtFiles }, path, init);
 const withOwnIcons = (path: string, init?: RequestInit<IncomingRequestCfProperties>) =>
-  apiWith({ ASSETS: builtFiles, EMBER_APP_ICONS: "/logos/acme/" } as Partial<Env>, path, init);
+  apiWith({ ASSETS: builtFiles, EMBER_APP_ICONS: "/logos/acme/", EMBER_APP_ICON_MASKABLE: undefined } as Partial<Env>, path, init);
 
 const bytesOf = async (body: { arrayBuffer(): Promise<ArrayBuffer> }) => new Uint8Array(await body.arrayBuffer());
 
@@ -70,6 +70,18 @@ describe("App icon", () => {
     expect(manifest.icons).toEqual([
       { src: "/logos/acme/app-icon-192.png", type: "image/png", sizes: "192x192" },
       { src: "/logos/acme/app-icon.png", type: "image/png", sizes: "512x512" },
+    ]);
+  });
+
+  it("includes maskable deployment icons in the manifest when EMBER_APP_ICON_MASKABLE is enabled", async () => {
+    const manifest = (await (
+      await apiWith({ ASSETS: builtFiles, EMBER_APP_ICONS: "/logos/acme/", EMBER_APP_ICON_MASKABLE: "1" } as Partial<Env>, "/webmanifest.json")
+    ).json()) as { icons: Array<{ src: string; sizes: string; purpose?: string }> };
+    expect(manifest.icons).toEqual([
+      { src: "/logos/acme/app-icon-192.png", type: "image/png", sizes: "192x192" },
+      { src: "/logos/acme/app-icon.png", type: "image/png", sizes: "512x512" },
+      { src: "/logos/acme/app-icon-192-maskable.png", type: "image/png", sizes: "192x192", purpose: "maskable" },
+      { src: "/logos/acme/app-icon-maskable.png", type: "image/png", sizes: "512x512", purpose: "maskable" },
     ]);
   });
 });

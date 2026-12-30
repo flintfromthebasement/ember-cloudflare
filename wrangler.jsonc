@@ -85,6 +85,7 @@
     "STORAGE_BACKEND": "do-sqlite",
     "EMBER_APP_SHORT_NAME": "Eddie Intelligence",
     "EMBER_APP_ICONS": "/logos",
+    "EMBER_APP_ICON_MASKABLE": "1",
     "EMBER_SETUP_NAME_PLACEHOLDER": "Jason Coleman",
     "EMBER_SETUP_EMAIL_PLACEHOLDER": "jason@strangerstudios.com"
   },

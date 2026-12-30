@@ -20,7 +20,7 @@ const DESCRIPTION = "A real-time chat app that runs entirely on Cloudflare.";
  * (EMBER_APP_ICONS) take the logo's place, offered the same way, none maskable. Its screenshots have
  * Campfire's sizes and labels, but they're Ember's own, which `pnpm screenshots` makes.
  */
-export function webManifest(name: string, logo: string | null, shortName?: string, appIcons?: string | null) {
+export function webManifest(name: string, logo: string | null, shortName?: string, appIcons?: string | null, appIconMaskable = false) {
   const [small, large] = appIcons
     ? [`${appIcons}/${APP_ICON_FILES.small}`, `${appIcons}/${APP_ICON_FILES.large}`]
     : logo
@@ -30,7 +30,14 @@ export function webManifest(name: string, logo: string | null, shortName?: strin
     { src: small, type: "image/png", sizes: "192x192" },
     { src: large, type: "image/png", sizes: "512x512" },
   ];
-  if (!logo && !appIcons) icons.push({ src: "/logos/app-icon-maskable.png", type: "image/png", sizes: "512x512", purpose: "maskable" });
+  if (appIcons && appIconMaskable) {
+    icons.push(
+      { src: `${appIcons}/app-icon-192-maskable.png`, type: "image/png", sizes: "192x192", purpose: "maskable" },
+      { src: `${appIcons}/app-icon-maskable.png`, type: "image/png", sizes: "512x512", purpose: "maskable" },
+    );
+  } else if (!logo && !appIcons) {
+    icons.push({ src: "/logos/app-icon-maskable.png", type: "image/png", sizes: "512x512", purpose: "maskable" });
+  }
   return {
     name,
     ...(shortName ? { short_name: shortName } : {}),
@@ -66,7 +73,8 @@ export async function manifest(env: Env, format: string): Promise<Response> {
   // It's answered only as JSON.
   if (format !== "" && format !== "json") return new Response(null, { status: 406 });
   const account = await workspace(env).account();
-  return new Response(JSON.stringify(webManifest(account?.name ?? ACCOUNT_NAME, account?.logo ?? null, env.EMBER_APP_SHORT_NAME?.trim() || undefined, appIconsOf(env))), {
+  const appIconMaskable = /^(1|true|yes)$/i.test(env.EMBER_APP_ICON_MASKABLE?.trim() ?? "");
+  return new Response(JSON.stringify(webManifest(account?.name ?? ACCOUNT_NAME, account?.logo ?? null, env.EMBER_APP_SHORT_NAME?.trim() || undefined, appIconsOf(env), appIconMaskable)), {
     // Revalidated every time, so an installed app finds a renamed workspace or a new logo.
     headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-cache" },
   });

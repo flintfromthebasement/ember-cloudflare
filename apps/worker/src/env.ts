@@ -64,6 +64,8 @@ export interface Env {
    * favicon and pushes, apart from the workspace's logo that the pages show. Unset, the logo is the icon.
    */
   EMBER_APP_ICONS?: string;
+  /** When truthy alongside EMBER_APP_ICONS, advertise app-icon-192-maskable.png and app-icon-maskable.png as maskable in the manifest. */
+  EMBER_APP_ICON_MASKABLE?: string;
   /**
    * The membership badges shown after people's names (member-badges.ts): a JSON object, or its text,
    * with the single sign-on provider's issuer, the staff's badge for the accounts there it lists, and the
